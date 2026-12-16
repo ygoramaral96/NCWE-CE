@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>NCWE.Export</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>14.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+    <CheckForOverflowUnderflow>False</CheckForOverflowUnderflow>
+  </PropertyGroup>
+  <PropertyGroup />
+  <ItemGroup />
+  <ItemGroup>
+    <Reference Include="NCWE.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="NCWE.Formats">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Formats.dll</HintPath>
+    </Reference>
+    <Reference Include="WolvenKit.RED4">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WolvenKit.RED4.dll</HintPath>
+    </Reference>
+    <Reference Include="WolvenKit.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WolvenKit.Core.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

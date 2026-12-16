@@ -1,0 +1,78 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>NCWE.Formats</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>14.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+    <CheckForOverflowUnderflow>False</CheckForOverflowUnderflow>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RootNamespace />
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="NCWE.Formats.Puppets.NativeInteractionScenes.json" />
+    <EmbeddedResource Include="NCWE.Formats.Puppets.NativeInteractionScenes.json" LogicalName="NCWE.Formats.Puppets.NativeInteractionScenes.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="WolvenKit.RED4">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WolvenKit.RED4.dll</HintPath>
+    </Reference>
+    <Reference Include="NCWE.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="WolvenKit.Common">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WolvenKit.Common.dll</HintPath>
+    </Reference>
+    <Reference Include="WolvenKit.Modkit">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WolvenKit.Modkit.dll</HintPath>
+    </Reference>
+    <Reference Include="WolvenKit.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WolvenKit.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDX.Mathematics">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\SharpDX.Mathematics.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpGLTF.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\SharpGLTF.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="BCnEncoder">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\BCnEncoder.dll</HintPath>
+    </Reference>
+    <Reference Include="DotRecast.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\DotRecast.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="DotRecast.Recast">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\DotRecast.Recast.dll</HintPath>
+    </Reference>
+    <Reference Include="YamlDotNet">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\YamlDotNet.dll</HintPath>
+    </Reference>
+    <Reference Include="NVorbis">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NVorbis.dll</HintPath>
+    </Reference>
+    <Reference Include="Concentus">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\Concentus.dll</HintPath>
+    </Reference>
+    <Reference Include="NAudio.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NAudio.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="AssimpNet">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\AssimpNet.dll</HintPath>
+    </Reference>
+    <Reference Include="SixLabors.ImageSharp">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\SixLabors.ImageSharp.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpGLTF.Toolkit">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\SharpGLTF.Toolkit.dll</HintPath>
+    </Reference>
+    <Reference Include="NAudio.Wasapi">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NAudio.Wasapi.dll</HintPath>
+    </Reference>
+    <Reference Include="NAudio.Vorbis">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NAudio.Vorbis.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

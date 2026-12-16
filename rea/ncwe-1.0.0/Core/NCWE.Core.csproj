@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>NCWE.Core</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>14.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+    <CheckForOverflowUnderflow>False</CheckForOverflowUnderflow>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RootNamespace />
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="NCWE.Core.Animation.Rigs.man_base.rig.json" />
+    <None Remove="NCWE.Core.Animation.Rigs.woman_base.rig.json" />
+    <EmbeddedResource Include="NCWE.Core.Animation.Rigs.man_base.rig.json" LogicalName="NCWE.Core.Animation.Rigs.man_base.rig.json" />
+    <EmbeddedResource Include="NCWE.Core.Animation.Rigs.woman_base.rig.json" LogicalName="NCWE.Core.Animation.Rigs.woman_base.rig.json" />
+  </ItemGroup>
+  <ItemGroup />
+</Project>
