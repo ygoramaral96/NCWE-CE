@@ -94,7 +94,7 @@ Changes to vanilla placements are *guarded*: they apply only when the source dat
 | --- | --- |
 | **OS** | Windows 10/11 x64, Direct3D 11 hardware GPU |
 | **Game** | Cyberpunk 2077 **2.31** (the tested build; other builds are unvalidated) |
-| **To build** | [.NET SDK 10.0.302](https://dotnet.microsoft.com/download/dotnet/10.0) (pinned in `global.json`), Visual Studio 2022 Build Tools with the MSVC C++ workload, a Windows SDK, and CMake (bundled with Visual Studio) |
+| **To build** | [.NET SDK 10.0.302 or a later 10.0 feature band](https://dotnet.microsoft.com/download/dotnet/10.0) (`global.json`), Visual Studio 2022 Build Tools with the MSVC C++ workload, a Windows SDK, and CMake (bundled with Visual Studio) |
 | **To run exports** | [ArchiveXL](https://github.com/psiberx/cp2077-archive-xl) 1.27.1 or later, plus its requirements |
 
 The first restore downloads NuGet packages and native sources, so it needs internet access. Oodle is loaded from your game installation (`bin/x64/oo2ext_7_win64.dll`) and is never copied or redistributed.
@@ -104,11 +104,9 @@ The first restore downloads NuGet packages and native sources, so it needs inter
 ## Getting started
 
 ```powershell
-git clone https://github.com/Open2077/NCWE-CE.git
+git clone https://github.com/ygoramaral96/NCWE-CE.git
 cd NCWE-CE
-cmake -S native -B .local/native -A x64          # native bridge (from a Visual Studio developer prompt)
-cmake --build .local/native --config Release
-dotnet build NCWE.slnx -c Release
+dotnet build NCWE.slnx -c Release               # also builds the native gizmo bridge (native/) with CMake
 ```
 
 Then start the editor: `src\NCWE.Studio\bin\Release\net10.0-windows10.0.22621.0\win-x64\NCWE.Studio.exe`.
