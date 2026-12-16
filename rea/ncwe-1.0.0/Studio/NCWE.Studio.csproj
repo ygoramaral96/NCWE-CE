@@ -1,0 +1,171 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>NCWE.Studio</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>14.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+    <CheckForOverflowUnderflow>False</CheckForOverflowUnderflow>
+  </PropertyGroup>
+  <PropertyGroup>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RootNamespace />
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="NCWE.Studio.Localization.es.json" />
+    <None Remove="NCWE.Studio.Localization.fr.json" />
+    <None Remove="NCWE.Studio.Localization.ja.json" />
+    <None Remove="NCWE.Studio.Localization.pl.json" />
+    <None Remove="NCWE.Studio.Localization.pt.json" />
+    <None Remove="Credits.packages.lock.json" />
+    <None Remove="Credits.dependencies.json" />
+    <None Remove="Credits.LICENSE.txt" />
+    <None Remove="Credits.licenses.Apache-2.0.txt" />
+    <None Remove="Credits.licenses.AssimpNet-5.0.0-beta1.txt" />
+    <None Remove="Credits.licenses.cimgui.txt" />
+    <None Remove="Credits.licenses.Concentus-2.2.2.txt" />
+    <None Remove="Credits.licenses.Dear-ImGui.txt" />
+    <None Remove="Credits.licenses.DotRecast.txt" />
+    <None Remove="Credits.licenses.ImGui.NET.txt" />
+    <None Remove="Credits.licenses.ImGuizmo.txt" />
+    <None Remove="Credits.licenses.K4os.Compression.LZ4.txt" />
+    <None Remove="Credits.licenses.LGPL-2.0.txt" />
+    <None Remove="Credits.licenses.Microsoft.ClearScript.Core-7.4.5.txt" />
+    <None Remove="Credits.licenses.Microsoft.ClearScript.V8-7.4.5.txt" />
+    <None Remove="Credits.licenses.Microsoft.ClearScript.V8.ICUData-7.4.5.txt" />
+    <None Remove="Credits.licenses.Microsoft.ClearScript.V8.Native.win-x64-7.4.5.txt" />
+    <None Remove="Credits.licenses.Microsoft.Web.WebView2-1.0.3719.77.txt" />
+    <None Remove="Credits.licenses.Microsoft.Windows.AI.MachineLearning-2.1.74.txt" />
+    <None Remove="Credits.licenses.Microsoft.Windows.SDK.BuildTools.MSIX-1.7.251221100.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK-2.5.1.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.AI-2.5.5.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.Base-2.0.4.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.DWrite-2.1.0.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.Foundation-2.3.12.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.InteractiveExperiences-2.1.9.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.ML-2.1.94.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.Runtime-2.5.1.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.Search-2.5.5.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.Widgets-2.0.5.txt" />
+    <None Remove="Credits.licenses.Microsoft.WindowsAppSDK.WinUI-2.3.9.txt" />
+    <None Remove="Credits.licenses.NAudio-2.2.1.txt" />
+    <None Remove="Credits.licenses.NAudio.Lame-2.1.0.txt" />
+    <None Remove="Credits.licenses.NVorbis-0.10.4.txt" />
+    <None Remove="Credits.licenses.SharpDX.txt" />
+    <None Remove="Credits.licenses.SixLabors.ImageSharp-3.1.12.txt" />
+    <None Remove="Credits.licenses.WolvenKit-repository.txt" />
+    <EmbeddedResource Include="NCWE.Studio.Localization.es.json" LogicalName="NCWE.Studio.Localization.es.json" />
+    <EmbeddedResource Include="NCWE.Studio.Localization.fr.json" LogicalName="NCWE.Studio.Localization.fr.json" />
+    <EmbeddedResource Include="NCWE.Studio.Localization.ja.json" LogicalName="NCWE.Studio.Localization.ja.json" />
+    <EmbeddedResource Include="NCWE.Studio.Localization.pl.json" LogicalName="NCWE.Studio.Localization.pl.json" />
+    <EmbeddedResource Include="NCWE.Studio.Localization.pt.json" LogicalName="NCWE.Studio.Localization.pt.json" />
+    <EmbeddedResource Include="Credits.packages.lock.json" LogicalName="Credits/packages.lock.json" />
+    <EmbeddedResource Include="Credits.dependencies.json" LogicalName="Credits/dependencies.json" />
+    <EmbeddedResource Include="Credits.LICENSE.txt" LogicalName="Credits/LICENSE.txt" />
+    <EmbeddedResource Include="Credits.licenses.Apache-2.0.txt" LogicalName="Credits/licenses/Apache-2.0.txt" />
+    <EmbeddedResource Include="Credits.licenses.AssimpNet-5.0.0-beta1.txt" LogicalName="Credits/licenses/AssimpNet-5.0.0-beta1.txt" />
+    <EmbeddedResource Include="Credits.licenses.cimgui.txt" LogicalName="Credits/licenses/cimgui.txt" />
+    <EmbeddedResource Include="Credits.licenses.Concentus-2.2.2.txt" LogicalName="Credits/licenses/Concentus-2.2.2.txt" />
+    <EmbeddedResource Include="Credits.licenses.Dear-ImGui.txt" LogicalName="Credits/licenses/Dear-ImGui.txt" />
+    <EmbeddedResource Include="Credits.licenses.DotRecast.txt" LogicalName="Credits/licenses/DotRecast.txt" />
+    <EmbeddedResource Include="Credits.licenses.ImGui.NET.txt" LogicalName="Credits/licenses/ImGui.NET.txt" />
+    <EmbeddedResource Include="Credits.licenses.ImGuizmo.txt" LogicalName="Credits/licenses/ImGuizmo.txt" />
+    <EmbeddedResource Include="Credits.licenses.K4os.Compression.LZ4.txt" LogicalName="Credits/licenses/K4os.Compression.LZ4.txt" />
+    <EmbeddedResource Include="Credits.licenses.LGPL-2.0.txt" LogicalName="Credits/licenses/LGPL-2.0.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.ClearScript.Core-7.4.5.txt" LogicalName="Credits/licenses/Microsoft.ClearScript.Core-7.4.5.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.ClearScript.V8-7.4.5.txt" LogicalName="Credits/licenses/Microsoft.ClearScript.V8-7.4.5.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.ClearScript.V8.ICUData-7.4.5.txt" LogicalName="Credits/licenses/Microsoft.ClearScript.V8.ICUData-7.4.5.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.ClearScript.V8.Native.win-x64-7.4.5.txt" LogicalName="Credits/licenses/Microsoft.ClearScript.V8.Native.win-x64-7.4.5.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.Web.WebView2-1.0.3719.77.txt" LogicalName="Credits/licenses/Microsoft.Web.WebView2-1.0.3719.77.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.Windows.AI.MachineLearning-2.1.74.txt" LogicalName="Credits/licenses/Microsoft.Windows.AI.MachineLearning-2.1.74.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.Windows.SDK.BuildTools.MSIX-1.7.251221100.txt" LogicalName="Credits/licenses/Microsoft.Windows.SDK.BuildTools.MSIX-1.7.251221100.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK-2.5.1.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK-2.5.1.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.AI-2.5.5.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.AI-2.5.5.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.Base-2.0.4.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.Base-2.0.4.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.DWrite-2.1.0.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.DWrite-2.1.0.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.Foundation-2.3.12.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.Foundation-2.3.12.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.InteractiveExperiences-2.1.9.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.InteractiveExperiences-2.1.9.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.ML-2.1.94.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.ML-2.1.94.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.Runtime-2.5.1.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.Runtime-2.5.1.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.Search-2.5.5.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.Search-2.5.5.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.Widgets-2.0.5.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.Widgets-2.0.5.txt" />
+    <EmbeddedResource Include="Credits.licenses.Microsoft.WindowsAppSDK.WinUI-2.3.9.txt" LogicalName="Credits/licenses/Microsoft.WindowsAppSDK.WinUI-2.3.9.txt" />
+    <EmbeddedResource Include="Credits.licenses.NAudio-2.2.1.txt" LogicalName="Credits/licenses/NAudio-2.2.1.txt" />
+    <EmbeddedResource Include="Credits.licenses.NAudio.Lame-2.1.0.txt" LogicalName="Credits/licenses/NAudio.Lame-2.1.0.txt" />
+    <EmbeddedResource Include="Credits.licenses.NVorbis-0.10.4.txt" LogicalName="Credits/licenses/NVorbis-0.10.4.txt" />
+    <EmbeddedResource Include="Credits.licenses.SharpDX.txt" LogicalName="Credits/licenses/SharpDX.txt" />
+    <EmbeddedResource Include="Credits.licenses.SixLabors.ImageSharp-3.1.12.txt" LogicalName="Credits/licenses/SixLabors.ImageSharp-3.1.12.txt" />
+    <EmbeddedResource Include="Credits.licenses.WolvenKit-repository.txt" LogicalName="Credits/licenses/WolvenKit-repository.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="WinRT.Runtime">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WinRT.Runtime.dll</HintPath>
+    </Reference>
+    <Reference Include="Microsoft.WinUI">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\Microsoft.WinUI.dll</HintPath>
+    </Reference>
+    <Reference Include="NCWE.Render">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Render.dll</HintPath>
+    </Reference>
+    <Reference Include="NCWE.Formats">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Formats.dll</HintPath>
+    </Reference>
+    <Reference Include="NCWE.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="System.Drawing.Common">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\System.Drawing.Common.dll</HintPath>
+    </Reference>
+    <Reference Include="NCWE.Export">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Export.dll</HintPath>
+    </Reference>
+    <Reference Include="Microsoft.Windows.SDK.NET">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\Microsoft.Windows.SDK.NET.dll</HintPath>
+    </Reference>
+    <Reference Include="Microsoft.InteractiveExperiences.Projection">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\Microsoft.InteractiveExperiences.Projection.dll</HintPath>
+    </Reference>
+    <Reference Include="NCWE.Collab">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Collab.dll</HintPath>
+    </Reference>
+    <Reference Include="NCWE.Collab.Client">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NCWE.Collab.Client.dll</HintPath>
+    </Reference>
+    <Reference Include="Microsoft.Windows.Storage.Pickers.Projection">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\Microsoft.Windows.Storage.Pickers.Projection.dll</HintPath>
+    </Reference>
+    <Reference Include="ImGui.NET">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\ImGui.NET.dll</HintPath>
+    </Reference>
+    <Reference Include="Vortice.DXGI">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\Vortice.DXGI.dll</HintPath>
+    </Reference>
+    <Reference Include="NAudio.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NAudio.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="NAudio.Wasapi">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\NAudio.Wasapi.dll</HintPath>
+    </Reference>
+    <Reference Include="Microsoft.Windows.ApplicationModel.Resources.Projection">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\Microsoft.Windows.ApplicationModel.Resources.Projection.dll</HintPath>
+    </Reference>
+    <Reference Include="WolvenKit.RED4">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WolvenKit.RED4.dll</HintPath>
+    </Reference>
+    <Reference Include="WolvenKit.Core">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\WolvenKit.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpGen.Runtime">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\SharpGen.Runtime.dll</HintPath>
+    </Reference>
+    <Reference Include="Vortice.Direct3D11">
+      <HintPath>D:\NCWE-Studio-1.0.0-win-x64\Vortice.Direct3D11.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>
