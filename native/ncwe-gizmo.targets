@@ -1,0 +1,41 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Builds the native gizmo bridge (native/, ImGui + ImGuizmo) with CMake as part of `dotnet build`, so a clean
+     clone compiles with one command. Imported by NCWE.Render, which Studio and Editor both reference: CMake runs
+     once per build, before either app copies artifacts/native/<Configuration>/ncwe-gizmo.dll.
+     Needs Visual Studio 2022 (or its Build Tools) with the C++ workload and its CMake component; CMake on PATH is
+     used first. The CMake sources are pinned by hash in native/CMakeLists.txt (first build needs internet).
+     Skip it with -p:NcweSkipNative=true when the DLL is provided some other way. -->
+<Project>
+  <PropertyGroup>
+    <NcweRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</NcweRoot>
+    <NcweNativeConfiguration Condition="'$(Configuration)' == 'Release'">Release</NcweNativeConfiguration>
+    <NcweNativeConfiguration Condition="'$(NcweNativeConfiguration)' == ''">Debug</NcweNativeConfiguration>
+    <NcweNativeBuildDir>$(NcweRoot)\.local\native</NcweNativeBuildDir>
+    <NcweGizmoDll>$(NcweRoot)\artifacts\native\$(NcweNativeConfiguration)\ncwe-gizmo.dll</NcweGizmoDll>
+    <NcweVsWhere>$(MSBuildProgramFiles32)\Microsoft Visual Studio\Installer\vswhere.exe</NcweVsWhere>
+  </PropertyGroup>
+
+  <Target Name="NcweBuildGizmo" BeforeTargets="BeforeBuild" Condition="'$(NcweSkipNative)' != 'true' and '$(OS)' == 'Windows_NT'"
+          Inputs="$(MSBuildThisFileDirectory)CMakeLists.txt;$(MSBuildThisFileDirectory)GizmoBridge.cpp" Outputs="$(NcweGizmoDll)">
+    <!-- CMake on PATH, else the one Visual Studio installs with its CMake component. -->
+    <Exec Command="where cmake" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="NcweCMakeOnPath" />
+      <Output TaskParameter="ExitCode" PropertyName="NcweWhereExit" />
+    </Exec>
+    <PropertyGroup>
+      <NcweCMake Condition="'$(NcweWhereExit)' == '0'">cmake</NcweCMake>
+    </PropertyGroup>
+    <Exec Condition="'$(NcweCMake)' == '' and Exists('$(NcweVsWhere)')" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low"
+          Command="&quot;$(NcweVsWhere)&quot; -latest -products * -requires Microsoft.VisualStudio.Component.VC.CMake.Project -find Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe">
+      <Output TaskParameter="ConsoleOutput" PropertyName="NcweCMakeFound" />
+    </Exec>
+    <PropertyGroup>
+      <NcweCMake Condition="'$(NcweCMake)' == '' and '$(NcweCMakeFound)' != ''">&quot;$(NcweCMakeFound)&quot;</NcweCMake>
+    </PropertyGroup>
+    <Error Condition="'$(NcweCMake)' == ''"
+           Text="ncwe-gizmo.dll needs CMake and the MSVC C++ compiler. Install Visual Studio 2022 Build Tools with the 'Desktop development with C++' workload (it includes CMake), or put the DLL at $(NcweGizmoDll) and build with -p:NcweSkipNative=true." />
+    <Exec Command="$(NcweCMake) -S &quot;$(NcweRoot)\native&quot; -B &quot;$(NcweNativeBuildDir)&quot; -A x64" />
+    <Exec Command="$(NcweCMake) --build &quot;$(NcweNativeBuildDir)&quot; --config $(NcweNativeConfiguration)" />
+    <Error Condition="!Exists('$(NcweGizmoDll)')" Text="CMake finished but $(NcweGizmoDll) was not produced." />
+  </Target>
+</Project>
