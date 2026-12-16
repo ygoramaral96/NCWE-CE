@@ -8,8 +8,26 @@
 
 ---
 
+## About this fork
+
+[![build](https://github.com/ygoramaral96/NCWE-CE/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/ygoramaral96/NCWE-CE/actions/workflows/build.yml)
+
+This is a fork of [Open2077/NCWE-CE](https://github.com/Open2077/NCWE-CE) (public release `fc1c9a5`, game 2.31). The goal is to bring it up to the features of **NCWE Studio 1.0.0** (game 2.5), then add what 1.0.0 does not export, starting with light settings: light unit, spot capsule, light channels and GI scale.
+
+| Phase | What | State |
+| --- | --- | --- |
+| 0 | Builds from a clean clone with one `dotnet build`, the native gizmo included; CI on every push | Done |
+| 1 | Read the 2.5 game: WolvenKit built from the commit NCWE 1.0.0 uses (`95074158`, WolvenKit `9.1.1-ncwe25.2`) | Next |
+| 2 | Port NCWE Studio 1.0.0 features, project by project (Core, Formats, Export, Render, Collab, Studio, MCP) | Planned |
+| 3 | New light fields in projects and exports, compatible with 1.0.0 project files | Planned |
+
+`rea/ncwe-1.0.0/` holds NCWE Studio 1.0.0 (GPL-3.0-only) decompiled with ILSpy, as a reference for phase 2. It is not part of the build; see its [README](rea/ncwe-1.0.0/README.md).
+
+---
+
 ## Contents
 
+- [About this fork](#about-this-fork)
 - [Highlights](#highlights)
 - [Export targets](#export-targets)
 - [Requirements](#requirements)
@@ -94,7 +112,7 @@ Changes to vanilla placements are *guarded*: they apply only when the source dat
 | --- | --- |
 | **OS** | Windows 10/11 x64, Direct3D 11 hardware GPU |
 | **Game** | Cyberpunk 2077 **2.31** (the tested build; other builds are unvalidated) |
-| **To build** | [.NET SDK 10.0.302 or a later 10.0 feature band](https://dotnet.microsoft.com/download/dotnet/10.0) (`global.json`), Visual Studio 2022 Build Tools with the MSVC C++ workload, a Windows SDK, and CMake (bundled with Visual Studio) |
+| **To build** | [.NET SDK 10.0.302 or a later 10.0 feature band](https://dotnet.microsoft.com/download/dotnet/10.0) (`global.json`), Visual Studio 2022 (or its Build Tools) with the **Desktop development with C++** workload, which brings the MSVC compiler, a Windows SDK and CMake. `dotnet build` finds CMake on `PATH` or through Visual Studio |
 | **To run exports** | [ArchiveXL](https://github.com/psiberx/cp2077-archive-xl) 1.27.1 or later, plus its requirements |
 
 The first restore downloads NuGet packages and native sources, so it needs internet access. Oodle is loaded from your game installation (`bin/x64/oo2ext_7_win64.dll`) and is never copied or redistributed.
@@ -259,7 +277,9 @@ src/
   NCWE.Mcp       MCP server for AI agents (stdio JSON-RPC to the Studio pipe)
   NCWE.Collab    Collaboration contract: REST payloads, live messages, reference client
   NCWE.Editor    Legacy ImGui viewer, kept for mesh inspection
-native/          Native gizmo bridge (ImGui + ImGuizmo, built with CMake)
+native/          Native gizmo bridge (ImGui + ImGuizmo); ncwe-gizmo.targets builds it during dotnet build
+rea/ncwe-1.0.0/  NCWE Studio 1.0.0 decompiled, reference only (not built)
+.github/         CI: clean build on windows-2022
 docs/licenses/   Third-party license texts
 ```
 
