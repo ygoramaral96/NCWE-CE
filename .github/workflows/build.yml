@@ -18,6 +18,6 @@ jobs:
       # Integration branch porte-1.0: only the projects already ported from 1.0 are built (the others,
       # Studio/Editor/Mcp, still target the old API until their own step). Extend the list per PR.
       - name: Restore
-        run: dotnet restore src/NCWE.Export/NCWE.Export.csproj --locked-mode
+        run: dotnet restore src/NCWE.Render/NCWE.Render.csproj --locked-mode
       - name: Build (Release)
-        run: dotnet build src/NCWE.Export/NCWE.Export.csproj -c Release --no-restore
+        run: dotnet build src/NCWE.Render/NCWE.Render.csproj -c Release --no-restore

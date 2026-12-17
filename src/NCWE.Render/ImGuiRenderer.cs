@@ -1,163 +1,324 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Numerics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using ImGuiNET;
+using Vortice;
 using Vortice.D3DCompiler;
+using Vortice.DXGI;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
-using Vortice.DXGI;
-using Vortice;
 
 namespace NCWE.Render;
 
-public sealed unsafe class ImGuiRenderer : IDisposable
+public sealed class ImGuiRenderer : IDisposable
 {
-    private readonly ID3D11Device _device;
-    private readonly ID3D11DeviceContext _context;
-    private readonly ID3D11VertexShader _vs;
-    private readonly ID3D11PixelShader _ps;
-    private readonly ID3D11InputLayout _layout;
-    private readonly ID3D11Buffer _projection;
-    private readonly ID3D11BlendState _blend;
-    private readonly ID3D11RasterizerState _rasterizer;
-    private readonly ID3D11DepthStencilState _depth;
-    private readonly ID3D11SamplerState _sampler;
-    private ID3D11Buffer? _vertices, _indices;
-    private int _vertexCapacity, _indexCapacity;
-    private ID3D11ShaderResourceView? _font;
-    public nint ImGuiContext { get; }
+	private readonly ID3D11Device _device;
 
-    public ImGuiRenderer(ID3D11Device device, ID3D11DeviceContext context)
-    {
-        NativeLibrary.SetDllImportResolver(typeof(ImGui).Assembly,(name,assembly,path)=>name=="cimgui"?NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory,"ncwe-gizmo.dll")):nint.Zero);
-        _device=device; _context=context;
-        ImGuiContext=ImGui.CreateContext(); ImGui.SetCurrentContext(ImGuiContext);
-        var io=ImGui.GetIO(); io.ConfigFlags|=ImGuiConfigFlags.DockingEnable; io.BackendFlags|=ImGuiBackendFlags.RendererHasVtxOffset;
-        io.ConfigWindowsMoveFromTitleBarOnly=true;
-        io.NativePtr->IniFilename=null;
-        ImGui.StyleColorsDark();
-        var style=ImGui.GetStyle(); style.WindowRounding=5; style.FrameRounding=4; style.GrabRounding=3;
-        style.WindowPadding=new(12,12); style.FramePadding=new(8,5); style.ItemSpacing=new(8,7);
-        style.Colors[(int)ImGuiCol.WindowBg]=new(.055f,.065f,.082f,1);
-        style.Colors[(int)ImGuiCol.Header]=new(.10f,.29f,.33f,1);
-        style.Colors[(int)ImGuiCol.HeaderHovered]=new(.13f,.40f,.43f,1);
-        style.Colors[(int)ImGuiCol.Button]=new(.10f,.27f,.31f,1);
-        style.Colors[(int)ImGuiCol.ButtonHovered]=new(.13f,.39f,.43f,1);
-        style.Colors[(int)ImGuiCol.CheckMark]=new(.28f,.86f,.77f,1);
-        var vs=Compiler.Compile(Shader,"VS","NCWE.ImGui","vs_5_0"); var ps=Compiler.Compile(Shader,"PS","NCWE.ImGui","ps_5_0");
-        _vs=device.CreateVertexShader(vs.Span); _ps=device.CreatePixelShader(ps.Span);
-        _layout=device.CreateInputLayout([new("POSITION",0,Format.R32G32_Float,0,0),new("TEXCOORD",0,Format.R32G32_Float,8,0),new("COLOR",0,Format.R8G8B8A8_UNorm,16,0)],vs.Span);
-        _projection=device.CreateBuffer(64,BindFlags.ConstantBuffer);
-        _blend=device.CreateBlendState(BlendDescription.NonPremultiplied);
-        _rasterizer=device.CreateRasterizerState(new RasterizerDescription {FillMode=FillMode.Solid,CullMode=CullMode.None,ScissorEnable=true,DepthClipEnable=true});
-        _depth=device.CreateDepthStencilState(new DepthStencilDescription {DepthEnable=false,DepthWriteMask=DepthWriteMask.Zero});
-        _sampler=device.CreateSamplerState(SamplerDescription.LinearClamp);
-        RebuildFont(1);
-    }
+	private readonly ID3D11DeviceContext _context;
 
-    // Latin-1, Latin Extended-A (œ), general punctuation (… ’ “ ” – —), the euro sign, arrows and
-    // geometric shapes: what the translated overlay texts use (Studio's interface languages).
-    private static readonly ushort[] LatinRanges=[0x0020,0x00FF,0x0100,0x017F,0x2000,0x206F,0x20AC,0x20AC,0x2190,0x21FF,0x25A0,0x25FF];
-    private static readonly nint GlyphRanges=Ranges([..LatinRanges,0]);
-    private static nint _japaneseRanges;
+	private readonly ID3D11VertexShader _vs;
 
-    // The interface language (Studio sets it at start): "ja" draws the overlay with a Japanese font
-    // (Yu Gothic: kana and the common kanji, plus the ranges above), others with Segoe UI.
-    public static string? Script { get; set; }
+	private readonly ID3D11PixelShader _ps;
 
-    private static nint Ranges(ushort[] ranges)
-    {
-        nint memory=System.Runtime.InteropServices.Marshal.AllocHGlobal(ranges.Length*2);   // kept for the process lifetime
-        for(int i=0;i<ranges.Length;i++)System.Runtime.InteropServices.Marshal.WriteInt16(memory,i*2,(short)ranges[i]);
-        return memory;
-    }
+	private readonly ID3D11InputLayout _layout;
 
-    // ImGui's Japanese ranges with the Latin ones above.
-    private static nint JapaneseRanges(ImFontAtlasPtr fonts)
-    {
-        if(_japaneseRanges!=0)return _japaneseRanges;
-        var ranges=new List<ushort>();
-        for(ushort* p=(ushort*)fonts.GetGlyphRangesJapanese();*p!=0;p++)ranges.Add(*p);
-        ranges.AddRange(LatinRanges); ranges.Add(0);
-        return _japaneseRanges=Ranges([..ranges]);
-    }
+	private readonly ID3D11Buffer _projection;
 
-    public void RebuildFont(float scale)
-    {
-        var io=ImGui.GetIO(); io.Fonts.Clear();
-        string fonts=Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
-        var path=Path.Combine(fonts,"segoeui.ttf"); nint ranges=GlyphRanges;
-        if(Script=="ja"&&new[]{"YuGothM.ttc","YuGothR.ttc","meiryo.ttc","msgothic.ttc"}.Select(f=>Path.Combine(fonts,f)).FirstOrDefault(File.Exists) is {} japanese)
-        { path=japanese; ranges=JapaneseRanges(io.Fonts); }
-        if(File.Exists(path))io.Fonts.AddFontFromFileTTF(path,17*scale,new ImFontConfigPtr(nint.Zero),ranges); else io.Fonts.AddFontDefault();
-        io.Fonts.GetTexDataAsRGBA32(out nint pixels,out int width,out int height);
-        using var texture=_device.CreateTexture2D(new Texture2DDescription {
-            Width=(uint)width,Height=(uint)height,MipLevels=1,ArraySize=1,Format=Format.R8G8B8A8_UNorm,
-            SampleDescription=new(1,0),Usage=ResourceUsage.Immutable,BindFlags=BindFlags.ShaderResource
-        },new SubresourceData(pixels,(uint)width*4));
-        _font?.Dispose(); _font=_device.CreateShaderResourceView(texture); io.Fonts.SetTexID(_font.NativePointer); io.Fonts.ClearTexData();
-    }
+	private readonly ID3D11BlendState _blend;
 
-    public void NewFrame(int width,int height,float dt)
-    {
-        ImGui.SetCurrentContext(ImGuiContext);
-        var io=ImGui.GetIO(); io.DisplaySize=new(width,height); io.DisplayFramebufferScale=Vector2.One; io.DeltaTime=Math.Clamp(dt,.001f,.1f);
-        ImGui.NewFrame();
-    }
+	private readonly ID3D11RasterizerState _rasterizer;
 
-    public void Render(ImDrawDataPtr data,ID3D11ShaderResourceView? scene)
-    {
-        if(data.TotalVtxCount==0 || data.DisplaySize.X<=0 || data.DisplaySize.Y<=0)return;
-        if(data.TotalVtxCount>_vertexCapacity) { _vertices?.Dispose(); _vertexCapacity=data.TotalVtxCount+5000; _vertices=_device.CreateBuffer((uint)_vertexCapacity*20,BindFlags.VertexBuffer,ResourceUsage.Dynamic,CpuAccessFlags.Write); }
-        if(data.TotalIdxCount>_indexCapacity) { _indices?.Dispose(); _indexCapacity=data.TotalIdxCount+10000; _indices=_device.CreateBuffer((uint)_indexCapacity*2,BindFlags.IndexBuffer,ResourceUsage.Dynamic,CpuAccessFlags.Write); }
-        var vb=_context.Map(_vertices!,0,MapMode.WriteDiscard); var ib=_context.Map(_indices!,0,MapMode.WriteDiscard);
-        try {
-            byte* vp=(byte*)vb.DataPointer; byte* ip=(byte*)ib.DataPointer;
-            for(int i=0;i<data.CmdListsCount;i++) {
-                var list=data.CmdLists[i]; var vBytes=list.VtxBuffer.Size*20; var iBytes=list.IdxBuffer.Size*2;
-                Buffer.MemoryCopy((void*)list.VtxBuffer.Data,vp,vBytes,vBytes); Buffer.MemoryCopy((void*)list.IdxBuffer.Data,ip,iBytes,iBytes);
-                vp+=vBytes; ip+=iBytes;
-            }
-        } finally {_context.Unmap(_vertices!,0);_context.Unmap(_indices!,0);}
-        var l=data.DisplayPos.X; var r=l+data.DisplaySize.X; var t=data.DisplayPos.Y; var b=t+data.DisplaySize.Y;
-        var matrix=new Matrix4x4(2/(r-l),0,0,0, 0,2/(t-b),0,0, 0,0,.5f,0, (r+l)/(l-r),(t+b)/(b-t),.5f,1);
-        _context.UpdateSubresource(matrix,_projection);
-        Setup(data.DisplaySize);
-        int vertexOffset=0,indexOffset=0;
-        for(int i=0;i<data.CmdListsCount;i++) {
-            var list=data.CmdLists[i];
-            for(int j=0;j<list.CmdBuffer.Size;j++) {
-                var cmd=list.CmdBuffer[j];
-                if(cmd.UserCallback!=0) { if(cmd.UserCallback==-8)Setup(data.DisplaySize); continue; }
-                var x=Math.Max(0,(int)(cmd.ClipRect.X-l));var y=Math.Max(0,(int)(cmd.ClipRect.Y-t));
-                var x2=Math.Min((int)data.DisplaySize.X,(int)(cmd.ClipRect.Z-l));var y2=Math.Min((int)data.DisplaySize.Y,(int)(cmd.ClipRect.W-t));
-                if(x2<=x||y2<=y)continue;
-                var texture=scene is not null && cmd.TextureId==scene.NativePointer ? scene : _font;
-                if(texture is null)continue;
-                _context.RSSetScissorRect(new RawRect(x,y,x2,y2)); _context.PSSetShaderResource(0,texture);
-                _context.DrawIndexed(cmd.ElemCount,cmd.IdxOffset+(uint)indexOffset,(int)cmd.VtxOffset+vertexOffset);
-            }
-            vertexOffset+=list.VtxBuffer.Size;indexOffset+=list.IdxBuffer.Size;
-        }
-    }
-    private void Setup(Vector2 size)
-    {
-        _context.RSSetViewport(0,0,size.X,size.Y);_context.RSSetState(_rasterizer);_context.OMSetBlendState(_blend);_context.OMSetDepthStencilState(_depth);
-        _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);_context.IASetInputLayout(_layout);
-        _context.IASetVertexBuffer(0,_vertices!,20);_context.IASetIndexBuffer(_indices!,Format.R16_UInt,0);
-        _context.VSSetShader(_vs);_context.VSSetConstantBuffer(0,_projection);_context.PSSetShader(_ps);_context.PSSetSampler(0,_sampler);
-    }
-    public void Dispose()
-    {
-        _vertices?.Dispose();_indices?.Dispose();_font?.Dispose();_vs.Dispose();_ps.Dispose();_layout.Dispose();_projection.Dispose();
-        _blend.Dispose();_rasterizer.Dispose();_depth.Dispose();_sampler.Dispose();ImGui.DestroyContext(ImGuiContext);
-    }
-    private const string Shader="""
-    cbuffer Projection:register(b0) { row_major float4x4 Matrix; }
-    struct V { float2 pos:POSITION;float2 uv:TEXCOORD;float4 color:COLOR; };
-    struct P { float4 pos:SV_POSITION;float2 uv:TEXCOORD;float4 color:COLOR; };
-    P VS(V v) { P o;o.pos=mul(float4(v.pos,0,1),Matrix);o.uv=v.uv;o.color=v.color;return o; }
-    Texture2D image:register(t0);SamplerState sampling:register(s0);
-    float4 PS(P p):SV_TARGET {return p.color*image.Sample(sampling,p.uv);}
-    """;
+	private readonly ID3D11DepthStencilState _depth;
+
+	private readonly ID3D11SamplerState _sampler;
+
+	private ID3D11Buffer? _vertices;
+
+	private ID3D11Buffer? _indices;
+
+	private int _vertexCapacity;
+
+	private int _indexCapacity;
+
+	private ID3D11ShaderResourceView? _font;
+
+	private static readonly ushort[] LatinRanges = new ushort[12]
+	{
+		32, 255, 256, 383, 8192, 8303, 8364, 8364, 8592, 8703,
+		9632, 9727
+	};
+
+	private static readonly nint GlyphRanges;
+
+	private static nint _japaneseRanges;
+
+	private const string Shader = "cbuffer Projection:register(b0) { row_major float4x4 Matrix; }\nstruct V { float2 pos:POSITION;float2 uv:TEXCOORD;float4 color:COLOR; };\nstruct P { float4 pos:SV_POSITION;float2 uv:TEXCOORD;float4 color:COLOR; };\nP VS(V v) { P o;o.pos=mul(float4(v.pos,0,1),Matrix);o.uv=v.uv;o.color=v.color;return o; }\nTexture2D image:register(t0);SamplerState sampling:register(s0);\nfloat4 PS(P p):SV_TARGET {return p.color*image.Sample(sampling,p.uv);}";
+
+	public nint ImGuiContext { get; }
+
+	public static string? Script { get; set; }
+
+	public unsafe ImGuiRenderer(ID3D11Device device, ID3D11DeviceContext context)
+	{
+		NativeLibrary.SetDllImportResolver(typeof(ImGui).Assembly, (string name, Assembly assembly, DllImportSearchPath? path) => (!(name == "cimgui")) ? IntPtr.Zero : NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "ncwe-gizmo.dll")));
+		_device = device;
+		_context = context;
+		ImGuiContext = ImGui.CreateContext();
+		ImGui.SetCurrentContext(ImGuiContext);
+		ImGuiIOPtr iO = ImGui.GetIO();
+		iO.ConfigFlags |= ImGuiConfigFlags.DockingEnable;
+		iO.BackendFlags |= ImGuiBackendFlags.RendererHasVtxOffset;
+		iO.ConfigWindowsMoveFromTitleBarOnly = true;
+		iO.NativePtr->IniFilename = null;
+		ImGui.StyleColorsDark();
+		ImGuiStylePtr style = ImGui.GetStyle();
+		style.WindowRounding = 5f;
+		style.FrameRounding = 4f;
+		style.GrabRounding = 3f;
+		style.WindowPadding = new Vector2(12f, 12f);
+		style.FramePadding = new Vector2(8f, 5f);
+		style.ItemSpacing = new Vector2(8f, 7f);
+		style.Colors[2] = new Vector4(0.055f, 0.065f, 0.082f, 1f);
+		style.Colors[24] = new Vector4(0.1f, 0.29f, 0.33f, 1f);
+		style.Colors[25] = new Vector4(0.13f, 0.4f, 0.43f, 1f);
+		style.Colors[21] = new Vector4(0.1f, 0.27f, 0.31f, 1f);
+		style.Colors[22] = new Vector4(0.13f, 0.39f, 0.43f, 1f);
+		style.Colors[18] = new Vector4(0.28f, 0.86f, 0.77f, 1f);
+		ReadOnlyMemory<byte> readOnlyMemory = Compiler.Compile("cbuffer Projection:register(b0) { row_major float4x4 Matrix; }\nstruct V { float2 pos:POSITION;float2 uv:TEXCOORD;float4 color:COLOR; };\nstruct P { float4 pos:SV_POSITION;float2 uv:TEXCOORD;float4 color:COLOR; };\nP VS(V v) { P o;o.pos=mul(float4(v.pos,0,1),Matrix);o.uv=v.uv;o.color=v.color;return o; }\nTexture2D image:register(t0);SamplerState sampling:register(s0);\nfloat4 PS(P p):SV_TARGET {return p.color*image.Sample(sampling,p.uv);}", "VS", "NCWE.ImGui", "vs_5_0");
+		ReadOnlyMemory<byte> readOnlyMemory2 = Compiler.Compile("cbuffer Projection:register(b0) { row_major float4x4 Matrix; }\nstruct V { float2 pos:POSITION;float2 uv:TEXCOORD;float4 color:COLOR; };\nstruct P { float4 pos:SV_POSITION;float2 uv:TEXCOORD;float4 color:COLOR; };\nP VS(V v) { P o;o.pos=mul(float4(v.pos,0,1),Matrix);o.uv=v.uv;o.color=v.color;return o; }\nTexture2D image:register(t0);SamplerState sampling:register(s0);\nfloat4 PS(P p):SV_TARGET {return p.color*image.Sample(sampling,p.uv);}", "PS", "NCWE.ImGui", "ps_5_0");
+		_vs = device.CreateVertexShader(readOnlyMemory.Span);
+		_ps = device.CreatePixelShader(readOnlyMemory2.Span);
+		_layout = device.CreateInputLayout(new InputElementDescription[3]
+		{
+			new InputElementDescription("POSITION", 0u, Format.R32G32_Float, 0u, 0u),
+			new InputElementDescription("TEXCOORD", 0u, Format.R32G32_Float, 8u, 0u),
+			new InputElementDescription("COLOR", 0u, Format.R8G8B8A8_UNorm, 16u, 0u)
+		}, readOnlyMemory.Span);
+		_projection = device.CreateBuffer(64u, BindFlags.ConstantBuffer);
+		_blend = device.CreateBlendState(BlendDescription.NonPremultiplied);
+		_rasterizer = device.CreateRasterizerState(new RasterizerDescription
+		{
+			FillMode = FillMode.Solid,
+			CullMode = CullMode.None,
+			ScissorEnable = true,
+			DepthClipEnable = true
+		});
+		_depth = device.CreateDepthStencilState(new DepthStencilDescription
+		{
+			DepthEnable = false,
+			DepthWriteMask = DepthWriteMask.Zero
+		});
+		_sampler = device.CreateSamplerState(SamplerDescription.LinearClamp);
+		RebuildFont(1f);
+	}
+
+	private static nint Ranges(ushort[] ranges)
+	{
+		nint num = Marshal.AllocHGlobal(ranges.Length * 2);
+		for (int i = 0; i < ranges.Length; i++)
+		{
+			Marshal.WriteInt16(num, i * 2, (short)ranges[i]);
+		}
+		return num;
+	}
+
+	private unsafe static nint JapaneseRanges(ImFontAtlasPtr fonts)
+	{
+		if (_japaneseRanges != 0)
+		{
+			return _japaneseRanges;
+		}
+		List<ushort> list = new List<ushort>();
+		for (ushort* ptr = (ushort*)fonts.GetGlyphRangesJapanese(); *ptr != 0; ptr++)
+		{
+			list.Add(*ptr);
+		}
+		list.AddRange(LatinRanges);
+		list.Add(0);
+		return _japaneseRanges = Ranges(list.ToArray());
+	}
+
+	public void RebuildFont(float scale)
+	{
+		ImGuiIOPtr iO = ImGui.GetIO();
+		iO.Fonts.Clear();
+		string fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+		string text = Path.Combine(fonts, "segoeui.ttf");
+		nint glyph_ranges = GlyphRanges;
+		if (Script == "ja")
+		{
+			string text2 = new string[4] { "YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc" }.Select((string f) => Path.Combine(fonts, f)).FirstOrDefault(File.Exists);
+			if (text2 != null)
+			{
+				text = text2;
+				glyph_ranges = JapaneseRanges(iO.Fonts);
+			}
+		}
+		if (File.Exists(text))
+		{
+			iO.Fonts.AddFontFromFileTTF(text, 17f * scale, new ImFontConfigPtr(IntPtr.Zero), glyph_ranges);
+		}
+		else
+		{
+			iO.Fonts.AddFontDefault();
+		}
+		iO.Fonts.GetTexDataAsRGBA32(out nint out_pixels, out int out_width, out int out_height);
+		using ID3D11Texture2D resource = _device.CreateTexture2D(new Texture2DDescription
+		{
+			Width = (uint)out_width,
+			Height = (uint)out_height,
+			MipLevels = 1u,
+			ArraySize = 1u,
+			Format = Format.R8G8B8A8_UNorm,
+			SampleDescription = new SampleDescription(1u, 0u),
+			Usage = ResourceUsage.Immutable,
+			BindFlags = BindFlags.ShaderResource
+		}, new SubresourceData(out_pixels, (uint)(out_width * 4)));
+		_font?.Dispose();
+		_font = _device.CreateShaderResourceView(resource);
+		iO.Fonts.SetTexID(_font.NativePointer);
+		iO.Fonts.ClearTexData();
+	}
+
+	public void NewFrame(int width, int height, float dt)
+	{
+		ImGui.SetCurrentContext(ImGuiContext);
+		ImGuiIOPtr iO = ImGui.GetIO();
+		iO.DisplaySize = new Vector2(width, height);
+		iO.DisplayFramebufferScale = Vector2.One;
+		iO.DeltaTime = Math.Clamp(dt, 0.001f, 0.1f);
+		ImGui.NewFrame();
+	}
+
+	public unsafe void Render(ImDrawDataPtr data, ID3D11ShaderResourceView? scene)
+	{
+		if (data.TotalVtxCount == 0 || data.DisplaySize.X <= 0f || data.DisplaySize.Y <= 0f)
+		{
+			return;
+		}
+		if (data.TotalVtxCount > _vertexCapacity)
+		{
+			_vertices?.Dispose();
+			_vertexCapacity = data.TotalVtxCount + 5000;
+			_vertices = _device.CreateBuffer((uint)(_vertexCapacity * 20), BindFlags.VertexBuffer, ResourceUsage.Dynamic, CpuAccessFlags.Write);
+		}
+		if (data.TotalIdxCount > _indexCapacity)
+		{
+			_indices?.Dispose();
+			_indexCapacity = data.TotalIdxCount + 10000;
+			_indices = _device.CreateBuffer((uint)(_indexCapacity * 2), BindFlags.IndexBuffer, ResourceUsage.Dynamic, CpuAccessFlags.Write);
+		}
+		MappedSubresource mappedSubresource = _context.Map(_vertices, 0u, MapMode.WriteDiscard);
+		MappedSubresource mappedSubresource2 = _context.Map(_indices, 0u, MapMode.WriteDiscard);
+		try
+		{
+			byte* ptr = (byte*)mappedSubresource.DataPointer;
+			byte* ptr2 = (byte*)mappedSubresource2.DataPointer;
+			for (int i = 0; i < data.CmdListsCount; i++)
+			{
+				ImDrawListPtr imDrawListPtr = data.CmdLists[i];
+				int num = imDrawListPtr.VtxBuffer.Size * 20;
+				int num2 = imDrawListPtr.IdxBuffer.Size * 2;
+				Buffer.MemoryCopy((void*)imDrawListPtr.VtxBuffer.Data, ptr, num, num);
+				Buffer.MemoryCopy((void*)imDrawListPtr.IdxBuffer.Data, ptr2, num2, num2);
+				ptr += num;
+				ptr2 += num2;
+			}
+		}
+		finally
+		{
+			_context.Unmap(_vertices, 0u);
+			_context.Unmap(_indices, 0u);
+		}
+		float x = data.DisplayPos.X;
+		float num3 = x + data.DisplaySize.X;
+		float y = data.DisplayPos.Y;
+		float num4 = y + data.DisplaySize.Y;
+		Matrix4x4 value = new Matrix4x4(2f / (num3 - x), 0f, 0f, 0f, 0f, 2f / (y - num4), 0f, 0f, 0f, 0f, 0.5f, 0f, (num3 + x) / (x - num3), (y + num4) / (num4 - y), 0.5f, 1f);
+		_context.UpdateSubresource(in value, _projection);
+		Setup(data.DisplaySize);
+		int num5 = 0;
+		int num6 = 0;
+		for (int j = 0; j < data.CmdListsCount; j++)
+		{
+			ImDrawListPtr imDrawListPtr2 = data.CmdLists[j];
+			for (int k = 0; k < imDrawListPtr2.CmdBuffer.Size; k++)
+			{
+				ImDrawCmdPtr imDrawCmdPtr = imDrawListPtr2.CmdBuffer[k];
+				if (imDrawCmdPtr.UserCallback != 0)
+				{
+					if (imDrawCmdPtr.UserCallback == -8)
+					{
+						Setup(data.DisplaySize);
+					}
+					continue;
+				}
+				int num7 = Math.Max(0, (int)(imDrawCmdPtr.ClipRect.X - x));
+				int num8 = Math.Max(0, (int)(imDrawCmdPtr.ClipRect.Y - y));
+				int num9 = Math.Min((int)data.DisplaySize.X, (int)(imDrawCmdPtr.ClipRect.Z - x));
+				int num10 = Math.Min((int)data.DisplaySize.Y, (int)(imDrawCmdPtr.ClipRect.W - y));
+				if (num9 > num7 && num10 > num8)
+				{
+					ID3D11ShaderResourceView iD3D11ShaderResourceView = (((object)scene != null && imDrawCmdPtr.TextureId == scene.NativePointer) ? scene : _font);
+					if ((object)iD3D11ShaderResourceView != null)
+					{
+						_context.RSSetScissorRect(new RawRect(num7, num8, num9, num10));
+						_context.PSSetShaderResource(0u, iD3D11ShaderResourceView);
+						_context.DrawIndexed(imDrawCmdPtr.ElemCount, imDrawCmdPtr.IdxOffset + (uint)num6, (int)imDrawCmdPtr.VtxOffset + num5);
+					}
+				}
+			}
+			num5 += imDrawListPtr2.VtxBuffer.Size;
+			num6 += imDrawListPtr2.IdxBuffer.Size;
+		}
+	}
+
+	private void Setup(Vector2 size)
+	{
+		_context.RSSetViewport(0f, 0f, size.X, size.Y);
+		_context.RSSetState(_rasterizer);
+		_context.OMSetBlendState(_blend);
+		_context.OMSetDepthStencilState(_depth);
+		_context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+		_context.IASetInputLayout(_layout);
+		_context.IASetVertexBuffer(0u, _vertices, 20u);
+		_context.IASetIndexBuffer(_indices, Format.R16_UInt, 0u);
+		_context.VSSetShader(_vs);
+		_context.VSSetConstantBuffer(0u, _projection);
+		_context.PSSetShader(_ps);
+		_context.PSSetSampler(0u, _sampler);
+	}
+
+	public void Dispose()
+	{
+		_vertices?.Dispose();
+		_indices?.Dispose();
+		_font?.Dispose();
+		_vs.Dispose();
+		_ps.Dispose();
+		_layout.Dispose();
+		_projection.Dispose();
+		_blend.Dispose();
+		_rasterizer.Dispose();
+		_depth.Dispose();
+		_sampler.Dispose();
+		ImGui.DestroyContext(ImGuiContext);
+	}
+
+	static ImGuiRenderer()
+	{
+		ushort[] latinRanges = LatinRanges;
+		int num = 0;
+		ushort[] array = new ushort[1 + latinRanges.Length];
+		ReadOnlySpan<ushort> readOnlySpan = new ReadOnlySpan<ushort>(latinRanges);
+		readOnlySpan.CopyTo(new Span<ushort>(array).Slice(num, readOnlySpan.Length));
+		num += readOnlySpan.Length;
+		array[num] = 0;
+		GlyphRanges = Ranges(array);
+	}
 }
