@@ -1,474 +1,863 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Security.Cryptography;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Threading;
 using NCWE.Core;
+using WolvenKit.Common.FNV1A;
 using WolvenKit.RED4.Archive.Buffer;
-using WolvenKit.RED4.Archive.IO;
 using WolvenKit.RED4.Types;
-using Vector3 = System.Numerics.Vector3;
-using Quaternion = System.Numerics.Quaternion;
-using Matrix4x4 = System.Numerics.Matrix4x4;
-using Archive = WolvenKit.RED4.Archive.Archive;
 
 namespace NCWE.Formats;
 
-public sealed partial class GameArchiveIndex
-{
-    public async Task<SectorSnapshot> LoadSectorAsync(ulong hash, CancellationToken cancellation = default, long maximumSourceBytes = 256 * 1024 * 1024)
-    {
-        await _worker.WaitAsync(cancellation);
-        try { return await Task.Run(() => LoadSector(hash, cancellation, maximumSourceBytes), cancellation); }
-        finally { _worker.Release(); }
-    }
-
-    // Concurrent route used by streaming: extraction is serialized, decoding is not.
-    public Task<SectorSnapshot> ReadSectorConcurrentAsync(ulong hash, CancellationToken cancellation = default, long maximumSourceBytes = 256 * 1024 * 1024)
-        => Task.Run(() => LoadSector(hash, cancellation, maximumSourceBytes), cancellation);
-
-    private SectorSnapshot LoadSector(ulong hash, CancellationToken cancellation, long maximumSourceBytes)
-    {
-        cancellation.ThrowIfCancellationRequested();
-        if (!_entries.TryGetValue(hash, out var entry)) throw new FileNotFoundException($"Unknown sector {hash}.");
-        if (entry.Size > maximumSourceBytes) throw new NotSupportedException("Sector exceeds the configured source resource budget.");
-        using var data = ExtractEntry(entry, cancellation);
-        var fingerprint = Convert.ToHexString(SHA256.HashData(data.GetBuffer().AsSpan(0, checked((int)data.Length))));
-        using var reader = new CR2WReader(data);
-        // 2.x sectors serialize some properties with their default value (for example
-        // worldConversationData.interruptionOperations). WK 9.0.1 rejects the whole
-        // file; the value it read is still assigned, so only this case is tolerated.
-        reader.ParsingError += SectorReader.TolerateSectorParsingError;
-        var code = reader.ReadFile(out var file);
-        if (code != EFileReadErrorCodes.NoError || file is null) throw new InvalidDataException($"Sector CR2W read failed: {code}");
-        using (file)
-        {
-            if (file.RootChunk is not worldStreamingSector sector) throw new InvalidDataException("Resource is not a streaming sector.");
-            return SectorReader.Convert(sector, new(hash, entry.FileName, fingerprint), Find, cancellation, foliage: FoliageOf(file), template: BendedTemplate, entity: ResolveEntity);
-        }
-    }
-}
-
 public static class SectorReader
 {
-    // Accept two benign 2.x serialization quirks; any other parsing error still fails.
-    // A sync/async resource-reference flavour mismatch (seen on WorldWidgetComponent)
-    // drops that reference: placement conversion never reads widget resources.
-    internal static bool TolerateSectorParsingError(ParsingErrorEventArgs e)
-    {
-        if (e is InvalidDefaultValueEventArgs) return true;
-        static bool Reference(string type) => type.StartsWith("rRef:", StringComparison.Ordinal) || type.StartsWith("raRef:", StringComparison.Ordinal);
-        if (e is InvalidRTTIEventArgs rtti && Reference(rtti.ExpectedType) && Reference(rtti.ActualType)) { rtti.Value = null; return true; }
-        return false;
-    }
+	public const int MaximumFoliagePerNode = 4096;
 
-    public const int MaximumFoliagePerNode = 4096;
-    public const int MaximumFoliagePerSector = 60_000;
+	public const int MaximumFoliagePerSector = 60000;
 
-    public static SectorSnapshot Convert(worldStreamingSector sector, ResourceIdentity source,
-        Func<ulong, ArchiveResource?> resolve, CancellationToken cancellation = default, int maximumPlacements = 100_000,
-        Func<ulong, FoliageStance[]?>? foliage = null, Func<string, ArchiveResource?>? template = null, Func<ulong, string, EntityVisual?>? entity = null)
-    {
-        if (sector.NodeData.Buffer.Data is not worldNodeDataBuffer setups)
-            throw new NotSupportedException("WolvenKit did not decode this sector's node placement buffer.");
-        if (maximumPlacements <= 0 || setups.Count > maximumPlacements) throw new NotSupportedException("Sector exceeds the placement expansion limit.");
-        var placements = ImmutableArray.CreateBuilder<SourcePlacement>();
-        var actors = ImmutableArray.CreateBuilder<CollisionActorRecord>();
-        var diagnostics = ImmutableArray.CreateBuilder<string>();
-        int plants = 0;
-        var usage = setups.GroupBy(s => (int)s.NodeIndex).ToDictionary(g => g.Key, g => g.Count());
-        var overlapping = FindOverlappingInstanceRanges(sector);
-        var ranges = sector.VariantIndices.Select(v => (int)v).ToImmutableArray();
-        if (ranges.Any(v => v < 0 || v > setups.Count) || !ranges.SequenceEqual(ranges.Order()))
-            throw new InvalidDataException("Sector has invalid placement range boundaries.");
-        for (int placementIndex = 0; placementIndex < setups.Count; placementIndex++)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var setup = setups[placementIndex];
-            int nodeIndex = setup.NodeIndex;
-            if (nodeIndex >= sector.Nodes.Count)
-            { diagnostics.Add($"Placement {placementIndex} refers to missing node definition {nodeIndex}."); continue; }
-            var node = sector.Nodes[nodeIndex].Chunk;
-            if (node is null) { diagnostics.Add($"Node {nodeIndex} has a null definition."); continue; }
-            string type = node.GetType().Name;
-            var anchor = new SourceAnchor(source, nodeIndex, placementIndex, -1, setup.Id, type, setups.Count, 0);
-            string name = node.DebugName.ToString() ?? "";
-            if (string.IsNullOrEmpty(name) || name == "None") name = $"{type} #{placementIndex}";
-            // Nodes with a global reference (QuestPrefabRefHash: entities, devices, their proxies) are
-            // editable like the rest; the editor warns that quests and scripts can address them.
-            string? restriction = null;
-            MeshReference? mesh = null;
-            var support = PlacementSupport.Unsupported;
-            var transform = new PlacementTransform(new(setup.Position.X, setup.Position.Y, setup.Position.Z),
-                new(setup.Orientation.I, setup.Orientation.J, setup.Orientation.K, setup.Orientation.R),
-                new(setup.Scale.X, setup.Scale.Y, setup.Scale.Z));
+	private const int MaximumDestructibleInstances = 1024;
 
-            if (node.GetType() == typeof(worldStaticMeshNode))
-            {
-                var staticNode = (worldStaticMeshNode)node;
-                mesh = Mesh(staticNode.Mesh, staticNode.MeshAppearance.ToString() ?? "default", resolve);
-                support = restriction is null ? PlacementSupport.StaticMesh : PlacementSupport.Unsupported;
-            }
-            else if (node.GetType() == typeof(worldInstancedMeshNode))
-            {
-                var instanced = (worldInstancedMeshNode)node;
-                mesh = Mesh(instanced.Mesh, instanced.MeshAppearance.ToString() ?? "default", resolve);
-                var range = instanced.WorldTransformsBuffer;
-                uint startValue = range.StartIndex, countValue = range.NumElements;
-                if (range.SharedDataBuffer.Chunk?.Buffer.Data is not WorldTransformsBuffer buffer || (ulong)startValue + countValue > (ulong)buffer.Transforms.Count)
-                    restriction = "Instanced mesh has an unsupported or invalid shared transform range.";
-                else
-                {
-                    int start = (int)startValue, count = (int)countValue;
-                    if (usage[nodeIndex] != 1) restriction = "Shared instanced node has multiple placement owners; read-only.";
-                    if (overlapping.Contains(nodeIndex)) restriction = "Instanced transform range overlaps another node; read-only to preserve independent targets.";
-                    // These are already world-space transforms. Applying setup again doubles the placement.
-                    for (int instance = 0; instance < count; instance++)
-                    {
-                        var t = buffer.Transforms[start + instance];
-                        var instanceTransform = new PlacementTransform(new(t.Translation.X, t.Translation.Y, t.Translation.Z),
-                            new(t.Rotation.I, t.Rotation.J, t.Rotation.K, t.Rotation.R), new(t.Scale.X, t.Scale.Y, t.Scale.Z));
-                        Add(anchor with { InstanceIndex = instance, ExpectedInstances = count }, $"{name} / instance {instance}", mesh,
-                            instanceTransform, restriction is null ? PlacementSupport.InstancedMesh : PlacementSupport.Unsupported, restriction);
-                    }
-                    continue;
-                }
-            }
-            else if (node is worldEntityProxyMeshNode entityProxy)
-            {
-                // The mesh an entity shows beyond its attach distance (the game swaps them at
-                // EntityAttachDistance): hidden closer than that, edited together with its entity.
-                mesh = Mesh(entityProxy.Mesh, entityProxy.MeshAppearance.ToString() ?? "default", resolve);
-                ulong owner = entityProxy.OwnerGlobalId.Hash;
-                Add(anchor, name, mesh, transform, owner != 0 ? PlacementSupport.NodeTransform : PlacementSupport.Unsupported,
-                    owner != 0 ? null : "Entity proxy without an owner; display only.", Math.Max(1, (float)entityProxy.EntityAttachDistance), proxyOwner: owner);
-                continue;
-            }
-            else if (node is worldPrefabProxyMeshNode proxy)
-            {
-                // Display-only distant representation of a whole area (generic, road, terrain).
-                mesh = Mesh(proxy.Mesh, proxy.MeshAppearance.ToString() ?? "default", resolve);
-                restriction ??= "Distant proxy representation; display only.";
-                Add(anchor, name, mesh, transform, PlacementSupport.Unsupported, restriction, proxy.NearAutoHideDistance);
-                continue;
-            }
-            else if (node is worldBendedMeshNode bended)
-            {
-                // The referenced br_* mesh is generated by the engine; bend its template instead.
-                var generated = bended.Mesh.DepotPath.GetResolvedText() ?? "";
-                var frames = bended.DeformationData.Select(m => new Matrix4x4(m.X.X, m.X.Y, m.X.Z, m.X.W, m.Y.X, m.Y.Y, m.Y.Z, m.Y.W,
-                    m.Z.X, m.Z.Y, m.Z.Z, m.Z.W, m.W.X, m.W.Y, m.W.Z, m.W.W)).ToImmutableArray();
-                // Some br_* meshes ship in the archives (Pacifica, EP1, quest locations): straight
-                // pieces along Y with their real materials, which the engine bends with the frames.
-                if (RoadBending.TemplateFileName(generated) is not null && resolve(bended.Mesh.DepotPath.GetRedHash()) is not null && !frames.IsEmpty)
-                {
-                    Add(anchor, name, Mesh(bended.Mesh, bended.MeshAppearance.ToString() ?? "default", resolve), transform,
-                        PlacementSupport.Unsupported, "Bended mesh from the archives; display only.", deformation: frames);
-                    continue;
-                }
-                // Cables (worldCableMeshNode) reference a real tube template along X; bend it directly.
-                var resource = RoadBending.TemplateFileName(generated) is { } fileName ? template?.Invoke(fileName)
-                    : resolve(bended.Mesh.DepotPath.GetRedHash());
-                if (resource is null || frames.IsEmpty)
-                { Add(anchor, name, null, transform, PlacementSupport.Unsupported, $"Bended mesh template not found for {Path.GetFileName(generated)}."); continue; }
-                Add(anchor, name, new(resource.Hash, resource.Path, bended.MeshAppearance.ToString() ?? "default"), transform,
-                    PlacementSupport.Unsupported, node is worldCableMeshNode ? "Cable bent along its curve; display only." : "Bended (road) mesh rebuilt from its template; display only.", deformation: frames);
-                continue;
-            }
-            else if (node is worldFoliageNode plant)
-            {
-                // Stances are offsets from the node placement (verified on 2.31 data).
-                mesh = Mesh(plant.Mesh, plant.MeshAppearance.ToString() ?? "default", resolve);
-                var stances = foliage?.Invoke(plant.FoliageResource.DepotPath.GetRedHash());
-                int begin = (int)(uint)plant.PopulationSpanInfo.StancesBegin, count = (int)(uint)plant.PopulationSpanInfo.StancesCount;
-                if (mesh.Hash == 0 || stances is null || begin < 0 || begin + count > stances.Length)
-                { Add(anchor, name, null, transform, PlacementSupport.Unsupported, "Foliage resource unavailable; not displayed."); continue; }
-                count = Math.Min(count, MaximumFoliagePerNode);
-                // No sector of 2.31 comes near this (the densest holds 34,387 plants): a sector
-                // beyond it still loads, without the plants over the limit.
-                if (plants + count > MaximumFoliagePerSector)
-                {
-                    if (plants <= MaximumFoliagePerSector) diagnostics.Add($"More than {MaximumFoliagePerSector} plants: the rest is not displayed.");
-                    plants = MaximumFoliagePerSector + 1;
-                    Add(anchor, name, null, transform, PlacementSupport.Unsupported, "Plants over the sector's display limit; not displayed."); continue;
-                }
-                plants += count;
-                // The game stops streaming a plant node beyond its own distance (a few tens of metres
-                // for sticks, stones and grass; its setup's is unlimited).
-                float streaming = (float)plant.StreamingDistance;
-                if (!float.IsFinite(streaming) || streaming <= 0) streaming = 0;
-                for (int k = 0; k < count; k++)
-                {
-                    var stance = stances[begin + k];
-                    var local = transform.Scale * stance.Scale;
-                    var world = new PlacementTransform(
-                        transform.Position + Vector3.Transform(stance.Position * transform.Scale, transform.Rotation),
-                        Quaternion.Concatenate(stance.Rotation, transform.Rotation), local);
-                    Add(anchor with { InstanceIndex = k, ExpectedInstances = count }, $"{name} / plant {k}", mesh, world,
-                        PlacementSupport.Unsupported, "Foliage instance; display only.", streaming: streaming);
-                }
-                continue;
-            }
-            else if (node is worldEntityNode entityNode && entity?.Invoke(entityNode.EntityTemplate.DepotPath.GetRedHash(), entityNode.AppearanceName.ToString() ?? "") is { } visual)
-            {
-                // Entities (doors, devices, props): drawn from their appearance's meshes, moved and
-                // deleted as whole nodes.
-                var door = visual.Door is { } settings ? GameArchiveIndex.ApplyInstanceData(settings, entityNode) : null;
-                bool editable = restriction is null;
-                string templatePath = entityNode.EntityTemplate.DepotPath.GetResolvedText() ?? "";
-                var info = new EntityInfo(templatePath, visual.Appearance) { EntityClass = visual.EntityClass, Door = door };
-                // Doors are editable elements (appearance, behaviour) and get a state-colored icon.
-                var doorElement = door is null || templatePath.Length == 0 ? null : new ElementProperties(ElementKind.Door) { Resource = templatePath, Appearance = visual.Appearance, Door = door };
-                Add(anchor, name, null, transform, editable ? PlacementSupport.NodeTransform : PlacementSupport.Unsupported, editable ? null : restriction,
-                    marker: door is null ? null : new DebugMarker("Door", DoorColor(door), 0), element: doorElement, entityInfo: info, parts: visual.Parts);
-                continue;
-            }
-            else if (node is worldStaticOccluderMeshNode occluderNode)
-            {
-                // Occluders hide what is behind them from the renderer; invisible in the game,
-                // drawn in the occlusion view. Edited as elements (type, autohide scale) or whole nodes.
-                mesh = Mesh(occluderNode.Mesh, "default", resolve);
-                string occluderMesh = occluderNode.Mesh.DepotPath.GetResolvedText() ?? "";
-                var properties = new ElementProperties(ElementKind.Occluder) { Resource = occluderMesh, OccluderType = occluderNode.OccluderType.ToString(), AutohideScale = (byte)occluderNode.AutohideDistanceScale };
-                Add(anchor, name, mesh, transform, mesh.Hash == 0 ? PlacementSupport.Unsupported : PlacementSupport.NodeTransform, null, element: occluderMesh.Length > 0 ? properties : null, occluderNode: true);
-                continue;
-            }
-            else if (node is worldInstancedOccluderNode instancedOccluder)
-            {
-                // Each instance carries its world matrix (rows: scaled axes, then position); the
-                // setup is the identity. ArchiveXL edits only the node as a whole: deletion.
-                mesh = Mesh(instancedOccluder.Mesh, "default", resolve);
-                var offsets = ImmutableArray.CreateBuilder<PlacementTransform>(instancedOccluder.Buffer.Count);
-                foreach (var b in instancedOccluder.Buffer)
-                {
-                    var matrix = new Matrix4x4(b.Unknown1.X, b.Unknown1.Y, b.Unknown1.Z, 0, b.Unknown2.X, b.Unknown2.Y, b.Unknown2.Z, 0, b.Unknown3.X, b.Unknown3.Y, b.Unknown3.Z, 0, b.Unknown4.X, b.Unknown4.Y, b.Unknown4.Z, 1);
-                    try { offsets.Add(PlacementTransform.FromGameMatrix(matrix)); } catch (InvalidDataException) { }
-                }
-                Add(anchor, name, mesh, transform, mesh.Hash == 0 ? PlacementSupport.Unsupported : PlacementSupport.NodeTransform,
-                    mesh.Hash == 0 ? null : $"Instanced occluder ({offsets.Count} occluders): deleted as a whole, or turned into individual occluders.", offsets: offsets.ToImmutable(), occluderNode: true);
-                continue;
-            }
-            else if (DisplayMesh(node) is { } display)
-            {
-                // Other mesh families: rendered at the placement transform; the whole-node ones
-                // (destructibles, rotating, dynamic, advertisements...) move and delete as one node.
-                mesh = Mesh(display.Mesh, display.Appearance, resolve);
-                if (mesh.Hash == 0) mesh = null; // An empty reference has nothing to display.
-                bool whole = restriction is null && mesh is not null && NodeFamilies.WholeNode.Contains(type);
-                if (!whole) restriction ??= display.Note ?? $"{type} is displayed but not editable.";
-                support = whole ? PlacementSupport.NodeTransform : PlacementSupport.Unsupported;
-                if (node is worldInstancedDestructibleMeshNode destructible)
-                { Add(anchor, name, mesh, transform, support, restriction, offsets: DestructibleOffsets(destructible)); continue; }
-            }
-            else if (node is worldCollisionNode collisionNode && collisionNode.CompiledData.Buffer.Data is CollisionBuffer collisionBuffer && collisionBuffer.Actors.Count > 0)
-            {
-                // Static mesh collision is cooked here, apart from the meshes: each actor is kept at
-                // its own transform and follows the deletion of the mesh placed there.
-                for (int a = 0; a < collisionBuffer.Actors.Count; a++)
-                {
-                    var (actorTransform, shapes) = CollisionActor(collisionBuffer.Actors[a]);
-                    try { actorTransform = actorTransform.Validated(); } catch (InvalidDataException) { continue; }
-                    actors.Add(new(nodeIndex, placementIndex, setup.Id, a, collisionBuffer.Actors.Count, name, actorTransform, shapes, (ulong)collisionNode.SectorHash));
-                }
-                Add(anchor, name, null, transform, PlacementSupport.Unsupported, "Collision node: its actors are deleted with the meshes at their transforms.");
-                continue;
-            }
-            else if (Marker(node) is { } marker)
-            {
-                bool whole = restriction is null && NodeFamilies.WholeNode.Contains(type);
-                if (!whole) restriction ??= $"{type} is shown as a debug marker; not editable.";
-                Add(anchor, name, null, transform, whole ? PlacementSupport.NodeTransform : PlacementSupport.Unsupported, restriction, 0, marker, element: Element(node));
-                continue;
-            }
-            else restriction ??= $"{type} is not editable in the static-placement adapter.";
-            Add(anchor, name, mesh, transform, support, restriction);
-        }
-        // NodeCount means placement count, matching ArchiveXL expectedNodes/GetInstanceCount.
-        return new(source, setups.Count, sector.Level, sector.Category.ToString(), placements.ToImmutable(), diagnostics.ToImmutable())
-            { RangeStarts = ranges, PersistentRangeIndex = sector.PersisentNodeIndex, CollisionActors = actors.ToImmutable() };
+	internal static bool TolerateSectorParsingError(ParsingErrorEventArgs e)
+	{
+		if (e is InvalidDefaultValueEventArgs)
+		{
+			return true;
+		}
+		if (e is InvalidRTTIEventArgs e2 && Reference(e2.ExpectedType) && Reference(e2.ActualType))
+		{
+			e2.Value = null;
+			return true;
+		}
+		return false;
+		static bool Reference(string type)
+		{
+			if (!type.StartsWith("rRef:", StringComparison.Ordinal))
+			{
+				return type.StartsWith("raRef:", StringComparison.Ordinal);
+			}
+			return true;
+		}
+	}
 
-        // streaming: the distance beyond which the game no longer streams it, when its node says so itself (0: its setup's).
-        void Add(SourceAnchor anchor, string name, MeshReference? mesh, PlacementTransform transform, PlacementSupport support, string? diagnostic, float nearHide = 0, DebugMarker? marker = null, ImmutableArray<Matrix4x4> deformation = default, ImmutableArray<PlacementTransform> offsets = default, ElementProperties? element = null, EntityInfo? entityInfo = null, ImmutableArray<EntityPart> parts = default, ulong proxyOwner = 0, bool occluderNode = false, float streaming = 0)
-        {
-            // Plants have their own limit: they never crowd the sector's other placements out.
-            if (placements.Count - Math.Min(plants, MaximumFoliagePerSector) >= maximumPlacements) throw new NotSupportedException("Sector exceeds the placement expansion limit.");
-            try { transform = transform.Validated(); }
-            catch (InvalidDataException ex)
-            {
-                support = PlacementSupport.Unsupported; diagnostic = ex.Message;
-                transform = PlacementTransform.Identity with { Position = FinitePosition(transform.Position) };
-            }
-            if (mesh?.Hash == 0) { support = PlacementSupport.Unsupported; diagnostic = "Mesh reference is empty."; }
-            else if (mesh is not null && JunctionProxy(mesh, resolve) is { } junction)
-            {
-                // Road junction meshes (road_meshes\i_roadintersection_*\s0_*.mesh) are generated by
-                // the engine; the archives only ship the junction proxy next to them.
-                mesh = junction; support = PlacementSupport.Unsupported;
-                diagnostic = "Road junction generated by the engine; its proxy mesh is shown.";
-            }
-            int range = 0;
-            for (int i = 0; i < ranges.Length && ranges[i] <= anchor.PlacementIndex; i++) range = i;
-            placements.Add(new(anchor, name, mesh, transform, support, diagnostic) { RangeIndex = range,
-                QuestPrefabRef = setups[anchor.PlacementIndex].QuestPrefabRefHash,
-                MaxStreamingDistance = streaming > 0 ? streaming : setups[anchor.PlacementIndex].MaxStreamingDistance, NearHideDistance = nearHide, Marker = marker, Deformation = deformation.IsDefault ? [] : deformation, InstanceOffsets = offsets.IsDefault ? [] : offsets, Element = element, Entity = entityInfo, EntityParts = parts.IsDefault ? [] : parts, ProxyOwner = proxyOwner, OccluderNode = occluderNode,
-                Decal = sector.Nodes[anchor.NodeIndex].Chunk is worldStaticDecalNode decalNode
-                    ? new(decalNode.Material.DepotPath.GetRedHash(), decalNode.HorizontalFlip, decalNode.VerticalFlip, float.IsFinite(decalNode.AutoHideDistance) ? Math.Max(0, decalNode.AutoHideDistance) : 0, (int)decalNode.OrderNo, decalNode.IsStretchingEnabled)
-                    {
-                        NormalThreshold = !decalNode.EnableNormalTreshold ? -1 : float.IsFinite(decalNode.NormalThreshold) ? Math.Clamp(decalNode.NormalThreshold, 0, 90) : 1,
-                        Objects = (Enums.EDecalRenderMode)decalNode.DecalRenderMode switch
-                        {
-                            Enums.EDecalRenderMode.DRM_ObjectType => DecalObjects.OfType, Enums.EDecalRenderMode.DRM_AllDynamic => DecalObjects.Dynamic,
-                            Enums.EDecalRenderMode.DRM_All => DecalObjects.All, _ => DecalObjects.Static
-                        },
-                        ObjectType = (byte)(int)(Enums.ERenderObjectType)decalNode.SurfaceType
-                    } : null,
-                Occluder = sector.Nodes[anchor.NodeIndex].Chunk switch
-                {
-                    worldMeshNode meshNode => new MeshOccluder(meshNode.OccluderType.ToString(), (byte)meshNode.OccluderAutohideDistanceScale),
-                    worldStaticOccluderMeshNode occluder => new MeshOccluder(occluder.OccluderType.ToString(), (byte)occluder.AutohideDistanceScale),
-                    worldInstancedOccluderNode instanced => new MeshOccluder(instanced.OccluderType.ToString(), (byte)instanced.AutohideDistanceScale),
-                    _ => null
-                } });
-        }
-    }
+	public static SectorSnapshot Convert(worldStreamingSector sector, ResourceIdentity source, Func<ulong, ArchiveResource?> resolve, CancellationToken cancellation = default(CancellationToken), int maximumPlacements = 100000, Func<ulong, FoliageStance[]?>? foliage = null, Func<string, ArchiveResource?>? template = null, Func<ulong, string, EntityVisual?>? entity = null, Func<worldNode, ulong, ElementProperties?>? population = null)
+	{
+		IParseableBuffer data = sector.NodeData.Buffer.Data;
+		worldNodeDataBuffer setups = data as worldNodeDataBuffer;
+		if (setups == null)
+		{
+			throw new NotSupportedException("WolvenKit did not decode this sector's node placement buffer.");
+		}
+		if (maximumPlacements <= 0 || setups.Count > maximumPlacements)
+		{
+			throw new NotSupportedException("Sector exceeds the placement expansion limit.");
+		}
+		ImmutableArray<SourcePlacement>.Builder placements = ImmutableArray.CreateBuilder<SourcePlacement>();
+		ImmutableArray<CollisionActorRecord>.Builder builder = ImmutableArray.CreateBuilder<CollisionActorRecord>();
+		ImmutableArray<string>.Builder builder2 = ImmutableArray.CreateBuilder<string>();
+		int plants = 0;
+		ImmutableArray<int> ranges = ((IEnumerable<CInt32>)sector.VariantIndices).Select((Func<CInt32, int>)((CInt32 v) => v)).ToImmutableArray();
+		if (ranges.Any((int v) => v < 0 || v > setups.Count) || !ranges.SequenceEqual(ranges.Order()))
+		{
+			throw new InvalidDataException("Sector has invalid placement range boundaries.");
+		}
+		for (int num = 0; num < setups.Count; num++)
+		{
+			cancellation.ThrowIfCancellationRequested();
+			worldCompiledNodeInstanceSetupInfo setup = setups[num];
+			int num2 = setup.NodeIndex();
+			if (num2 >= sector.Nodes.Count)
+			{
+				builder2.Add($"Placement {num} refers to missing node definition {num2}.");
+				continue;
+			}
+			worldNode chunk = sector.Nodes[num2].Chunk;
+			if (chunk == null)
+			{
+				builder2.Add($"Node {num2} has a null definition.");
+				continue;
+			}
+			string name = chunk.GetType().Name;
+			SourceAnchor sourceAnchor = new SourceAnchor(source, num2, num, -1, setup.PlacementId(), name, setups.Count, 0);
+			string text = chunk.DebugName.ToString() ?? "";
+			if (string.IsNullOrEmpty(text) || text == "None")
+			{
+				text = $"{name} #{num}";
+			}
+			string text2 = null;
+			MeshReference meshReference = null;
+			PlacementSupport placementSupport = PlacementSupport.Unsupported;
+			PlacementTransform placementTransform = setup.Placement();
+			int num11;
+			if (chunk.GetType() == typeof(worldStaticMeshNode))
+			{
+				worldStaticMeshNode worldStaticMeshNode2 = (worldStaticMeshNode)chunk;
+				meshReference = Mesh(worldStaticMeshNode2.Mesh, worldStaticMeshNode2.MeshAppearance.ToString() ?? "default", resolve);
+				placementSupport = ((text2 == null) ? PlacementSupport.StaticMesh : PlacementSupport.Unsupported);
+			}
+			else if (chunk is worldCookedStaticMeshNode worldCookedStaticMeshNode2)
+			{
+				worldCookedMeshInnerNode worldCookedMeshNode_Class2 = CookedNodes.Entry((worldCookedStaticMeshNode2.Buffer.Data is worldCookedStaticMeshNodeBuffer worldCookedStaticMeshNodeBuffer2) ? worldCookedStaticMeshNodeBuffer2.InnerNodes : null, setup);
+				if (worldCookedMeshNode_Class2 == null)
+				{
+					Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Cooked static mesh without its entry; not displayed.", 0f, null, default, default, null, null, default, 0uL);
+					continue;
+				}
+				meshReference = Mesh(worldCookedMeshNode_Class2.Mesh, CookedNodes.Appearance(worldCookedMeshNode_Class2.MeshAppearance), resolve);
+				placementSupport = PlacementSupport.StaticMesh;
+			}
+			else
+			{
+				if (chunk is worldInstancedMeshNode node)
+				{
+					(worldInstancedMeshInnerNode, IReadOnlyList<RenderProxyTransform>)? tuple = CookedNodes.Instances(node, setup);
+					if (tuple.HasValue)
+					{
+						(worldInstancedMeshInnerNode, IReadOnlyList<RenderProxyTransform>) valueOrDefault = tuple.GetValueOrDefault();
+						worldInstancedMeshInnerNode item = valueOrDefault.Item1;
+						IReadOnlyList<RenderProxyTransform> item2 = valueOrDefault.Item2;
+						meshReference = Mesh(item.Mesh, CookedNodes.Appearance(item.MeshAppearance), resolve);
+						int count = item2.Count;
+						for (int num3 = 0; num3 < count; num3++)
+						{
+							RenderProxyTransform renderProxyTransform = item2[num3];
+							Add(sourceAnchor with
+							{
+								InstanceIndex = num3,
+								ExpectedInstances = count
+							}, $"{text} / instance {num3}", meshReference, new PlacementTransform(new System.Numerics.Vector3(renderProxyTransform.Transform.Position.X, renderProxyTransform.Transform.Position.Y, renderProxyTransform.Transform.Position.Z), new System.Numerics.Quaternion(renderProxyTransform.Transform.Orientation.I, renderProxyTransform.Transform.Orientation.J, renderProxyTransform.Transform.Orientation.K, renderProxyTransform.Transform.Orientation.R), new System.Numerics.Vector3(renderProxyTransform.Scale.X, renderProxyTransform.Scale.Y, renderProxyTransform.Scale.Z)), PlacementSupport.InstancedMesh, null, 0f, null, default, default, null, null, default, 0uL);
+						}
+					}
+					else
+					{
+						Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Instanced mesh has an unsupported or invalid transform range.", 0f, null, default, default, null, null, default, 0uL);
+					}
+					continue;
+				}
+				if (chunk is worldEntityProxyMeshNode { Mesh: var mesh, MeshAppearance: var meshAppearance } worldEntityProxyMeshNode2)
+				{
+					meshReference = Mesh(mesh, meshAppearance.ToString() ?? "default", resolve);
+					ulong num4 = worldEntityProxyMeshNode2.OwnerGlobalId.Hash;
+					string name2 = text;
+					MeshReference mesh2 = meshReference;
+					PlacementTransform transform = placementTransform;
+					int support = ((num4 != 0L) ? 3 : 0);
+					string diagnostic = ((num4 != 0L) ? null : "Entity proxy without an owner; display only.");
+					float nearHide = Math.Max(1f, worldEntityProxyMeshNode2.EntityAttachDistance);
+					ulong proxyOwner = num4;
+					Add(sourceAnchor, name2, mesh2, transform, (PlacementSupport)support, diagnostic, nearHide, null, default, default, null, null, default, proxyOwner);
+					continue;
+				}
+				if (chunk is worldPrefabProxyMeshNode { Mesh: var mesh3, MeshAppearance: var meshAppearance2 } worldPrefabProxyMeshNode2)
+				{
+					meshReference = Mesh(mesh3, meshAppearance2.ToString() ?? "default", resolve);
+					Add(sourceAnchor, text, meshReference, placementTransform, (text2 == null) ? PlacementSupport.NodeTransform : PlacementSupport.Unsupported, text2, worldPrefabProxyMeshNode2.NearAutoHideDistance, null, default, default, null, null, default, 0uL);
+					continue;
+				}
+				if (chunk is worldCookedGenericProxyMeshNode worldCookedGenericProxyMeshNode2)
+				{
+					WorldCookedGenericProxyMeshInnerNode worldCookedGenericProxyMeshNode_Class2 = CookedNodes.Entry((worldCookedGenericProxyMeshNode2.Buffer.Data is worldCookedGenericProxyMeshNode_Buffer worldCookedGenericProxyMeshNode_Buffer2) ? worldCookedGenericProxyMeshNode_Buffer2.InnerNodes : null, setup);
+					if (worldCookedGenericProxyMeshNode_Class2 == null)
+					{
+						Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Cooked proxy without its entry; not displayed.", 0f, null, default, default, null, null, default, 0uL);
+						continue;
+					}
+					float num5 = worldCookedGenericProxyMeshNode_Class2.NearAutoHideDistance;
+					Add(sourceAnchor, text, Mesh(worldCookedGenericProxyMeshNode_Class2.Mesh, CookedNodes.Appearance(worldCookedGenericProxyMeshNode_Class2.MeshAppearance), resolve), placementTransform, (text2 == null) ? PlacementSupport.NodeTransform : PlacementSupport.Unsupported, text2, (float.IsFinite(num5) && num5 > 0f) ? num5 : 0f, null, default, default, null, null, default, 0uL);
+					continue;
+				}
+				if (chunk is worldCookedBendedMeshNode worldCookedBendedMeshNode2)
+				{
+					worldCookedBendedMeshNodeBuffer worldCookedBendedMeshNodeBuffer2 = worldCookedBendedMeshNode2.Buffer.Data as worldCookedBendedMeshNodeBuffer;
+					int num6 = setup.Entry();
+					if (worldCookedBendedMeshNodeBuffer2 == null || num6 >= worldCookedBendedMeshNodeBuffer2.InnerNodes.Count || (long)(uint)worldCookedBendedMeshNodeBuffer2.InnerNodes[num6].DeformationDataStartIndex + (long)(uint)worldCookedBendedMeshNodeBuffer2.InnerNodes[num6].DeformationDataCount > worldCookedBendedMeshNodeBuffer2.DeformationData.Count)
+					{
+						Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Cooked bended mesh without its entry; not displayed.", 0f, null, default, default, null, null, default, 0uL);
+						continue;
+					}
+					worldCookedBendedMeshInnerNode worldCookedBendedMeshNode_Class2 = worldCookedBendedMeshNodeBuffer2.InnerNodes[num6];
+					ImmutableArray<Matrix4x4> frames = worldCookedBendedMeshNodeBuffer2.DeformationData.Skip((int)(uint)worldCookedBendedMeshNode_Class2.DeformationDataStartIndex).Take((int)(uint)worldCookedBendedMeshNode_Class2.DeformationDataCount).Select(CookedNodes.Frame)
+						.ToImmutableArray();
+					BendedPlacement(sourceAnchor, text, worldCookedBendedMeshNode_Class2.Mesh, CookedNodes.Appearance(worldCookedBendedMeshNode_Class2.MeshAppearance), frames, chunk is worldCookedCableMeshNode, placementTransform);
+					continue;
+				}
+				if (chunk is worldBendedMeshNode worldBendedMeshNode2)
+				{
+					BendedPlacement(sourceAnchor, text, worldBendedMeshNode2.Mesh, worldBendedMeshNode2.MeshAppearance.ToString() ?? "default", worldBendedMeshNode2.DeformationData.Select(CookedNodes.Frame).ToImmutableArray(), chunk is worldCableMeshNode, placementTransform);
+					continue;
+				}
+				if (chunk is worldFoliageNode { Mesh: var mesh4, MeshAppearance: var meshAppearance3 } worldFoliageNode2)
+				{
+					meshReference = Mesh(mesh4, meshAppearance3.ToString() ?? "default", resolve);
+					FoliageStance[] array = foliage?.Invoke(worldFoliageNode2.FoliageResource.DepotPath.GetRedHash());
+					int num7 = (int)(uint)worldFoliageNode2.PopulationSpanInfo.StancesBegin;
+					int num8 = (int)(uint)worldFoliageNode2.PopulationSpanInfo.StancesCount;
+					if (meshReference.Hash == 0L || array == null || num7 < 0 || num7 + num8 > array.Length)
+					{
+						Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Foliage resource unavailable; not displayed.", 0f, null, default, default, null, null, default, 0uL);
+						continue;
+					}
+					num8 = Math.Min(num8, 4096);
+					if (plants + num8 > 60000)
+					{
+						if (plants <= 60000)
+						{
+							builder2.Add($"More than {60000} plants: the rest is not displayed.");
+						}
+						plants = 60001;
+						Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Plants over the sector's display limit; not displayed.", 0f, null, default, default, null, null, default, 0uL);
+						continue;
+					}
+					plants += num8;
+					float num9 = worldFoliageNode2.StreamingDistance;
+					if (!float.IsFinite(num9) || num9 <= 0f)
+					{
+						num9 = 0f;
+					}
+					for (int num10 = 0; num10 < num8; num10++)
+					{
+						FoliageStance foliageStance = array[num7 + num10];
+						System.Numerics.Vector3 scale = placementTransform.Scale * foliageStance.Scale;
+						PlacementTransform transform2 = new PlacementTransform(placementTransform.Position + System.Numerics.Vector3.Transform(foliageStance.Position * placementTransform.Scale, placementTransform.Rotation), System.Numerics.Quaternion.Concatenate(foliageStance.Rotation, placementTransform.Rotation), scale);
+						SourceAnchor anchor = sourceAnchor with
+						{
+							InstanceIndex = num10,
+							ExpectedInstances = num8
+						};
+						string name3 = $"{text} / plant {num10}";
+						MeshReference mesh5 = meshReference;
+						float streaming = num9;
+						Add(anchor, name3, mesh5, transform2, PlacementSupport.Unsupported, "Foliage instance; display only.", 0f, null, default, default, null, null, default, 0uL, occluderNode: false, streaming);
+					}
+					continue;
+				}
+				if ((chunk is worldAISpotNode || chunk is worldPopulationSpawnerNode || chunk is worldCompiledCommunityAreaNode || chunk is worldCrowdNullAreaNode) ? true : false)
+				{
+					ElementProperties elementProperties = population?.Invoke(chunk, setup.GlobalRef());
+					string kind = elementProperties?.Kind switch
+					{
+						ElementKind.NpcSpawner => "Npc", 
+						ElementKind.Workspot => "Interaction", 
+						ElementKind.CrowdExclusion => "Zone", 
+						_ => "Community", 
+					};
+					string name4 = text;
+					PlacementTransform transform3 = placementTransform;
+					int support2 = (((object)elementProperties != null) ? 3 : 0);
+					string diagnostic2 = (((object)elementProperties == null) ? "This native population variant has no editable registry data." : null);
+					DebugMarker marker = new DebugMarker(kind, ((object)elementProperties == null) ? new System.Numerics.Vector4(0.6f, 0.6f, 0.6f, 1f) : new System.Numerics.Vector4(elementProperties.DisplayColor, 1f), 0f);
+					ElementProperties element = elementProperties;
+					Add(sourceAnchor, name4, null, transform3, (PlacementSupport)support2, diagnostic2, 0f, marker, default, default, element, null, default, 0uL);
+					continue;
+				}
+				ZoneSettings zoneSettings = ZoneNodes.Read(chunk);
+				if ((object)zoneSettings != null)
+				{
+					string name5 = text;
+					PlacementTransform transform4 = placementTransform;
+					DebugMarker marker2 = new DebugMarker("Zone", zoneSettings.Color, 0f);
+					ElementProperties element = new ElementProperties(ElementKind.Zone)
+					{
+						Zone = zoneSettings
+					};
+					Add(sourceAnchor, name5, null, transform4, PlacementSupport.NodeTransform, null, 0f, marker2, default, default, element, null, default, 0uL);
+					continue;
+				}
+				if (chunk is worldEntityNode worldEntityNode2)
+				{
+					EntityVisual entityVisual = entity?.Invoke(worldEntityNode2.EntityTemplate.DepotPath.GetRedHash(), worldEntityNode2.AppearanceName.ToString() ?? "");
+					if ((object)entityVisual != null)
+					{
+						DoorSettings door = entityVisual.Door;
+						DoorSettings doorSettings = (((object)door != null) ? GameArchiveIndex.ApplyInstanceData(door, worldEntityNode2) : null);
+						bool flag = text2 == null;
+						string text3 = worldEntityNode2.EntityTemplate.DepotPath.GetResolvedText() ?? "";
+						EntityInfo entityInfo = new EntityInfo(text3, entityVisual.Appearance)
+						{
+							EntityClass = entityVisual.EntityClass,
+							Door = doorSettings
+						};
+						ElementProperties elementProperties2 = (((object)doorSettings == null || text3.Length == 0) ? null : new ElementProperties(ElementKind.Door)
+						{
+							Resource = text3,
+							Appearance = entityVisual.Appearance,
+							Door = doorSettings
+						});
+						string name6 = text;
+						PlacementTransform transform5 = placementTransform;
+						int support3 = (flag ? 3 : 0);
+						string diagnostic3 = (flag ? null : text2);
+						DebugMarker marker3 = (((object)doorSettings == null) ? null : new DebugMarker("Door", DoorColor(doorSettings), 0f));
+						ElementProperties element = elementProperties2;
+						EntityInfo entityInfo2 = entityInfo;
+						ImmutableArray<EntityPart> parts = entityVisual.Parts;
+						Add(sourceAnchor, name6, null, transform5, (PlacementSupport)support3, diagnostic3, 0f, marker3, default, default, element, entityInfo2, parts, 0uL);
+						continue;
+					}
+				}
+				if (chunk is worldStaticOccluderMeshNode worldStaticOccluderMeshNode2)
+				{
+					meshReference = Mesh(worldStaticOccluderMeshNode2.Mesh, "default", resolve);
+					string text4 = worldStaticOccluderMeshNode2.Mesh.DepotPath.GetResolvedText() ?? "";
+					ElementProperties elementProperties3 = new ElementProperties(ElementKind.Occluder)
+					{
+						Resource = text4,
+						OccluderType = worldStaticOccluderMeshNode2.OccluderType.ToString(),
+						AutohideScale = (byte)worldStaticOccluderMeshNode2.AutohideDistanceScale
+					};
+					string name7 = text;
+					MeshReference mesh6 = meshReference;
+					PlacementTransform transform6 = placementTransform;
+					int support4 = ((meshReference.Hash != 0L) ? 3 : 0);
+					ElementProperties element = ((text4.Length > 0) ? elementProperties3 : null);
+					Add(sourceAnchor, name7, mesh6, transform6, (PlacementSupport)support4, null, 0f, null, default, default, element, null, default, 0uL, occluderNode: true);
+					continue;
+				}
+				if (chunk is worldInstancedOccluderNode worldInstancedOccluderNode2)
+				{
+					meshReference = Mesh(worldInstancedOccluderNode2.Mesh, "default", resolve);
+					ImmutableArray<PlacementTransform>.Builder builder3 = ImmutableArray.CreateBuilder<PlacementTransform>(worldInstancedOccluderNode2.Buffer.Count);
+					foreach (worldInstancedOccluderNode_Buffer item3 in worldInstancedOccluderNode2.Buffer)
+					{
+						Matrix4x4 game = new Matrix4x4(item3.Unknown1.X, item3.Unknown1.Y, item3.Unknown1.Z, 0f, item3.Unknown2.X, item3.Unknown2.Y, item3.Unknown2.Z, 0f, item3.Unknown3.X, item3.Unknown3.Y, item3.Unknown3.Z, 0f, item3.Unknown4.X, item3.Unknown4.Y, item3.Unknown4.Z, 1f);
+						try
+						{
+							builder3.Add(PlacementTransform.FromGameMatrix(game));
+						}
+						catch (InvalidDataException)
+						{
+						}
+					}
+					string name8 = text;
+					MeshReference mesh7 = meshReference;
+					PlacementTransform transform7 = placementTransform;
+					int support5 = ((meshReference.Hash != 0L) ? 3 : 0);
+					string diagnostic4 = ((meshReference.Hash == 0L) ? null : $"Instanced occluder ({builder3.Count} occluders): deleted as a whole, or turned into individual occluders.");
+					ImmutableArray<PlacementTransform> offsets = builder3.ToImmutable();
+					Add(sourceAnchor, name8, mesh7, transform7, (PlacementSupport)support5, diagnostic4, 0f, null, default, offsets, null, null, default, 0uL, occluderNode: true);
+					continue;
+				}
+				(CResourceAsyncReference<CMesh>, string, string)? tuple2 = DisplayMesh(chunk);
+				if (tuple2.HasValue)
+				{
+					(CResourceAsyncReference<CMesh>, string, string) valueOrDefault2 = tuple2.GetValueOrDefault();
+					meshReference = Mesh(valueOrDefault2.Item1, valueOrDefault2.Item2, resolve);
+					if (meshReference.Hash == 0L)
+					{
+						meshReference = null;
+					}
+					if (text2 == null && (object)meshReference != null)
+					{
+						num11 = (NodeFamilies.WholeNode.Contains(name) ? 1 : 0);
+						if (num11 != 0)
+						{
+							goto IL_13cc;
+						}
+					}
+					else
+					{
+						num11 = 0;
+					}
+					if (text2 == null)
+					{
+						text2 = valueOrDefault2.Item3 ?? (name + " is displayed but not editable.");
+					}
+					goto IL_13cc;
+				}
+				worldCollisionNode worldCollisionNode2 = (chunk as worldCollisionNode) ?? ((chunk is worldCookedCollisionNode node2) ? CookedNodes.Collision(node2, setup) : null);
+				if (worldCollisionNode2 != null)
+				{
+					DataBuffer compiledData = worldCollisionNode2.CompiledData;
+					if (compiledData != null)
+					{
+						RedBuffer buffer = compiledData.Buffer;
+						if (buffer != null && buffer.Data is CollisionBuffer collisionBuffer && collisionBuffer.Actors.Count > 0)
+						{
+							for (int num12 = 0; num12 < collisionBuffer.Actors.Count; num12++)
+							{
+								ImmutableArray<NCWE.Core.CollisionShape> shapes;
+								PlacementTransform placementTransform2;
+								(placementTransform2, shapes) = CollisionActor(collisionBuffer.Actors[num12]);
+								try
+								{
+									placementTransform2 = placementTransform2.Validated();
+								}
+								catch (InvalidDataException)
+								{
+									continue;
+								}
+								builder.Add(new CollisionActorRecord(num2, num, setup.PlacementId(), num12, collisionBuffer.Actors.Count, text, placementTransform2, shapes, worldCollisionNode2.SectorHash, name));
+							}
+							Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Collision node: its actors are deleted with the meshes at their transforms.", 0f, null, default, default, null, null, default, 0uL);
+							continue;
+						}
+					}
+				}
+				if (chunk is worldCookedCollisionNode)
+				{
+					Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Cooked collision without readable actors; not shown.", 0f, null, default, default, null, null, default, 0uL);
+					continue;
+				}
+				if (chunk is worldCookedStaticDecalNode)
+				{
+					if (!(CookedNodes.TryUncook(chunk, setup) is worldStaticDecalNode worldStaticDecalNode2))
+					{
+						Add(sourceAnchor, text, null, placementTransform, PlacementSupport.Unsupported, "Cooked decal without its entry; not displayed.", 0f, null, default, default, null, null, default, 0uL);
+						continue;
+					}
+					string name9 = text;
+					PlacementTransform transform8 = placementTransform;
+					DebugMarker? marker4 = Marker(worldStaticDecalNode2);
+					ElementProperties element = Element(worldStaticDecalNode2);
+					worldStaticDecalNode decal = worldStaticDecalNode2;
+					Add(sourceAnchor, name9, null, transform8, PlacementSupport.NodeTransform, null, 0f, marker4, default, default, element, null, default, 0uL, occluderNode: false, 0f, decal);
+					continue;
+				}
+				DebugMarker debugMarker = Marker(chunk);
+				if ((object)debugMarker != null)
+				{
+					bool flag2 = text2 == null && NodeFamilies.WholeNode.Contains(name);
+					if (!flag2 && text2 == null)
+					{
+						text2 = name + " is shown as a debug marker; not editable.";
+					}
+					string name10 = text;
+					PlacementTransform transform9 = placementTransform;
+					int support6 = (flag2 ? 3 : 0);
+					string diagnostic5 = text2;
+					ElementProperties element = Element(chunk);
+					Add(sourceAnchor, name10, null, transform9, (PlacementSupport)support6, diagnostic5, 0f, debugMarker, default, default, element, null, default, 0uL);
+					continue;
+				}
+				if (text2 == null)
+				{
+					text2 = name + " is not editable in the static-placement adapter.";
+				}
+			}
+			goto IL_1715;
+			IL_1715:
+			Add(sourceAnchor, text, meshReference, placementTransform, placementSupport, text2, 0f, null, default, default, null, null, default, 0uL);
+			continue;
+			IL_13cc:
+			placementSupport = ((num11 != 0) ? PlacementSupport.NodeTransform : PlacementSupport.Unsupported);
+			if (chunk is worldInstancedDestructibleMeshNode node3)
+			{
+				string name11 = text;
+				MeshReference mesh8 = meshReference;
+				PlacementTransform transform10 = placementTransform;
+				PlacementSupport support7 = placementSupport;
+				string diagnostic6 = text2;
+				ImmutableArray<PlacementTransform> offsets = DestructibleOffsets(node3);
+				Add(sourceAnchor, name11, mesh8, transform10, support7, diagnostic6, 0f, null, default, offsets, null, null, default, 0uL);
+				continue;
+			}
+			goto IL_1715;
+		}
+		return new SectorSnapshot(source, setups.Count, sector.Level, sector.Category.ToString(), placements.ToImmutable(), builder2.ToImmutable())
+		{
+			RangeStarts = ranges,
+			PersistentRangeIndex = sector.PersisentNodeIndex,
+			CollisionActors = builder.ToImmutable()
+		};
+		void Add(SourceAnchor sourceAnchor2, string name12, MeshReference? meshReference2, PlacementTransform transform11, PlacementSupport support8, string? diagnostic7, float nearHideDistance = 0f, DebugMarker? marker5 = null, ImmutableArray<Matrix4x4> deformation = default(ImmutableArray<Matrix4x4>), ImmutableArray<PlacementTransform> immutableArray = default(ImmutableArray<PlacementTransform>), ElementProperties? element2 = null, EntityInfo? entity2 = null, ImmutableArray<EntityPart> immutableArray2 = default(ImmutableArray<EntityPart>), ulong proxyOwner2 = 0uL, bool occluderNode = false, float num13 = 0f, worldStaticDecalNode? worldStaticDecalNode4 = null)
+		{
+			if (placements.Count - Math.Min(plants, 60000) >= maximumPlacements)
+			{
+				throw new NotSupportedException("Sector exceeds the placement expansion limit.");
+			}
+			try
+			{
+				transform11 = transform11.Validated();
+			}
+			catch (InvalidDataException ex3)
+			{
+				support8 = PlacementSupport.Unsupported;
+				diagnostic7 = ex3.Message;
+				transform11 = PlacementTransform.Identity with
+				{
+					Position = FinitePosition(transform11.Position)
+				};
+			}
+			if ((object)meshReference2 != null && meshReference2.Hash == 0L)
+			{
+				support8 = PlacementSupport.Unsupported;
+				diagnostic7 = "Mesh reference is empty.";
+			}
+			else if ((object)meshReference2 != null)
+			{
+				MeshReference meshReference3 = JunctionProxy(meshReference2, resolve);
+				if ((object)meshReference3 != null)
+				{
+					meshReference2 = meshReference3;
+					support8 = PlacementSupport.Unsupported;
+					diagnostic7 = "Road junction generated by the engine; its proxy mesh is shown.";
+				}
+			}
+			int rangeIndex = 0;
+			for (int i = 0; i < ranges.Length && ranges[i] <= sourceAnchor2.PlacementIndex; i++)
+			{
+				rangeIndex = i;
+			}
+			worldCompiledNodeInstanceSetupInfo setup2 = setups[sourceAnchor2.PlacementIndex];
+			worldNode chunk2 = sector.Nodes[sourceAnchor2.NodeIndex].Chunk;
+			ImmutableArray<SourcePlacement>.Builder builder4 = placements;
+			ulong populationId;
+			if (chunk2 is worldCompiledCommunityAreaNode worldCompiledCommunityAreaNode2)
+			{
+				populationId = worldCompiledCommunityAreaNode2.SourceObjectId.Hash;
+			}
+			else
+			{
+				bool flag3 = ((chunk2 is worldAISpotNode || chunk2 is worldPopulationSpawnerNode) ? true : false);
+				populationId = (flag3 ? setup2.GlobalRef() : 0);
+			}
+			worldStaticDecalNode worldStaticDecalNode3 = worldStaticDecalNode4 ?? (chunk2 as worldStaticDecalNode);
+			DecalInfo decal2;
+			if (worldStaticDecalNode3 != null)
+			{
+				DecalInfo decalInfo =  new DecalInfo(worldStaticDecalNode3.Material.DepotPath.GetRedHash(), worldStaticDecalNode3.HorizontalFlip, worldStaticDecalNode3.VerticalFlip, float.IsFinite(worldStaticDecalNode3.AutoHideDistance) ? Math.Max(0f, worldStaticDecalNode3.AutoHideDistance) : 0f, (ushort)worldStaticDecalNode3.OrderNo, worldStaticDecalNode3.IsStretchingEnabled)
+				{
+					NormalThreshold = ((!worldStaticDecalNode3.EnableNormalTreshold) ? (-1f) : (float.IsFinite(worldStaticDecalNode3.NormalThreshold) ? Math.Clamp(worldStaticDecalNode3.NormalThreshold, 0f, 90f) : 1f)),
+					Objects = ((Enums.EDecalRenderMode)worldStaticDecalNode3.DecalRenderMode) switch
+				{
+					Enums.EDecalRenderMode.DRM_ObjectType => DecalObjects.OfType, 
+					Enums.EDecalRenderMode.DRM_AllDynamic => DecalObjects.Dynamic, 
+					Enums.EDecalRenderMode.DRM_All => DecalObjects.All, 
+					_ => DecalObjects.Static, 
+				},
+					ObjectType = (byte)(Enums.ERenderObjectType)worldStaticDecalNode3.SurfaceType
+				};
+				decal2 = decalInfo;
+			}
+			else
+			{
+				decal2 = null;
+			}
+			SourcePlacement sourcePlacement =  new SourcePlacement(sourceAnchor2, name12, meshReference2, transform11, support8, diagnostic7)
+			{
+				RangeIndex = rangeIndex,
+				QuestPrefabRef = setup2.GlobalRef(),
+				PopulationId = populationId,
+				MaxStreamingDistance = ((num13 > 0f) ? num13 : setup2.Streaming()),
+				NearHideDistance = nearHideDistance,
+				Marker = marker5,
+				Deformation = (deformation.IsDefault ? ImmutableArray<Matrix4x4>.Empty : deformation),
+				InstanceOffsets = (immutableArray.IsDefault ? ImmutableArray<PlacementTransform>.Empty : immutableArray),
+				Element = element2,
+				Entity = entity2,
+				EntityParts = (immutableArray2.IsDefault ? ImmutableArray<EntityPart>.Empty : immutableArray2),
+				ProxyOwner = proxyOwner2,
+				OccluderNode = occluderNode,
+				Decal = decal2
+			};
+			worldNode worldNode2 = chunk2;
+			MeshOccluder occluder;
+			if (!(worldNode2 is worldCookedStaticMeshNode worldCookedStaticMeshNode3))
+			{
+				if (!(worldNode2 is worldMeshNode { OccluderType: var occluderType } worldMeshNode2))
+				{
+					if (!(worldNode2 is worldStaticOccluderMeshNode { OccluderType: var occluderType2 } worldStaticOccluderMeshNode3))
+					{
+						if (!(worldNode2 is worldInstancedOccluderNode { OccluderType: var occluderType3 } worldInstancedOccluderNode3))
+						{
+							goto IL_0492;
+						}
+						occluder = new MeshOccluder(occluderType3.ToString(), (byte)worldInstancedOccluderNode3.AutohideDistanceScale);
+					}
+					else
+					{
+						occluder = new MeshOccluder(occluderType2.ToString(), (byte)worldStaticOccluderMeshNode3.AutohideDistanceScale);
+					}
+				}
+				else
+				{
+					occluder = new MeshOccluder(occluderType.ToString(), (byte)worldMeshNode2.OccluderAutohideDistanceScale);
+				}
+			}
+			else
+			{
+				worldCookedMeshInnerNode worldCookedMeshNode_Class3 = CookedNodes.Entry((worldCookedStaticMeshNode3.Buffer.Data is worldCookedStaticMeshNodeBuffer worldCookedStaticMeshNodeBuffer3) ? worldCookedStaticMeshNodeBuffer3.InnerNodes : null, setup2);
+				if (worldCookedMeshNode_Class3 == null)
+				{
+					goto IL_0492;
+				}
+				occluder = new MeshOccluder(worldCookedMeshNode_Class3.OccluderType.ToString(), (byte)worldCookedMeshNode_Class3.OccluderAutohideDistanceScale);
+			}
+			goto IL_0495;
+			IL_0492:
+			occluder = null;
+			goto IL_0495;
+			IL_0495:
+			sourcePlacement = sourcePlacement with
+			{
+				Occluder = occluder
+			};
+			builder4.Add(sourcePlacement);
+		}
+		void BendedPlacement(SourceAnchor anchor2, string name12, CResourceAsyncReference<CMesh> resource, string appearance, ImmutableArray<Matrix4x4> deformation, bool cable, PlacementTransform transform11)
+		{
+			string text5 = resource.DepotPath.GetResolvedText() ?? "";
+			if (RoadBending.TemplateFileName(text5) != null && (object)resolve(resource.DepotPath.GetRedHash()) != null && !deformation.IsEmpty)
+			{
+				Add(anchor2, name12, Mesh(resource, appearance, resolve), transform11, PlacementSupport.Unsupported, "Bended mesh from the archives; display only.", 0f, null, deformation, default, null, null, default, 0uL);
+			}
+			else
+			{
+				string text6 = RoadBending.TemplateFileName(text5);
+				ArchiveResource archiveResource = ((text6 == null) ? resolve(resource.DepotPath.GetRedHash()) : template?.Invoke(text6));
+				if ((object)archiveResource == null || deformation.IsEmpty)
+				{
+					Add(anchor2, name12, null, transform11, PlacementSupport.Unsupported, "Bended mesh template not found for " + Path.GetFileName(text5) + ".", 0f, null, default, default, null, null, default, 0uL);
+				}
+				else
+				{
+					Add(anchor2, name12, new MeshReference(archiveResource.Hash, archiveResource.Path, appearance), transform11, PlacementSupport.Unsupported, cable ? "Cable bent along its curve; display only." : "Bended (road) mesh rebuilt from its template; display only.", 0f, null, deformation, default, null, null, default, 0uL);
+				}
+			}
+		}
+	}
 
-    // Node families that carry one mesh at the placement transform. Occluders are invisible
-    // in the game and bended meshes need their deformation, so both stay hidden.
-    private static (CResourceAsyncReference<CMesh> Mesh, string Appearance, string? Note)? DisplayMesh(worldNode node) => node switch
-    {
-        worldStaticOccluderMeshNode or worldInstancedOccluderNode => null,
-        worldInstancedDestructibleMeshNode d => (d.Mesh, d.MeshAppearance.ToString() ?? "default", "Destructible mesh; display only."),
-        worldStaticMeshNode s => (s.Mesh, s.MeshAppearance.ToString() ?? "default", $"{node.GetType().Name} is displayed; only exact worldStaticMeshNode is editable."),
-        worldMeshNode m => (m.Mesh, m.MeshAppearance.ToString() ?? "default", null),
-        worldPhysicalDestructionNode p => (p.Mesh, p.MeshAppearance.ToString() ?? "default", "Physical destruction mesh; display only."),
-        // Terrain cells are ordinary meshes (sectors\_global\terrain) placed by level-2 sectors.
-        worldTerrainMeshNode t => (t.MeshRef, "default", "Terrain cell; display only."),
-        _ => null
-    };
+	private static (CResourceAsyncReference<CMesh> Mesh, string Appearance, string? Note)? DisplayMesh(worldNode node)
+	{
+		if (!(node is worldStaticOccluderMeshNode) && !(node is worldInstancedOccluderNode))
+		{
+			if (!(node is worldInstancedDestructibleMeshNode { Mesh: var mesh, MeshAppearance: var meshAppearance }))
+			{
+				if (!(node is worldStaticMeshNode { Mesh: var mesh2, MeshAppearance: var meshAppearance2 }))
+				{
+					if (!(node is worldMeshNode { Mesh: var mesh3, MeshAppearance: var meshAppearance3 }))
+					{
+						if (!(node is worldPhysicalDestructionNode { Mesh: var mesh4, MeshAppearance: var meshAppearance4 }))
+						{
+							if (node is worldTerrainMeshNode worldTerrainMeshNode2)
+							{
+								return (worldTerrainMeshNode2.MeshRef, "default", "Terrain cell; display only.");
+							}
+							return null;
+						}
+						return (mesh4, meshAppearance4.ToString() ?? "default", "Physical destruction mesh; display only.");
+					}
+					return (mesh3, meshAppearance3.ToString() ?? "default", null);
+				}
+				return (mesh2, meshAppearance2.ToString() ?? "default", node.GetType().Name + " is displayed; only exact worldStaticMeshNode is editable.");
+			}
+			return (mesh, meshAppearance.ToString() ?? "default", "Destructible mesh; display only.");
+		}
+		return null;
+	}
 
-    private static MeshReference? JunctionProxy(MeshReference mesh, Func<ulong, ArchiveResource?> resolve)
-    {
-        if (resolve(mesh.Hash) is not null || !mesh.Path.Contains(@"\road_meshes\i_roadintersection", StringComparison.OrdinalIgnoreCase)) return null;
-        var proxyPath = Path.Combine(Path.GetDirectoryName(mesh.Path) ?? "", "prx.mesh");
-        var proxy = resolve(WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(proxyPath));
-        return proxy is null ? null : new MeshReference(proxy.Hash, proxy.Path, "default");
-    }
+	private static MeshReference? JunctionProxy(MeshReference mesh, Func<ulong, ArchiveResource?> resolve)
+	{
+		if ((object)resolve(mesh.Hash) != null || !mesh.Path.Contains("\\road_meshes\\i_roadintersection", StringComparison.OrdinalIgnoreCase))
+		{
+			return null;
+		}
+		string value = Path.Combine(Path.GetDirectoryName(mesh.Path) ?? "", "prx.mesh");
+		ArchiveResource archiveResource = resolve(FNV1A64HashAlgorithm.HashString(value));
+		if ((object)archiveResource != null)
+		{
+			return new MeshReference(archiveResource.Hash, archiveResource.Path);
+		}
+		return null;
+	}
 
-    // Destructible instances are stored relative to the node placement (verified on 2.31: a
-    // two-cup node holds offsets of ±0.5 m). Shown at node ∘ offset; edited as one node.
-    private const int MaximumDestructibleInstances = 1024;
-    private static ImmutableArray<PlacementTransform> DestructibleOffsets(worldInstancedDestructibleMeshNode node)
-    {
-        static PlacementTransform Local(Transform t) => new(new(t.Position.X, t.Position.Y, t.Position.Z),
-            new(t.Orientation.I, t.Orientation.J, t.Orientation.K, t.Orientation.R), Vector3.One);
-        var cooked = node.CookedInstanceTransforms;
-        uint start = cooked.StartIndex, count = cooked.NumElements;
-        if (cooked.SharedDataBuffer.Chunk?.Buffer.Data is CookedInstanceTransformsBuffer buffer && count > 0 && (ulong)start + count <= (ulong)buffer.Transforms.Count)
-            return Enumerable.Range((int)start, (int)Math.Min(count, MaximumDestructibleInstances)).Select(i => Local(buffer.Transforms[i])).ToImmutableArray();
-        return node.InstanceTransforms.Count > 0 ? node.InstanceTransforms.Take(MaximumDestructibleInstances).Select(Local).ToImmutableArray() : [];
-    }
+	private static ImmutableArray<PlacementTransform> DestructibleOffsets(worldInstancedDestructibleMeshNode node)
+	{
+		if (node.InstanceTransforms.Count <= 0)
+		{
+			return ImmutableArray<PlacementTransform>.Empty;
+		}
+		return node.InstanceTransforms.Take(1024).Select(Local).ToImmutableArray();
+		static PlacementTransform Local(Transform t)
+		{
+			return new PlacementTransform(new System.Numerics.Vector3(t.Position.X, t.Position.Y, t.Position.Z), new System.Numerics.Quaternion(t.Orientation.I, t.Orientation.J, t.Orientation.K, t.Orientation.R), System.Numerics.Vector3.One);
+		}
+	}
 
-    // Door icon color: its initial state (decorative doors grey).
-    internal static System.Numerics.Vector4 DoorColor(DoorSettings door) => door.Decorative ? new(.62f, .64f, .7f, 1) : door.InitialState switch
-    {
-        "LOCKED" => new(1f, .62f, .2f, 1), "SEALED" => new(1f, .32f, .3f, 1), "OPENED" => new(.4f, .9f, .5f, 1), _ => new(.88f, .9f, .95f, 1)
-    };
+	internal static System.Numerics.Vector4 DoorColor(DoorSettings door)
+	{
+		if (door.Decorative)
+		{
+			return new System.Numerics.Vector4(0.62f, 0.64f, 0.7f, 1f);
+		}
+		return door.InitialState switch
+		{
+			"LOCKED" => new System.Numerics.Vector4(1f, 0.62f, 0.2f, 1f), 
+			"SEALED" => new System.Numerics.Vector4(1f, 0.32f, 0.3f, 1f), 
+			"OPENED" => new System.Numerics.Vector4(0.4f, 0.9f, 0.5f, 1f), 
+			_ => new System.Numerics.Vector4(0.88f, 0.9f, 0.95f, 1f), 
+		};
+	}
 
-    // Editable properties of the element families (lights, particles, effects, sounds, decals).
-    internal static ElementProperties? Element(worldNode node) => node switch
-    {
-        worldStaticLightNode l => new(ElementKind.Light)
-        {
-            LightType = l.Type.ToString() switch { "LT_Spot" => LightKind.Spot, "LT_Area" => LightKind.Area, _ => LightKind.Point },
-            Color = new(l.Color.Red / 255f, l.Color.Green / 255f, l.Color.Blue / 255f), Temperature = l.Temperature, Intensity = l.Intensity,
-            Radius = l.Radius > 0 ? l.Radius : .01f, InnerAngle = l.InnerAngle, OuterAngle = l.OuterAngle, Shadows = l.EnableLocalShadows
-        },
-        worldStaticParticleNode p => new(ElementKind.Particle) { Resource = p.ParticleSystem.DepotPath.GetResolvedText() ?? "" },
-        worldEffectNode e => new(ElementKind.Effect) { Resource = e.Effect.DepotPath.GetResolvedText() ?? "" },
-        worldStaticSoundEmitterNode s => new(ElementKind.Sound) { Radius = s.Radius > 0 ? s.Radius : .01f, SoundEvent = SoundEvent(s) },
-        worldStaticDecalNode d => new(ElementKind.Decal)
-        {
-            Resource = d.Material.DepotPath.GetResolvedText() ?? "", Alpha = d.Alpha,
-            Color = new(d.DiffuseColorScale.Red, d.DiffuseColorScale.Green, d.DiffuseColorScale.Blue)
-        },
-        _ => null
-    };
+	internal static ElementProperties? Element(worldNode node)
+	{
+		if (!(node is worldReflectionProbeNode worldReflectionProbeNode2))
+		{
+			if (!(node is worldStaticLightNode worldStaticLightNode2))
+			{
+				if (!(node is worldStaticParticleNode worldStaticParticleNode2))
+				{
+					if (!(node is worldEffectNode worldEffectNode2))
+					{
+						if (!(node is worldStaticSoundEmitterNode worldStaticSoundEmitterNode2))
+						{
+							if (node is worldStaticDecalNode worldStaticDecalNode2)
+							{
+								return new ElementProperties(ElementKind.Decal)
+								{
+									Resource = (worldStaticDecalNode2.Material.DepotPath.GetResolvedText() ?? ""),
+									Alpha = worldStaticDecalNode2.Alpha,
+									Color = new System.Numerics.Vector3(worldStaticDecalNode2.DiffuseColorScale.Red, worldStaticDecalNode2.DiffuseColorScale.Green, worldStaticDecalNode2.DiffuseColorScale.Blue)
+								};
+							}
+							return null;
+						}
+						return new ElementProperties(ElementKind.Sound)
+						{
+							Radius = (((float)worldStaticSoundEmitterNode2.Radius > 0f) ? ((float)worldStaticSoundEmitterNode2.Radius) : 0.01f),
+							SoundEvent = SoundEvent(worldStaticSoundEmitterNode2)
+						};
+					}
+					return new ElementProperties(ElementKind.Effect)
+					{
+						Resource = (worldEffectNode2.Effect.DepotPath.GetResolvedText() ?? "")
+					};
+				}
+				return new ElementProperties(ElementKind.Particle)
+				{
+					Resource = (worldStaticParticleNode2.ParticleSystem.DepotPath.GetResolvedText() ?? "")
+				};
+			}
+			string text = worldStaticLightNode2.Type.ToString();
+			LightKind lightType = ((text == "LT_Spot") ? LightKind.Spot : ((text == "LT_Area") ? LightKind.Area : LightKind.Point));
+			ElementProperties elementProperties =  new ElementProperties(ElementKind.Light)
+			{
+				LightType = lightType,
+				Color = new System.Numerics.Vector3((float)(int)(byte)worldStaticLightNode2.Color.Red / 255f, (float)(int)(byte)worldStaticLightNode2.Color.Green / 255f, (float)(int)(byte)worldStaticLightNode2.Color.Blue / 255f),
+				Temperature = worldStaticLightNode2.Temperature,
+				Intensity = worldStaticLightNode2.Intensity,
+				Radius = (((float)worldStaticLightNode2.Radius > 0f) ? ((float)worldStaticLightNode2.Radius) : 0.01f),
+				InnerAngle = worldStaticLightNode2.InnerAngle,
+				OuterAngle = worldStaticLightNode2.OuterAngle,
+				Shadows = worldStaticLightNode2.EnableLocalShadows
+			};
+			return elementProperties;
+		}
+		return new ElementProperties(ElementKind.ReflectionProbe)
+		{
+			Resource = (worldReflectionProbeNode2.ProbeDataRef.DepotPath.GetResolvedText() ?? ""),
+			Probe = new ReflectionProbeSettings
+			{
+				EdgeScale = new System.Numerics.Vector3(worldReflectionProbeNode2.EdgeScale.X, worldReflectionProbeNode2.EdgeScale.Y, worldReflectionProbeNode2.EdgeScale.Z),
+				AmbientMode = worldReflectionProbeNode2.AmbientMode.ToString(),
+				NeighborMode = worldReflectionProbeNode2.NeighborMode.ToString(),
+				EmissiveScale = worldReflectionProbeNode2.EmissiveScale,
+				StreamingDistance = worldReflectionProbeNode2.StreamingDistance,
+				Priority = (byte)worldReflectionProbeNode2.Priority,
+				AllInShadow = worldReflectionProbeNode2.AllInShadow,
+				LightChannels = (uint)(Enums.rendLightChannel)worldReflectionProbeNode2.LightChannels,
+				VolumeChannels = (uint)(Enums.rendLightChannel)worldReflectionProbeNode2.VolumeChannels
+			}
+		};
+	}
 
-    // The event a sound emitter plays while the player is within reach (the first of its active events).
-    internal static string SoundEvent(worldStaticSoundEmitterNode node)
-    {
-        if (node.Settings?.Chunk is not { } settings) return "";
-        foreach (var active in settings.EventsOnActive)
-            if (active.Event.ToString() is { Length: > 0 } name && name != "None") return name;
-        return "";
-    }
+	internal static string SoundEvent(worldStaticSoundEmitterNode node)
+	{
+		audioAmbientAreaSettings audioAmbientAreaSettings2 = node.Settings?.Chunk;
+		if (audioAmbientAreaSettings2 == null)
+		{
+			return "";
+		}
+		foreach (audioAudEventStruct item in audioAmbientAreaSettings2.EventsOnActive)
+		{
+			string text = item.Event.ToString();
+			if (text != null && text.Length > 0 && text != "None")
+			{
+				return text;
+			}
+		}
+		return "";
+	}
 
-    private static DebugMarker? Marker(worldNode node) => node switch
-    {
-        worldStaticLightNode light => new("Light", new(Element(light)!.DisplayColor, 1), light.Radius),
-        worldStaticSoundEmitterNode sound => new("Sound", new(.35f, .75f, 1f, 1), sound.Radius),
-        worldStaticParticleNode or worldEffectNode => new("Effect", new(1f, .45f, .85f, 1), 0),
-        worldStaticDecalNode => new("Decal", new(.78f, .82f, .58f, 1), 0),
-        _ => null
-    };
+	private static DebugMarker? Marker(worldNode node)
+	{
+		if (!(node is worldReflectionProbeNode))
+		{
+			if (!(node is worldStaticLightNode worldStaticLightNode2))
+			{
+				if (!(node is worldStaticSoundEmitterNode worldStaticSoundEmitterNode2))
+				{
+					if (!(node is worldStaticParticleNode) && !(node is worldEffectNode))
+					{
+						if (node is worldStaticDecalNode)
+						{
+							return new DebugMarker("Decal", new System.Numerics.Vector4(0.78f, 0.82f, 0.58f, 1f), 0f);
+						}
+						return null;
+					}
+					return new DebugMarker("Effect", new System.Numerics.Vector4(1f, 0.45f, 0.85f, 1f), 0f);
+				}
+				return new DebugMarker("Sound", new System.Numerics.Vector4(0.35f, 0.75f, 1f, 1f), worldStaticSoundEmitterNode2.Radius);
+			}
+			return new DebugMarker("Light", new System.Numerics.Vector4(Element(worldStaticLightNode2).DisplayColor, 1f), worldStaticLightNode2.Radius);
+		}
+		return new DebugMarker("ENV probe", new System.Numerics.Vector4(0.35f, 0.85f, 1f, 1f), 0f);
+	}
 
-    // One actor: its world transform and its shapes (actor space). Mesh shapes keep the hash of
-    // their cooked mesh (geometry cache group = the node's SectorHash).
-    private static (PlacementTransform Transform, ImmutableArray<NCWE.Core.CollisionShape> Shapes) CollisionActor(CollisionActor actor)
-    {
-        var position = new Vector3(actor.Position.X, actor.Position.Y, actor.Position.Z);
-        var orientation = new Quaternion(actor.Orientation.I, actor.Orientation.J, actor.Orientation.K, actor.Orientation.R);
-        var rotation = orientation.LengthSquared() > 1e-8f ? Quaternion.Normalize(orientation) : Quaternion.Identity;
-        var scale = new Vector3(actor.Scale.X, actor.Scale.Y, actor.Scale.Z);
-        if (MathF.Abs(scale.X) < 1e-5f || MathF.Abs(scale.Y) < 1e-5f || MathF.Abs(scale.Z) < 1e-5f) scale = Vector3.One;
-        var shapes = ImmutableArray.CreateBuilder<NCWE.Core.CollisionShape>(actor.Shapes.Count);
-        foreach (var shape in actor.Shapes)
-        {
-            var kind = (Enums.physicsShapeType)shape.ShapeType switch
-            {
-                Enums.physicsShapeType.Box => CollisionShapeKind.Box, Enums.physicsShapeType.Sphere => CollisionShapeKind.Sphere,
-                Enums.physicsShapeType.Capsule => CollisionShapeKind.Capsule, Enums.physicsShapeType.ConvexMesh => CollisionShapeKind.ConvexMesh,
-                Enums.physicsShapeType.TriangleMesh => CollisionShapeKind.TriangleMesh, _ => (CollisionShapeKind?)null
-            };
-            if (kind is not { } k) continue;
-            var shapeRotation = new Quaternion(shape.Rotation.I, shape.Rotation.J, shape.Rotation.K, shape.Rotation.R);
-            var size = shape is CollisionShapeSimple simple ? new Vector3(simple.Size.X, simple.Size.Y, simple.Size.Z) : Vector3.Zero;
-            shapes.Add(new NCWE.Core.CollisionShape(k, new(shape.Position.X, shape.Position.Y, shape.Position.Z), shapeRotation.LengthSquared() > 1e-8f ? Quaternion.Normalize(shapeRotation) : Quaternion.Identity, size)
-            {
-                MeshHash = shape is CollisionShapeMesh meshShape ? (ulong)meshShape.Hash : 0,
-                Preset = shape.Preset.GetResolvedText() ?? "",
-                Material = shape.Materials.Count > 0 ? shape.Materials[0].GetResolvedText() ?? "" : ""
-            });
-        }
-        return (new PlacementTransform(position, rotation, scale), shapes.ToImmutable());
-    }
-    private static HashSet<int> FindOverlappingInstanceRanges(worldStreamingSector sector)
-    {
-        var groups = new Dictionary<WorldTransformsBuffer, List<(int Node, ulong Start, ulong End)>>(ReferenceEqualityComparer.Instance);
-        for (int i = 0; i < sector.Nodes.Count; i++)
-        {
-            if (sector.Nodes[i].Chunk is not worldInstancedMeshNode node || node.WorldTransformsBuffer.SharedDataBuffer.Chunk?.Buffer.Data is not WorldTransformsBuffer buffer) continue;
-            ulong start = (uint)node.WorldTransformsBuffer.StartIndex, count = (uint)node.WorldTransformsBuffer.NumElements;
-            if (count == 0) continue;
-            if (!groups.TryGetValue(buffer, out var entries)) groups[buffer] = entries = [];
-            entries.Add((i, start, start + count));
-        }
-        HashSet<int> overlaps = [];
-        foreach (var ranges in groups.Values)
-        {
-            ulong end = 0; int owner = -1;
-            foreach (var range in ranges.OrderBy(r => r.Start))
-            {
-                if (range.Start < end) { overlaps.Add(owner); overlaps.Add(range.Node); }
-                if (range.End > end) { end = range.End; owner = range.Node; }
-            }
-        }
-        return overlaps;
-    }
+	private static (PlacementTransform Transform, ImmutableArray<NCWE.Core.CollisionShape> Shapes) CollisionActor(CollisionActor actor)
+	{
+		System.Numerics.Vector3 position = new System.Numerics.Vector3(actor.Position.X, actor.Position.Y, actor.Position.Z);
+		System.Numerics.Quaternion value = new System.Numerics.Quaternion(actor.Orientation.I, actor.Orientation.J, actor.Orientation.K, actor.Orientation.R);
+		System.Numerics.Quaternion rotation = ((value.LengthSquared() > 1E-08f) ? System.Numerics.Quaternion.Normalize(value) : System.Numerics.Quaternion.Identity);
+		System.Numerics.Vector3 scale = new System.Numerics.Vector3(actor.Scale.X, actor.Scale.Y, actor.Scale.Z);
+		if (MathF.Abs(scale.X) < 1E-05f || MathF.Abs(scale.Y) < 1E-05f || MathF.Abs(scale.Z) < 1E-05f)
+		{
+			scale = System.Numerics.Vector3.One;
+		}
+		ImmutableArray<NCWE.Core.CollisionShape>.Builder builder = ImmutableArray.CreateBuilder<NCWE.Core.CollisionShape>(actor.Shapes.Count);
+		foreach (WolvenKit.RED4.Archive.Buffer.CollisionShape shape in actor.Shapes)
+		{
+			CollisionShapeKind? collisionShapeKind = ((Enums.physicsShapeType)shape.ShapeType) switch
+			{
+				Enums.physicsShapeType.Box => (CollisionShapeKind?)CollisionShapeKind.Box, 
+				Enums.physicsShapeType.Sphere => CollisionShapeKind.Sphere, 
+				Enums.physicsShapeType.Capsule => CollisionShapeKind.Capsule, 
+				Enums.physicsShapeType.ConvexMesh => CollisionShapeKind.ConvexMesh, 
+				Enums.physicsShapeType.TriangleMesh => CollisionShapeKind.TriangleMesh, 
+				_ => null, 
+			};
+			if (collisionShapeKind.HasValue)
+			{
+				CollisionShapeKind valueOrDefault = collisionShapeKind.GetValueOrDefault();
+				System.Numerics.Quaternion value2 = new System.Numerics.Quaternion(shape.Rotation.I, shape.Rotation.J, shape.Rotation.K, shape.Rotation.R);
+				System.Numerics.Vector3 size = ((shape is CollisionShapeSimple collisionShapeSimple) ? new System.Numerics.Vector3(collisionShapeSimple.Size.X, collisionShapeSimple.Size.Y, collisionShapeSimple.Size.Z) : System.Numerics.Vector3.Zero);
+				builder.Add(new NCWE.Core.CollisionShape(valueOrDefault, new System.Numerics.Vector3(shape.Position.X, shape.Position.Y, shape.Position.Z), (value2.LengthSquared() > 1E-08f) ? System.Numerics.Quaternion.Normalize(value2) : System.Numerics.Quaternion.Identity, size)
+				{
+					MeshHash = ((shape is CollisionShapeMesh collisionShapeMesh) ? ((ulong)collisionShapeMesh.Hash) : 0),
+					Preset = (shape.Preset.GetResolvedText() ?? ""),
+					Material = ((shape.Materials.Count > 0) ? (shape.Materials[0].GetResolvedText() ?? "") : "")
+				});
+			}
+		}
+		return (Transform: new PlacementTransform(position, rotation, scale), Shapes: builder.ToImmutable());
+	}
 
-    private static Vector3 FinitePosition(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z) ? v : Vector3.Zero;
-    private static MeshReference Mesh(CResourceAsyncReference<CMesh> resource, string appearance, Func<ulong, ArchiveResource?> resolve)
-    {
-        var hash = resource.DepotPath.GetRedHash();
-        var path = resolve(hash)?.Path ?? resource.DepotPath.GetResolvedText() ?? $"{hash}.mesh";
-        return new(hash, path, appearance);
-    }
+	private static System.Numerics.Vector3 FinitePosition(System.Numerics.Vector3 v)
+	{
+		if (!float.IsFinite(v.X) || !float.IsFinite(v.Y) || !float.IsFinite(v.Z))
+		{
+			return System.Numerics.Vector3.Zero;
+		}
+		return v;
+	}
+
+	private static MeshReference Mesh(CResourceAsyncReference<CMesh> resource, string appearance, Func<ulong, ArchiveResource?> resolve)
+	{
+		ulong redHash = resource.DepotPath.GetRedHash();
+		string path = resolve(redHash)?.Path ?? resource.DepotPath.GetResolvedText() ?? $"{redHash}.mesh";
+		return new MeshReference(redHash, path, appearance);
+	}
 }

@@ -26,6 +26,15 @@
         "resolved": "2.2.2",
         "contentHash": "2B9YmHPKO+k7YpAAnqmiXwiMJnfjfj1C868RszOll2iZWLnGTAiC1q21L/d7CvTan7T+hyqU8dR0Dcy3cpjVfQ=="
       },
+      "DotRecast.Recast": {
+        "type": "Direct",
+        "requested": "[2026.3.1, )",
+        "resolved": "2026.3.1",
+        "contentHash": "DHSfwiKJ4T+e/YjGUMVbTabegcyjk/cEhI2edEn9uSAnRmB6mI78LNtP0cvHYiyShx1Csb26bTrmefUVt5kygA==",
+        "dependencies": {
+          "DotRecast.Core": "2026.3.1"
+        }
+      },
       "NAudio.Core": {
         "type": "Direct",
         "requested": "[2.2.1, )",
@@ -85,6 +94,11 @@
         "type": "Transitive",
         "resolved": "8.4.0",
         "contentHash": "tqVU8yc/ADO9oiTRyTnwhFN68hCwvkliMierptWOudIAvWY1mWCh5VFh+guwHJmpMwfg0J0rY+yyd5Oy7ty9Uw=="
+      },
+      "DotRecast.Core": {
+        "type": "Transitive",
+        "resolved": "2026.3.1",
+        "contentHash": "26TjlLSHnTY3qBu0AzuItDqV8Q57TNdSsi1GCnrmCZlwQmUaLScz/FlZUwSJcv9P0PPKiAClfgwCVk8p+Z2ccw=="
       },
       "DynamicData": {
         "type": "Transitive",

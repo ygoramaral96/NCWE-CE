@@ -1,142 +1,326 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
 using NCWE.Core;
 using WolvenKit.RED4.Types;
-using RedVector4 = WolvenKit.RED4.Types.Vector4;
 
 namespace NCWE.Formats.CustomMeshes;
 
-// Material definitions (CustomMaterial) as the game's material instances, and back:
-// - Build: the CMaterialInstance a definition becomes (written as a .mi by the export, read by
-//   the editor's material chain for its preview); `texture` gives the depot path each of its own
-//   textures gets (channel d/n/r/m/e, or the parameter's name, and the file);
-// - Parameters: a game instance's values as typed parameters (import into the bank).
 public static class MaterialInstances
 {
-    public static CMaterialInstance Build(CustomMaterial m, Func<string, string, string> texture)
-    {
-        var channels = new Dictionary<(int, char), string>();
-        void Channel(char c, string? file) { if (file is not null) channels[(0, c)] = texture(c.ToString(), file); }
-        Channel('d', m.BaseColorTexture); Channel('n', m.NormalTexture); Channel('r', m.RoughnessTexture); Channel('m', m.MetalnessTexture);
-        if (m.EmissiveEV > 0) Channel('e', m.EmissiveTexture);
-        return m.Kind switch
-        {
-            // A child of the game's material, nothing changed: meshes wear it through the project's .mi.
-            CustomMaterialKind.Game => CustomMeshCooker.Instance(m.GameMaterial ?? CustomMeshCooker.StandardTemplate),
-            CustomMaterialKind.Glass => CustomMeshCooker.Glass(m, 0, channels),
-            CustomMaterialKind.Multilayer => CustomMeshCooker.Multilayer(m),
-            CustomMaterialKind.Instance => FromParameters(m, texture),
-            _ => CustomMeshCooker.Standard(m, 0, channels)
-        };
-    }
+	public sealed record OwnTexture(string Channel, string File, Func<RgbaImage, RgbaImage> Prepare, Func<RgbaImage, TextureKind> Kind);
 
-    public static CMaterialInstance FromParameters(CustomMaterial m, Func<string, string, string> texture)
-    {
-        var instance = CustomMeshCooker.Instance(string.IsNullOrWhiteSpace(m.BaseMaterial) ? CustomMeshCooker.StandardTemplate : m.BaseMaterial);
-        foreach (var p in m.Parameters.IsDefault ? [] : m.Parameters)
-            if (Value(p, texture) is { } value) instance.Values.Add(new CKeyValuePair(p.Name, value));
-        return instance;
-    }
+	public static CMaterialInstance Build(CustomMaterial m, Func<string, string, string> texture)
+	{
+		Dictionary<(int, char), string> channels = new Dictionary<(int, char), string>();
+		Channel('d', m.BaseColorTexture);
+		Channel('n', m.NormalTexture);
+		Channel('r', m.RoughnessTexture);
+		Channel('m', m.MetalnessTexture);
+		if (m.EmissiveEV > 0f)
+		{
+			Channel('e', m.EmissiveTexture);
+		}
+		return m.Kind switch
+		{
+			CustomMaterialKind.Game => CustomMeshCooker.Instance(m.GameMaterial ?? "engine\\materials\\metal_base.remt"), 
+			CustomMaterialKind.Glass => CustomMeshCooker.Glass(m, 0, channels), 
+			CustomMaterialKind.Multilayer => CustomMeshCooker.Multilayer(m), 
+			CustomMaterialKind.Instance => FromParameters(m, texture), 
+			_ => CustomMeshCooker.Standard(m, 0, channels), 
+		};
+		void Channel(char c, string? file)
+		{
+			if (file != null)
+			{
+				channels[(0, c)] = texture(c.ToString(), file);
+			}
+		}
+	}
 
-    public static IRedType? Value(MaterialParameter p, Func<string, string, string> texture)
-    {
-        float N(int i) => i < p.Numbers.Length ? p.Numbers[i] : 0;
-        byte B(int i) => (byte)Math.Clamp(MathF.Round(N(i)), 0, 255);
-        return p.Type switch
-        {
-            MaterialParameterType.Float => (CFloat)N(0),
-            MaterialParameterType.Bool => (CBool)(N(0) != 0),
-            MaterialParameterType.Color => new CColor { Red = B(0), Green = B(1), Blue = B(2), Alpha = B(3) },
-            MaterialParameterType.Vector => new RedVector4 { X = N(0), Y = N(1), Z = N(2), W = N(3) },
-            MaterialParameterType.Name => (CName)p.Text,
-            MaterialParameterType.Resource => Reference(p.ResourceType, p.File is { } file ? texture(p.Name, file) : p.Text),
-            _ => null
-        };
-    }
+	public static CMaterialInstance FromParameters(CustomMaterial m, Func<string, string, string> texture)
+	{
+		CMaterialInstance cMaterialInstance = CustomMeshCooker.Instance(string.IsNullOrWhiteSpace(m.BaseMaterial) ? "engine\\materials\\metal_base.remt" : m.BaseMaterial);
+		foreach (MaterialParameter item in m.Parameters.IsDefault ? ImmutableArray<MaterialParameter>.Empty : m.Parameters)
+		{
+			IRedType redType = Value(item, texture);
+			if (redType != null)
+			{
+				cMaterialInstance.Values.Add(new CKeyValuePair(item.Name, redType));
+			}
+		}
+		return cMaterialInstance;
+	}
 
-    // A reference to a resource of the named type (rRef:<type>); a path "#<hex>" is a bare hash.
-    public static IRedType? Reference(string type, string path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return null;
-        var target = typeof(CMaterialInstance).Assembly.GetType("WolvenKit.RED4.Types." + type);
-        if (target is null) return null;
-        ResourcePath resource = path.StartsWith('#') && ulong.TryParse(path.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong hash) ? (ResourcePath)hash : (ResourcePath)path;
-        try { return System.Activator.CreateInstance(typeof(CResourceReference<>).MakeGenericType(target), resource) as IRedType; }
-        catch (ArgumentException) { return null; }
-    }
+	public static IRedType? Value(MaterialParameter p, Func<string, string, string> texture)
+	{
+		switch (p.Type)
+		{
+		case MaterialParameterType.Float:
+			return (CFloat)N(0);
+		case MaterialParameterType.Bool:
+			return (CBool)(N(0) != 0f);
+		case MaterialParameterType.Color:
+			return new CColor
+			{
+				Red = B(0),
+				Green = B(1),
+				Blue = B(2),
+				Alpha = B(3)
+			};
+		case MaterialParameterType.Vector:
+			return new Vector4
+			{
+				X = N(0),
+				Y = N(1),
+				Z = N(2),
+				W = N(3)
+			};
+		case MaterialParameterType.Name:
+			return (CName)p.Text;
+		case MaterialParameterType.Resource:
+		{
+			string resourceType = p.ResourceType;
+			string file = p.File;
+			return Reference(resourceType, (file != null) ? texture(p.Name, file) : p.Text);
+		}
+		default:
+			return null;
+		}
+		byte B(int i)
+		{
+			return (byte)Math.Clamp(MathF.Round(N(i)), 0f, 255f);
+		}
+		float N(int i)
+		{
+			if (i >= p.Numbers.Length)
+			{
+				return 0f;
+			}
+			return p.Numbers[i];
+		}
+	}
 
-    // A material instance's own values as parameters: those of a kind the export writes again
-    // (floats, booleans, colours, vectors, names, resource references); `skipped`: the others.
-    public static ImmutableArray<MaterialParameter> Parameters(CMaterialInstance instance, out int skipped)
-    {
-        var result = ImmutableArray.CreateBuilder<MaterialParameter>(); skipped = 0;
-        foreach (var pair in instance.Values)
-        {
-            string name = pair.Key.ToString() ?? "";
-            if (name.Length == 0 || pair.Value is null) continue;
-            if (Parameter(name, pair.Value) is { } p && result.All(q => q.Name != name)) result.Add(p); else skipped++;
-        }
-        return result.ToImmutable();
-    }
+	public static IRedType? Reference(string type, string path)
+	{
+		if (string.IsNullOrWhiteSpace(path))
+		{
+			return null;
+		}
+		Type type2 = typeof(CMaterialInstance).Assembly.GetType("WolvenKit.RED4.Types." + type);
+		if ((object)type2 == null)
+		{
+			return null;
+		}
+		ResourcePath resourcePath = ((path.StartsWith('#') && ulong.TryParse(path.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var result)) ? ((ResourcePath)result) : ((ResourcePath)path));
+		try
+		{
+			return System.Activator.CreateInstance(typeof(CResourceReference<>).MakeGenericType(type2), resourcePath) as IRedType;
+		}
+		catch (ArgumentException)
+		{
+			return null;
+		}
+	}
 
-    public static MaterialParameter? Parameter(string name, IRedType value) => value switch
-    {
-        CFloat f => new(name, MaterialParameterType.Float) { Numbers = [(float)f] },
-        CBool b => new(name, MaterialParameterType.Bool) { Numbers = [(bool)b ? 1 : 0] },
-        CColor c => new(name, MaterialParameterType.Color) { Numbers = [c.Red, c.Green, c.Blue, c.Alpha] },
-        RedVector4 v => new(name, MaterialParameterType.Vector) { Numbers = [(float)v.X, (float)v.Y, (float)v.Z, (float)v.W] },
-        CName n => new(name, MaterialParameterType.Name) { Text = n.ToString() ?? "" },
-        IRedRef r when ReferenceType(value) is { } type => new(name, MaterialParameterType.Resource)
-        {
-            Text = r.DepotPath.GetResolvedText() is { Length: > 0 } text ? text : r.DepotPath.GetRedHash() is var h && h != 0 ? "#" + h.ToString("x16") : "",
-            ResourceType = type
-        },
-        _ => null
-    };
+	public static ImmutableArray<MaterialParameter> Parameters(CMaterialInstance instance, out int skipped)
+	{
+		ImmutableArray<MaterialParameter>.Builder builder = ImmutableArray.CreateBuilder<MaterialParameter>();
+		skipped = 0;
+		foreach (CKeyValuePair value in instance.Values)
+		{
+			string name = value.Key.ToString() ?? "";
+			if (name.Length != 0 && value.Value != null)
+			{
+				MaterialParameter materialParameter = Parameter(name, value.Value);
+				if ((object)materialParameter != null && builder.All((MaterialParameter q) => q.Name != name))
+				{
+					builder.Add(materialParameter);
+				}
+				else
+				{
+					skipped++;
+				}
+			}
+		}
+		return builder.ToImmutable();
+	}
 
-    private static string? ReferenceType(IRedType value)
-    {
-        var type = value.GetType();
-        return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(CResourceReference<>) ? type.GenericTypeArguments[0].Name : null;
-    }
+	public static MaterialParameter? Parameter(string name, IRedType value)
+	{
+		if (!(value is CFloat cFloat))
+		{
+			if (!(value is CBool cBool))
+			{
+				if (!(value is CColor cColor))
+				{
+					if (!(value is Vector4 vector))
+					{
+						if (!(value is CName cName))
+						{
+							if (value is IRedRef redRef)
+							{
+								string text = ReferenceType(value);
+								if (text != null)
+								{
+									string resolvedText = redRef.DepotPath.GetResolvedText();
+									object text2;
+									if (resolvedText == null || resolvedText.Length <= 0)
+									{
+										ulong redHash = redRef.DepotPath.GetRedHash();
+										text2 = ((redHash != 0L) ? ("#" + redHash.ToString("x16")) : "");
+									}
+									else
+									{
+										text2 = resolvedText;
+									}
+									MaterialParameter materialParameter =  new MaterialParameter(name, MaterialParameterType.Resource)
+									{
+										Text = (string)text2,
+										ResourceType = text
+									};
+									return materialParameter;
+								}
+							}
+							return null;
+						}
+						return new MaterialParameter(name, MaterialParameterType.Name)
+						{
+							Text = (cName.ToString() ?? "")
+						};
+					}
+					return new MaterialParameter(name, MaterialParameterType.Vector)
+					{
+						Numbers = ImmutableCollectionsMarshal.AsImmutableArray(new float[4] { vector.X, vector.Y, vector.Z, vector.W })
+					};
+				}
+				return new MaterialParameter(name, MaterialParameterType.Color)
+				{
+					Numbers = ImmutableCollectionsMarshal.AsImmutableArray(new float[4]
+					{
+						(int)(byte)cColor.Red,
+						(int)(byte)cColor.Green,
+						(int)(byte)cColor.Blue,
+						(int)(byte)cColor.Alpha
+					})
+				};
+			}
+			return new MaterialParameter(name, MaterialParameterType.Bool)
+			{
+				Numbers = ImmutableCollectionsMarshal.AsImmutableArray(new float[1] { ((bool)cBool) ? 1 : 0 })
+			};
+		}
+		return new MaterialParameter(name, MaterialParameterType.Float)
+		{
+			Numbers = ImmutableCollectionsMarshal.AsImmutableArray(new float[1] { cFloat })
+		};
+	}
 
-    // A definition's own textures (files of its store or folder) as they are written: the channel or
-    // parameter they serve, the file, how the image is prepared and how it is stored.
-    public sealed record OwnTexture(string Channel, string File, Func<RgbaImage, RgbaImage> Prepare, Func<RgbaImage, TextureKind> Kind);
+	private static string? ReferenceType(IRedType value)
+	{
+		Type type = value.GetType();
+		if (!type.IsGenericType || !(type.GetGenericTypeDefinition() == typeof(CResourceReference<>)))
+		{
+			return null;
+		}
+		return type.GenericTypeArguments[0].Name;
+	}
 
-    public static IEnumerable<OwnTexture> OwnTextures(CustomMaterial m)
-    {
-        if (m.Kind is CustomMaterialKind.Game or CustomMaterialKind.Multilayer) yield break;
-        if (m.Kind == CustomMaterialKind.Instance)
-        {
-            foreach (var p in m.Parameters.IsDefault ? [] : m.Parameters)
-                if (p.File is { } file) yield return new(p.Name, file, x => x, x => TextureKindFor(p.Name, x));
-            yield break;
-        }
-        if (m.Kind == CustomMaterialKind.Standard && m.BaseColorTexture is { } color)
-            yield return new("d", color, x => x, x => m.AlphaCutout && x.HasAlpha() ? TextureKind.ColorAlpha : TextureKind.Color);
-        if (m.NormalTexture is { } normal) yield return new("n", normal, x => m.FlipNormalGreen ? TextureFiles.FlipGreen(x) : x, _ => TextureKind.Normal);
-        if (m.Kind != CustomMaterialKind.Standard) yield break;
-        if (m.RoughnessTexture is { } rough) yield return new("r", rough, x => TextureFiles.Channel(x, m.RoughnessChannel, m.InvertRoughness), _ => TextureKind.Gray);
-        if (m.MetalnessTexture is { } metal) yield return new("m", metal, x => TextureFiles.Channel(x, m.MetalnessChannel, false), _ => TextureKind.Gray);
-        if (m.EmissiveEV > 0 && m.EmissiveTexture is { } emissive) yield return new("e", emissive, x => x, _ => TextureKind.Color);
-    }
+	public static IEnumerable<OwnTexture> OwnTextures(CustomMaterial m)
+	{
+		CustomMaterialKind kind = m.Kind;
+		if ((uint)(kind - 2) <= 1u)
+		{
+			yield break;
+		}
+		if (m.Kind == CustomMaterialKind.Instance)
+		{
+			foreach (MaterialParameter p in m.Parameters.IsDefault ? ImmutableArray<MaterialParameter>.Empty : m.Parameters)
+			{
+				string file = p.File;
+				if (file != null)
+				{
+					yield return new OwnTexture(p.Name, file, (RgbaImage x) => x, (RgbaImage x) => TextureKindFor(p.Name, x));
+				}
+			}
+			yield break;
+		}
+		if (m.Kind == CustomMaterialKind.Standard)
+		{
+			string baseColorTexture = m.BaseColorTexture;
+			if (baseColorTexture != null)
+			{
+				yield return new OwnTexture("d", baseColorTexture, (RgbaImage x) => x, (RgbaImage x) => (m.AlphaCutout && x.HasAlpha()) ? TextureKind.ColorAlpha : TextureKind.Color);
+			}
+		}
+		string normalTexture = m.NormalTexture;
+		if (normalTexture != null)
+		{
+			yield return new OwnTexture("n", normalTexture, (RgbaImage x) => (!m.FlipNormalGreen) ? x : TextureFiles.FlipGreen(x), (RgbaImage _) => TextureKind.Normal);
+		}
+		if (m.Kind != CustomMaterialKind.Standard)
+		{
+			yield break;
+		}
+		string roughnessTexture = m.RoughnessTexture;
+		if (roughnessTexture != null)
+		{
+			yield return new OwnTexture("r", roughnessTexture, (RgbaImage x) => TextureFiles.Channel(x, m.RoughnessChannel, m.InvertRoughness), (RgbaImage _) => TextureKind.Gray);
+		}
+		string metalnessTexture = m.MetalnessTexture;
+		if (metalnessTexture != null)
+		{
+			yield return new OwnTexture("m", metalnessTexture, (RgbaImage x) => TextureFiles.Channel(x, m.MetalnessChannel, invert: false), (RgbaImage _) => TextureKind.Gray);
+		}
+		if (!(m.EmissiveEV > 0f))
+		{
+			yield break;
+		}
+		string emissiveTexture = m.EmissiveTexture;
+		if (emissiveTexture != null)
+		{
+			yield return new OwnTexture("e", emissiveTexture, (RgbaImage x) => x, (RgbaImage _) => TextureKind.Color);
+		}
+	}
 
-    // The slot name a custom mesh's material gets in its cooked mesh (m00_name...).
-    public static string CustomSlot(CustomMaterial m, int index) => CustomMeshCooker.SlotName(m, index);
+	public static string CustomSlot(CustomMaterial m, int index)
+	{
+		return CustomMeshCooker.SlotName(m, index);
+	}
 
-    // How an own texture is stored, from the parameter's name (normal maps, single channels, colour).
-    public static TextureKind TextureKindFor(string parameter, RgbaImage image)
-    {
-        string p = parameter.ToLowerInvariant();
-        if (p.Contains("normal")) return TextureKind.Normal;
-        if (p.Contains("rough") || p.Contains("metal") || p.Contains("mask") || p.Contains("height") || p.Contains("occlusion") || p == "ao") return TextureKind.Gray;
-        return image.HasAlpha() ? TextureKind.ColorAlpha : TextureKind.Color;
-    }
+	public static TextureKind TextureKindFor(string parameter, RgbaImage image)
+	{
+		string text = parameter.ToLowerInvariant();
+		if (text.Contains("normal"))
+		{
+			return TextureKind.Normal;
+		}
+		if (text.Contains("rough") || text.Contains("metal") || text.Contains("mask") || text.Contains("height") || text.Contains("occlusion") || text == "ao")
+		{
+			return TextureKind.Gray;
+		}
+		if (!image.HasAlpha())
+		{
+			return TextureKind.Color;
+		}
+		return TextureKind.ColorAlpha;
+	}
 
-    // Whether an own texture holds colour (sampled as sRGB).
-    public static bool IsColorTexture(string parameterOrChannel) => parameterOrChannel is "d" or "e"
-        || (parameterOrChannel.Length > 1 && !parameterOrChannel.Contains("normal", StringComparison.OrdinalIgnoreCase)
-            && !new[] { "rough", "metal", "mask", "height", "occlusion" }.Any(k => parameterOrChannel.Contains(k, StringComparison.OrdinalIgnoreCase)));
+	public static bool IsColorTexture(string parameterOrChannel)
+	{
+		string text = parameterOrChannel;
+		if ((!(text == "d") && !(text == "e")) || 1 == 0)
+		{
+			if (parameterOrChannel.Length > 1 && !parameterOrChannel.Contains("normal", StringComparison.OrdinalIgnoreCase))
+			{
+				return !new string[5] { "rough", "metal", "mask", "height", "occlusion" }.Any((string k) => parameterOrChannel.Contains(k, StringComparison.OrdinalIgnoreCase));
+			}
+			return false;
+		}
+		return true;
+	}
 }

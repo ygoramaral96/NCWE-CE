@@ -1,128 +1,216 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.IO;
+using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Threading;
 using NCWE.Core;
+using WolvenKit.RED4.Archive.CR2W;
 using WolvenKit.RED4.Types;
-using Vector2 = System.Numerics.Vector2;
-using Vector3 = System.Numerics.Vector3;
 
 namespace NCWE.Formats.Traffic;
 
-// The game's traffic lanes as the editor reads them: all.traffic_persistent (lane properties),
-// all.lane_polygons (centre lines and outlines) and all.lane_connections (links), one array index
-// per lane in all three. A 64 m grid finds the lanes around a point without walking all of them.
 public sealed class TrafficNetwork
 {
-    public const string Folder = @"base\worlds\03_night_city\sectors\_generated\traffic\";
-    public const string PersistentPath = Folder + "all.traffic_persistent", PolygonsPath = Folder + "all.lane_polygons",
-        ConnectionsPath = Folder + "all.lane_connections", SpatialPath = Folder + "all.spatial_representation";
-    public const float CellSize = 64;
+	public const string Folder = "base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\";
 
-    private readonly Dictionary<(int X, int Y), List<int>> _grid = [];
-    private readonly Dictionary<TrafficLaneId, int> _byId = [];
+	public const string PersistentPath = "base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.traffic_persistent";
 
-    public TrafficNetwork(IReadOnlyList<TrafficLaneState> lanes, IReadOnlyList<TrafficLaneId> ids)
-    {
-        if (lanes.Count != ids.Count) throw new ArgumentException("One identity per lane.");
-        Lanes = [.. lanes]; Ids = [.. ids];
-        Bounds = new (Vector2 Min, Vector2 Max)[Lanes.Length];
-        for (int i = 0; i < Lanes.Length; i++)
-        {
-            Bounds[i] = Flat(Lanes[i].Outline, Lanes[i].Width);
-            foreach (var cell in Cells(Bounds[i].Min, Bounds[i].Max))
-            {
-                if (!_grid.TryGetValue(cell, out var list)) _grid[cell] = list = [];
-                list.Add(i);
-            }
-            _byId.TryAdd(Ids[i], i);
-        }
-    }
+	public const string PolygonsPath = "base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.lane_polygons";
 
-    public ImmutableArray<TrafficLaneState> Lanes { get; }
-    public ImmutableArray<TrafficLaneId> Ids { get; }
-    public (Vector2 Min, Vector2 Max)[] Bounds { get; }
-    public int Count => Lanes.Length;
+	public const string ConnectionsPath = "base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.lane_connections";
 
-    public int IndexOf(TrafficLaneId id) => _byId.GetValueOrDefault(id, -1);
-    public int TwinOf(int index) => index >= 0 && index < Ids.Length ? IndexOf(Ids[index].Twin()) : -1;
+	public const string SpatialPath = "base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.spatial_representation";
 
-    // Game lanes whose outline comes within `radius` of `center` (2D), each once.
-    public IEnumerable<int> Near(Vector3 center, float radius)
-    {
-        var c = new Vector2(center.X, center.Y);
-        var min = c - new Vector2(radius); var max = c + new Vector2(radius);
-        var seen = new HashSet<int>();
-        foreach (var cell in Cells(min, max))
-            if (_grid.TryGetValue(cell, out var list))
-                foreach (int lane in list)
-                    if (seen.Add(lane) && Distance(Bounds[lane], c) <= radius) yield return lane;
-    }
+	public const float CellSize = 64f;
 
-    public static float Distance((Vector2 Min, Vector2 Max) box, Vector2 point)
-    {
-        var d = Vector2.Max(Vector2.Max(box.Min - point, point - box.Max), Vector2.Zero);
-        return d.Length();
-    }
+	private readonly Dictionary<(int X, int Y), List<int>> _grid = new Dictionary<(int, int), List<int>>();
 
-    public static (Vector2 Min, Vector2 Max) Flat(IReadOnlyList<Vector3> points, float width)
-    {
-        var min = new Vector2(float.MaxValue); var max = new Vector2(float.MinValue);
-        foreach (var p in points) { min = Vector2.Min(min, new(p.X, p.Y)); max = Vector2.Max(max, new(p.X, p.Y)); }
-        return (min - new Vector2(width / 2), max + new Vector2(width / 2));
-    }
+	private readonly Dictionary<TrafficLaneId, int> _byId = new Dictionary<TrafficLaneId, int>();
 
-    private static IEnumerable<(int, int)> Cells(Vector2 min, Vector2 max)
-    {
-        int x0 = (int)MathF.Floor(min.X / CellSize), y0 = (int)MathF.Floor(min.Y / CellSize), x1 = (int)MathF.Floor(max.X / CellSize), y1 = (int)MathF.Floor(max.Y / CellSize);
-        if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) > 40_000) { x1 = x0 + 199; y1 = y0 + 199; }   // degenerate data
-        for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) yield return (x, y);
-    }
+	public ImmutableArray<TrafficLaneState> Lanes { get; }
 
-    // --- Reading the game's files ---------------------------------------------------------------
+	public ImmutableArray<TrafficLaneId> Ids { get; }
 
-    public static TrafficNetwork Load(GameArchiveIndex index, CancellationToken cancellation = default)
-    {
-        using var persistentFile = index.ReadFile(PersistentPath) ?? throw new FileNotFoundException("The game's traffic lanes are missing: " + PersistentPath);
-        using var polygonFile = index.ReadFile(PolygonsPath) ?? throw new FileNotFoundException("Missing " + PolygonsPath);
-        using var connectionFile = index.ReadFile(ConnectionsPath) ?? throw new FileNotFoundException("Missing " + ConnectionsPath);
-        cancellation.ThrowIfCancellationRequested();
-        var persistent = (worldTrafficPersistentResource)persistentFile.RootChunk;
-        var polygons = (worldTrafficPersistentLanePolygonResource)polygonFile.RootChunk;
-        var connections = (worldTrafficPersistentLaneConnectionsResource)connectionFile.RootChunk;
-        return FromResources(persistent, polygons, connections);
-    }
+	public (System.Numerics.Vector2 Min, System.Numerics.Vector2 Max)[] Bounds { get; }
 
-    public static TrafficNetwork FromResources(worldTrafficPersistentResource persistent, worldTrafficPersistentLanePolygonResource polygons,
-        worldTrafficPersistentLaneConnectionsResource connections)
-    {
-        var lanes = persistent.Data.Lanes;
-        int count = lanes.Count;
-        var outlines = new IReadOnlyList<Vector3>?[count];
-        foreach (var entry in polygons.Data)
-            if ((int)(ushort)entry.Index is var i && i >= 0 && i < count) outlines[i] = entry.Value.Outline.Select(v => new Vector3(v.X, v.Y, v.Z)).ToArray();
-        var links = new worldTrafficPersistentLaneConnections?[count];
-        foreach (var entry in connections.Data)
-            if ((int)(ushort)entry.Index is var i && i >= 0 && i < count) links[i] = entry.Value;
-        var states = new TrafficLaneState[count];
-        var ids = new TrafficLaneId[count];
-        for (int i = 0; i < count; i++)
-        {
-            var lane = lanes[i];
-            ids[i] = new((ulong)lane.NodeRefHash, (ushort)lane.LaneNumber, (ushort)lane.SeqNumber, (bool)lane.IsReversed);
-            var outline = outlines[i] is { Count: >= 2 } o ? o : Placeholder(lane);
-            var connection = links[i];
-            states[i] = new TrafficLaneState([.. outline], (float)lane.Width, (byte)lane.MaxSpeed, (TrafficLaneFlags)(ushort)lane.Flags)
-            {
-                Out = connection is null ? [] : [.. connection.Outlanes.Select(l => new TrafficLink(TrafficKeys.Game((ushort)l.LaneIndex))
-                {
-                    ExitPosition = l.ThisLaneExitPosition, EntryPosition = l.NextLaneEntryPosition, Probability = l.ExitProbabilityCompressed, Sharp = l.IsSharpAngle
-                })],
-                In = connection is null ? [] : [.. connection.InLanes.Select(l => TrafficKeys.Game((ushort)l.LaneIndex))]
-            };
-        }
-        return new TrafficNetwork(states, ids);
-    }
+	public int Count => Lanes.Length;
 
-    // A lane without a stored outline (none on 2.31) still needs two points.
-    private static Vector3[] Placeholder(worldTrafficLanePersistent lane) => [Vector3.Zero, new Vector3(Math.Max(.1f, (float)lane.Length), 0, 0)];
+	public TrafficNetwork(IReadOnlyList<TrafficLaneState> lanes, IReadOnlyList<TrafficLaneId> ids)
+	{
+		if (lanes.Count != ids.Count)
+		{
+			throw new ArgumentException("One identity per lane.");
+		}
+		Lanes = ImmutableCollectionsMarshal.AsImmutableArray(lanes.ToArray());
+		Ids = ImmutableCollectionsMarshal.AsImmutableArray(ids.ToArray());
+		Bounds = new (System.Numerics.Vector2, System.Numerics.Vector2)[Lanes.Length];
+		for (int i = 0; i < Lanes.Length; i++)
+		{
+			Bounds[i] = Flat(Lanes[i].Outline, Lanes[i].Width);
+			foreach (var item in Cells(Bounds[i].Min, Bounds[i].Max))
+			{
+				if (!_grid.TryGetValue(item, out List<int> value))
+				{
+					value = (_grid[item] = new List<int>());
+				}
+				value.Add(i);
+			}
+			_byId.TryAdd(Ids[i], i);
+		}
+	}
+
+	public int IndexOf(TrafficLaneId id)
+	{
+		return _byId.GetValueOrDefault(id, -1);
+	}
+
+	public int TwinOf(int index)
+	{
+		if (index < 0 || index >= Ids.Length)
+		{
+			return -1;
+		}
+		return IndexOf(Ids[index].Twin());
+	}
+
+	public IEnumerable<int> Near(System.Numerics.Vector3 center, float radius)
+	{
+		System.Numerics.Vector2 c = new System.Numerics.Vector2(center.X, center.Y);
+		System.Numerics.Vector2 min = c - new System.Numerics.Vector2(radius);
+		System.Numerics.Vector2 max = c + new System.Numerics.Vector2(radius);
+		HashSet<int> seen = new HashSet<int>();
+		foreach (var item in Cells(min, max))
+		{
+			if (!_grid.TryGetValue(item, out List<int> value))
+			{
+				continue;
+			}
+			foreach (int item2 in value)
+			{
+				if (seen.Add(item2) && Distance(Bounds[item2], c) <= radius)
+				{
+					yield return item2;
+				}
+			}
+		}
+	}
+
+	public static float Distance((System.Numerics.Vector2 Min, System.Numerics.Vector2 Max) box, System.Numerics.Vector2 point)
+	{
+		return System.Numerics.Vector2.Max(System.Numerics.Vector2.Max(box.Min - point, point - box.Max), System.Numerics.Vector2.Zero).Length();
+	}
+
+	public static (System.Numerics.Vector2 Min, System.Numerics.Vector2 Max) Flat(IReadOnlyList<System.Numerics.Vector3> points, float width)
+	{
+		System.Numerics.Vector2 vector = new System.Numerics.Vector2(float.MaxValue);
+		System.Numerics.Vector2 vector2 = new System.Numerics.Vector2(float.MinValue);
+		foreach (System.Numerics.Vector3 point in points)
+		{
+			vector = System.Numerics.Vector2.Min(vector, new System.Numerics.Vector2(point.X, point.Y));
+			vector2 = System.Numerics.Vector2.Max(vector2, new System.Numerics.Vector2(point.X, point.Y));
+		}
+		return (Min: vector - new System.Numerics.Vector2(width / 2f), Max: vector2 + new System.Numerics.Vector2(width / 2f));
+	}
+
+	private static IEnumerable<(int, int)> Cells(System.Numerics.Vector2 min, System.Numerics.Vector2 max)
+	{
+		int num = (int)MathF.Floor(min.X / 64f);
+		int y0 = (int)MathF.Floor(min.Y / 64f);
+		int x1 = (int)MathF.Floor(max.X / 64f);
+		int y1 = (int)MathF.Floor(max.Y / 64f);
+		if ((long)(x1 - num + 1) * (long)(y1 - y0 + 1) > 40000)
+		{
+			x1 = num + 199;
+			y1 = y0 + 199;
+		}
+		for (int i = num; i <= x1; i++)
+		{
+			for (int j = y0; j <= y1; j++)
+			{
+				yield return (i, j);
+			}
+		}
+	}
+
+	public static TrafficNetwork Load(GameArchiveIndex index, CancellationToken cancellation = default(CancellationToken))
+	{
+		using CR2WFile cR2WFile = index.ReadFile("base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.traffic_persistent") ?? throw new FileNotFoundException("The game's traffic lanes are missing: base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.traffic_persistent");
+		using CR2WFile cR2WFile2 = index.ReadFile("base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.lane_polygons") ?? throw new FileNotFoundException("Missing base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.lane_polygons");
+		using CR2WFile cR2WFile3 = index.ReadFile("base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.lane_connections") ?? throw new FileNotFoundException("Missing base\\worlds\\03_night_city\\sectors\\_generated\\traffic\\all.lane_connections");
+		cancellation.ThrowIfCancellationRequested();
+		worldTrafficPersistentResource persistent = (worldTrafficPersistentResource)cR2WFile.RootChunk;
+		worldTrafficPersistentLanePolygonResource polygons = (worldTrafficPersistentLanePolygonResource)cR2WFile2.RootChunk;
+		worldTrafficPersistentLaneConnectionsResource connections = (worldTrafficPersistentLaneConnectionsResource)cR2WFile3.RootChunk;
+		return FromResources(persistent, polygons, connections);
+	}
+
+	public static TrafficNetwork FromResources(worldTrafficPersistentResource persistent, worldTrafficPersistentLanePolygonResource polygons, worldTrafficPersistentLaneConnectionsResource connections)
+	{
+		CArray<worldTrafficLanePersistent> lanes = persistent.Data.Lanes;
+		int count = lanes.Count;
+		IReadOnlyList<System.Numerics.Vector3>[] array = new IReadOnlyList<System.Numerics.Vector3>[count];
+		foreach (worldTrafficPersistentLanePolygonResource_Data datum in polygons.Data)
+		{
+			int num = (ushort)datum.Index;
+			if (num >= 0 && num < count)
+			{
+				array[num] = datum.Value.Outline.Select((WolvenKit.RED4.Types.Vector3 v) => new System.Numerics.Vector3(v.X, v.Y, v.Z)).ToArray();
+			}
+		}
+		worldTrafficPersistentLaneConnections[] array2 = new worldTrafficPersistentLaneConnections[count];
+		foreach (worldTrafficPersistentLaneConnectionsResource_Data datum2 in connections.Data)
+		{
+			int num2 = (ushort)datum2.Index;
+			if (num2 >= 0 && num2 < count)
+			{
+				array2[num2] = datum2.Value;
+			}
+		}
+		TrafficLaneState[] array3 = new TrafficLaneState[count];
+		TrafficLaneId[] array4 = new TrafficLaneId[count];
+		for (int num3 = 0; num3 < count; num3++)
+		{
+			worldTrafficLanePersistent worldTrafficLanePersistent2 = lanes[num3];
+			array4[num3] = new TrafficLaneId(worldTrafficLanePersistent2.NodeRefHash, worldTrafficLanePersistent2.LaneNumber, worldTrafficLanePersistent2.SeqNumber, worldTrafficLanePersistent2.IsReversed);
+			IReadOnlyList<System.Numerics.Vector3> readOnlyList = array[num3];
+			IReadOnlyList<System.Numerics.Vector3> readOnlyList3;
+			if (readOnlyList == null || readOnlyList.Count < 2)
+			{
+				IReadOnlyList<System.Numerics.Vector3> readOnlyList2 = Placeholder(worldTrafficLanePersistent2);
+				readOnlyList3 = readOnlyList2;
+			}
+			else
+			{
+				readOnlyList3 = readOnlyList;
+			}
+			IReadOnlyList<System.Numerics.Vector3> source = readOnlyList3;
+			worldTrafficPersistentLaneConnections worldTrafficPersistentLaneConnections2 = array2[num3];
+			array3[num3] = new TrafficLaneState(ImmutableCollectionsMarshal.AsImmutableArray(source.ToArray()), worldTrafficLanePersistent2.Width, worldTrafficLanePersistent2.MaxSpeed, (TrafficLaneFlags)(ushort)worldTrafficLanePersistent2.Flags)
+			{
+				Crowd = CrowdLanes.Read(worldTrafficLanePersistent2),
+				Out = ((worldTrafficPersistentLaneConnections2 == null) ? ImmutableArray<TrafficLink>.Empty : ImmutableCollectionsMarshal.AsImmutableArray(worldTrafficPersistentLaneConnections2.Outlanes.Select((worldTrafficConnectivityOutLane l) => new TrafficLink(TrafficKeys.Game((ushort)l.LaneIndex))
+				{
+					ExitPosition = l.ThisLaneExitPosition,
+					EntryPosition = l.NextLaneEntryPosition,
+					Probability = l.ExitProbabilityCompressed,
+					Sharp = l.IsSharpAngle
+				}).ToArray())),
+				In = ((worldTrafficPersistentLaneConnections2 == null) ? ImmutableArray<string>.Empty : ImmutableCollectionsMarshal.AsImmutableArray(worldTrafficPersistentLaneConnections2.InLanes.Select((worldTrafficConnectivityInLane l) => TrafficKeys.Game((ushort)l.LaneIndex)).ToArray()))
+			};
+		}
+		return new TrafficNetwork(array3, array4);
+	}
+
+	private static System.Numerics.Vector3[] Placeholder(worldTrafficLanePersistent lane)
+	{
+		return new System.Numerics.Vector3[2]
+		{
+			System.Numerics.Vector3.Zero,
+			new System.Numerics.Vector3(Math.Max(0.1f, lane.Length), 0f, 0f)
+		};
+	}
 }

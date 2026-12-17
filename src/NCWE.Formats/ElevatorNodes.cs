@@ -1,221 +1,298 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using NCWE.Core;
 using WolvenKit.Common.FNV1A;
 using WolvenKit.RED4.Archive.Buffer;
 using WolvenKit.RED4.Archive.CR2W;
 using WolvenKit.RED4.Types;
-using Quaternion = System.Numerics.Quaternion;
-using Vector3 = System.Numerics.Vector3;
 
 namespace NCWE.Formats;
 
-// A node the export writes as prepared (the parts of an elevator): its placement, its global
-// reference ("$/..." path, null for none) and the game-space box its streaming must cover.
-public sealed record PreparedNode(string Id, worldNode Node, PlacementTransform Transform, string? GlobalReference, Bounds3 Bounds);
-
-// One device of the world's device graph (.devices): the node's global reference hash, the class of
-// its persistent state, where it is, and the devices it controls (children) or is controlled by.
-public sealed record DeviceEntry(ulong Hash, string ClassName, Vector3 Position, ImmutableArray<ulong> Parents, ImmutableArray<ulong> Children);
-
-// A device's initial persistent state (.psrep), keyed by its persistent id.
-public sealed record PersistentEntry(ulong Id, IRedType State);
-
-// An elevator as the game builds its own (megabuilding H10, 2.31): the lift (LiftDevice,
-// worldDeviceNode) lists its floors' call panels as slaves; each panel (worldDeviceNode, persistent)
-// holds its floor (ElevatorFloorSetup: the marker the cabin stops at, the floor's name) and
-// controls its landing door; markers are static marker nodes. The device graph and the lift's and
-// panels' states are patched into the world's .devices and .psrep (ArchiveXL resource patches), as
-// World Builder does.
-// Texts: the floors' names, as localization entries (secondary key, text) the panels show by key.
-public sealed record ElevatorExport(ImmutableArray<PreparedNode> Nodes, ImmutableArray<DeviceEntry> Devices, ImmutableArray<PersistentEntry> States, AuthoredCollision? Shaft,
-    ImmutableArray<(string Key, string Text)> Texts = default);
-
 public static class ElevatorNodes
 {
-    public const string WorldDevices = @"base\worlds\03_night_city\_compiled\default\03_night_city.devices";
-    public const string WorldStates = @"base\worlds\03_night_city\_compiled\default\03_night_city.psrep";
-    public static string DevicesPath(Guid project) => WorldResourceWriter.Namespace(project) + "\\elevators.devices";
-    public static string StatesPath(Guid project) => WorldResourceWriter.Namespace(project) + "\\elevators.psrep";
-    public static string TextsPath(Guid project) => WorldResourceWriter.Namespace(project) + "\\elevators.json";
-    // Every language of the game: the floors' names read the same in all of them.
-    public static readonly ImmutableArray<string> Languages = ["en-us", "fr-fr", "de-de", "es-es", "es-mx", "it-it", "pl-pl", "pt-br", "ru-ru", "zh-cn", "zh-tw", "jp-jp", "kr-kr", "ar-ar", "cz-cz", "hu-hu", "th-th", "tr-tr", "ua-ua"];
+	public const string WorldDevices = "base\\worlds\\03_night_city\\_compiled\\default\\03_night_city.devices";
 
-    // The localization key of a floor's name. The cabin shows each floor with
-    // SetLocalizedTextScript(NameToString(FloorDisplayName)) (game scripts: LiftControllerPS
-    // GetFloorDataFromSlaves → GoToFloor widget, elevatorGameController). Plain text and bare
-    // secondary keys showed nothing in game (2026-10-07); the same widget shows "LocKey#1312" for
-    // locked floors, as the game's panels hold "LocKey#49177": the setup holds "LocKey#<id>" and the
-    // typed name is an onscreens entry with that primary key (FloorTextId).
-    public static string FloorTextKey(Guid project, ElevatorDefinition e, int floor) => $"ncwe-{project:N}-{(e.Id.StartsWith("l:", StringComparison.Ordinal) ? e.Id[2..] : e.Id)}-floor-{floor}";
+	public const string WorldStates = "base\\worlds\\03_night_city\\_compiled\\default\\03_night_city.psrep";
 
-    // The entry's primary key: stable for a key, far above the game's own (a few hundred thousand)
-    // and below 2^31 (however the game parses "LocKey#<number>").
-    public static ulong FloorTextId(string key) => 1_500_000_000UL + FNV1A64HashAlgorithm.HashString(key) % 600_000_000UL;
+	public static readonly ImmutableArray<string> Languages = ImmutableCollectionsMarshal.AsImmutableArray(new string[19]
+	{
+		"en-us", "fr-fr", "de-de", "es-es", "es-mx", "it-it", "pl-pl", "pt-br", "ru-ru", "zh-cn",
+		"zh-tw", "jp-jp", "kr-kr", "ar-ar", "cz-cz", "hu-hu", "th-th", "tr-tr", "ua-ua"
+	});
 
-    // gamePersistentID of a component (RED4ext SDK, PersistentID::GetHash): the entity's id (its
-    // node's global reference hash) mixed with the component name's hash.
-    public static ulong PersistentId(ulong entity, string component)
-    {
-        const ulong magic = 0xC6A4A7935BD1E995UL;
-        ulong c = FNV1A64HashAlgorithm.HashString(component);
-        unchecked
-        {
-            ulong k = magic * c;
-            return magic * (entity ^ (magic * (k ^ (k >> 47))));
-        }
-    }
+	public static string DevicesPath(Guid project)
+	{
+		return WorldResourceWriter.Namespace(project) + "\\elevators.devices";
+	}
 
-    public static ulong ReferenceHash(string path) => (ulong)(NodeRef)path;
+	public static string StatesPath(Guid project)
+	{
+		return WorldResourceWriter.Namespace(project) + "\\elevators.psrep";
+	}
 
-    // "$/mod/ncwe_<project>/#<name>_<id>_<part>": one per part (lift, marker_0, floor_0 for the call panels, door_0).
-    public static string Reference(Guid project, ElevatorDefinition e, string part)
-        => WorldResourceWriter.NodeReferencePath(project, e.Id.StartsWith("l:", StringComparison.Ordinal) ? e.Id[2..] : e.Id, e.Name) + "_" + part;
+	public static string TextsPath(Guid project)
+	{
+		return WorldResourceWriter.Namespace(project) + "\\elevators.json";
+	}
 
-    public static ElevatorExport Build(Guid project, ElevatorDefinition elevator, Func<string, entEntityTemplate?> templates)
-    {
-        var e = elevator.Validated();
-        var type = e.TypeInfo;
-        string style = ElevatorTypes.Style(type, e.CabinAppearance);
-        var liftTemplate = templates(type.Template) ?? throw new FileNotFoundException($"Elevator \"{e.Name}\": its cabin template is missing: {type.Template}");
-        var panelTemplate = templates(ElevatorTypes.Panel) ?? throw new FileNotFoundException($"Elevator \"{e.Name}\": the call panel template is missing.");
-        var liftController = liftTemplate.Components.OfType<LiftController>().FirstOrDefault() ?? throw new InvalidDataException($"{type.Template} has no LiftController.");
-        var panelController = panelTemplate.Components.OfType<ElevatorFloorTerminalController>().FirstOrDefault() ?? throw new InvalidDataException("The call panel has no ElevatorFloorTerminalController.");
-        var bounds = ElevatorLayout.Bounds(e);
-        int n = e.Floors.Length;
-        string liftRef = Reference(project, e, "lift");
-        var markerRefs = Enumerable.Range(0, n).Select(i => Reference(project, e, $"marker_{i}")).ToArray();
-        // The panels' persistent state (their floor name key, which cabin doors open) is saved in
-        // game saves: whenever what it holds changes, so does this part name (panel_, call_, stop_,
-        // then floor_), and saves made before start afresh.
-        var panelRefs = Enumerable.Range(0, n).Select(i => Reference(project, e, $"floor_{i}")).ToArray();
-        var doorRefs = Enumerable.Range(0, n).Select(i => ElevatorLayout.LandingDoor(e, i) is null ? null : Reference(project, e, $"door_{i}")).ToArray();
-        string id = e.Id[2..];
-        var nodes = ImmutableArray.CreateBuilder<PreparedNode>();
-        var devices = ImmutableArray.CreateBuilder<DeviceEntry>();
-        var states = ImmutableArray.CreateBuilder<PersistentEntry>();
-        var texts = ImmutableArray.CreateBuilder<(string, string)>();
+	public static string FloorTextKey(Guid project, ElevatorDefinition e, int floor)
+	{
+		return $"ncwe-{project:N}-{(e.Id.StartsWith("l:", StringComparison.Ordinal) ? e.Id.Substring(2) : e.Id)}-floor-{floor}";
+	}
 
-        // The lift: the cabin waits on its starting floor; its floors are the panels it controls.
-        var liftInstance = (LiftController)liftController.DeepCopy();
-        if (liftInstance.PersistentState?.Chunk is LiftControllerPS liftState)
-        {
-            liftState.LiftSetup ??= new LiftSetup();
-            liftState.LiftSetup.StartingFloorTerminal = e.StartFloor;
-            liftState.LiftSetup.LiftSpeed = e.Speed;
-        }
-        var lift = new worldDeviceNode
-        {
-            EntityTemplate = new(type.Template), AppearanceName = e.CabinAppearance.Length > 0 ? e.CabinAppearance : "default",
-            DebugName = e.Name, InstanceData = Instance(liftInstance)
-        };
-        lift.DeviceConnections.Add(Connections("ElevatorFloorTerminalControllerPS", panelRefs));
-        var liftPlacement = ElevatorLayout.Cabin(e, e.StartFloor);
-        nodes.Add(new($"{e.Id}:lift", lift, liftPlacement, liftRef, bounds));
-        ulong liftHash = ReferenceHash(liftRef);
-        devices.Add(new(liftHash, "LiftControllerPS", liftPlacement.Position, [], [.. panelRefs.Select(ReferenceHash)]));
-        // The lift is persistent too (H10's LiftControllerPS is in the world's .psrep, keyed like the panels').
-        if (liftInstance.PersistentState?.Chunk is LiftControllerPS liftPersistent)
-            states.Add(new(PersistentId(liftHash, liftController.Name.GetResolvedText() ?? "controller"), (IRedType)liftPersistent.DeepCopy()));
+	public static ulong FloorTextId(string key)
+	{
+		return 1500000000 + FNV1A64HashAlgorithm.HashString(key) % 600000000;
+	}
 
-        for (int i = 0; i < n; i++)
-        {
-            var floor = e.Floors[i];
-            // The floor marker the cabin stops at.
-            var marker = new worldStaticMarkerNode { DebugName = $"{e.Name} · {floor.Name}" };
-            nodes.Add(new($"{e.Id}:marker:{i}", marker, ElevatorLayout.Marker(e, i), markerRefs[i], bounds));
+	public static ulong PersistentId(ulong entity, string component)
+	{
+		ulong num = FNV1A64HashAlgorithm.HashString(component);
+		ulong num2 = 14313749767032793493uL * num;
+		return 14313749767032793493uL * (entity ^ (ulong)(-4132994306676758123L * (long)(num2 ^ (num2 >> 47))));
+	}
 
-            // The call panel: its floor, and the landing door it opens when the cabin arrives.
-            var panelInstance = (ElevatorFloorTerminalController)panelController.DeepCopy();
-            var panelState = panelInstance.PersistentState?.Chunk as ElevatorFloorTerminalControllerPS ?? throw new InvalidDataException("The call panel has no persistent state.");
-            string textKey = FloorTextKey(project, e, i);
-            texts.Add((textKey, floor.Name));
-            panelState.ElevatorFloorSetup = FloorSetup(markerRefs[i], floor.Name, textKey, type.CabinDoors);
-            var panel = new worldDeviceNode
-            {
-                EntityTemplate = new(ElevatorTypes.Panel), AppearanceName = ElevatorTypes.PanelAppearance(style),
-                DebugName = $"{e.Name} · {floor.Name} · panel", InstanceData = Instance(panelInstance)
-            };
-            if (doorRefs[i] is { } doorRef) panel.DeviceConnections.Add(Connections("DoorControllerPS", [doorRef]));
-            var panelPlacement = ElevatorLayout.Panel(e, i);
-            nodes.Add(new($"{e.Id}:panel:{i}", panel, panelPlacement, panelRefs[i], bounds));
-            ulong panelHash = ReferenceHash(panelRefs[i]);
-            devices.Add(new(panelHash, "ElevatorFloorTerminalControllerPS", panelPlacement.Position, [liftHash], doorRefs[i] is { } d ? [ReferenceHash(d)] : []));
-            // Panels are persistent (the lift reads its floors from their states, also while their
-            // floor is not streamed): their state goes into the world's .psrep.
-            states.Add(new(PersistentId(panelHash, panelController.Name.GetResolvedText() ?? "controller"), (IRedType)panelState.DeepCopy()));
+	public static ulong ReferenceHash(string path)
+	{
+		return (NodeRef)path;
+	}
 
-            if (doorRefs[i] is { } landingRef && ElevatorLayout.LandingDoor(e, i) is { } doorPlacement)
-            {
-                var door = new worldEntityNode { EntityTemplate = new(type.LandingDoor), AppearanceName = ElevatorTypes.LandingDoorLook(type, style), DebugName = $"{e.Name} · {floor.Name} · door" };
-                nodes.Add(new($"{e.Id}:door:{i}", door, doorPlacement, landingRef, bounds));
-                devices.Add(new(ReferenceHash(landingRef), "DoorControllerPS", doorPlacement.Position, [panelHash], []));
-            }
-        }
-        AuthoredCollision? shaft = e.Shaft
-            ? new AuthoredCollision($"c:elevator-{id}-shaft", $"{e.Name} shaft", new PlacementTransform(e.Position, ElevatorLayout.Rotation(e), Vector3.One), ElevatorLayout.ShaftShapes(e)).Validated()
-            : null;
-        return new(nodes.ToImmutable(), devices.ToImmutable(), states.ToImmutable(), shaft, texts.ToImmutable());
-    }
+	public static string Reference(Guid project, ElevatorDefinition e, string part)
+	{
+		return WorldResourceWriter.NodeReferencePath(project, e.Id.StartsWith("l:", StringComparison.Ordinal) ? e.Id.Substring(2) : e.Id, e.Name) + "_" + part;
+	}
 
-    private static ElevatorFloorSetup FloorSetup(string marker, string name, string textKey, (bool First, bool Second, bool Third) cabinDoors)
-    {
-        var setup = new ElevatorFloorSetup { FloorMarker = (NodeRef)marker, FloorName = name, FloorDisplayName = "LocKey#" + FloorTextId(textKey) };
-        // Which cabin doors open at this floor (ElevatorType.CabinDoors): those on the landing's side.
-        setup.DoorShouldOpenFrontLeftRight.Add(cabinDoors.First); setup.DoorShouldOpenFrontLeftRight.Add(cabinDoors.Second); setup.DoorShouldOpenFrontLeftRight.Add(cabinDoors.Third);
-        return setup;
-    }
+	public static ElevatorExport Build(Guid project, ElevatorDefinition elevator, Func<string, entEntityTemplate?> templates)
+	{
+		ElevatorDefinition e = elevator.Validated();
+		ElevatorType typeInfo = e.TypeInfo;
+		string style = ElevatorTypes.Style(typeInfo, e.CabinAppearance);
+		entEntityTemplate entEntityTemplate2 = templates(typeInfo.Template) ?? throw new FileNotFoundException("Elevator \"" + e.Name + "\": its cabin template is missing: " + typeInfo.Template);
+		entEntityTemplate entEntityTemplate3 = templates("base\\gameplay\\devices\\elevators\\terminals\\elevator_floor_terminal_1.ent") ?? throw new FileNotFoundException("Elevator \"" + e.Name + "\": the call panel template is missing.");
+		LiftController liftController = entEntityTemplate2.Components.OfType<LiftController>().FirstOrDefault() ?? throw new InvalidDataException(typeInfo.Template + " has no LiftController.");
+		ElevatorFloorTerminalController elevatorFloorTerminalController = entEntityTemplate3.Components.OfType<ElevatorFloorTerminalController>().FirstOrDefault() ?? throw new InvalidDataException("The call panel has no ElevatorFloorTerminalController.");
+		Bounds3 bounds = ElevatorLayout.Bounds(e);
+		int length = e.Floors.Length;
+		string text = Reference(project, e, "lift");
+		string[] array = (from i in Enumerable.Range(0, length)
+			select Reference(project, e, $"marker_{i}")).ToArray();
+		string[] array2 = (from i in Enumerable.Range(0, length)
+			select Reference(project, e, $"floor_{i}")).ToArray();
+		string[] array3 = (from i in Enumerable.Range(0, length)
+			select ElevatorLayout.LandingDoor(e, i).HasValue ? Reference(project, e, $"door_{i}") : null).ToArray();
+		string text2 = e.Id.Substring(2);
+		ImmutableArray<PreparedNode>.Builder builder = ImmutableArray.CreateBuilder<PreparedNode>();
+		ImmutableArray<DeviceEntry>.Builder builder2 = ImmutableArray.CreateBuilder<DeviceEntry>();
+		ImmutableArray<PersistentEntry>.Builder builder3 = ImmutableArray.CreateBuilder<PersistentEntry>();
+		ImmutableArray<(string, string)>.Builder builder4 = ImmutableArray.CreateBuilder<(string, string)>();
+		LiftController liftController2 = (LiftController)liftController.DeepCopy();
+		if (liftController2.PersistentState?.Chunk is LiftControllerPS liftControllerPS)
+		{
+			LiftControllerPS liftControllerPS2 = liftControllerPS;
+			if (liftControllerPS2.LiftSetup == null)
+			{
+				LiftSetup liftSetup = (liftControllerPS2.LiftSetup = new LiftSetup());
+			}
+			liftControllerPS.LiftSetup.StartingFloorTerminal = e.StartFloor;
+			liftControllerPS.LiftSetup.LiftSpeed = e.Speed;
+		}
+		worldDeviceNode worldDeviceNode2 = new worldDeviceNode
+		{
+			EntityTemplate = new CResourceAsyncReference<entEntityTemplate>(typeInfo.Template),
+			AppearanceName = ((e.CabinAppearance.Length > 0) ? e.CabinAppearance : "default"),
+			DebugName = e.Name,
+			InstanceData = Instance(liftController2)
+		};
+		worldDeviceNode2.DeviceConnections.Add(Connections("ElevatorFloorTerminalControllerPS", array2));
+		PlacementTransform transform = ElevatorLayout.Cabin(e, e.StartFloor);
+		builder.Add(new PreparedNode(e.Id + ":lift", worldDeviceNode2, transform, text, bounds));
+		ulong num = ReferenceHash(text);
+		builder2.Add(new DeviceEntry(num, "LiftControllerPS", transform.Position, ImmutableArray<ulong>.Empty, ImmutableCollectionsMarshal.AsImmutableArray(array2.Select(ReferenceHash).ToArray())));
+		if (liftController2.PersistentState?.Chunk is LiftControllerPS liftControllerPS3)
+		{
+			builder3.Add(new PersistentEntry(PersistentId(num, liftController.Name.GetResolvedText() ?? "controller"), (IRedType)liftControllerPS3.DeepCopy()));
+		}
+		for (int num2 = 0; num2 < length; num2++)
+		{
+			ElevatorFloor elevatorFloor = e.Floors[num2];
+			worldStaticMarkerNode node = new worldStaticMarkerNode
+			{
+				DebugName = e.Name + " · " + elevatorFloor.Name
+			};
+			builder.Add(new PreparedNode($"{e.Id}:marker:{num2}", node, ElevatorLayout.Marker(e, num2), array[num2], bounds));
+			ElevatorFloorTerminalController elevatorFloorTerminalController2 = (ElevatorFloorTerminalController)elevatorFloorTerminalController.DeepCopy();
+			ElevatorFloorTerminalControllerPS elevatorFloorTerminalControllerPS = (elevatorFloorTerminalController2.PersistentState?.Chunk as ElevatorFloorTerminalControllerPS) ?? throw new InvalidDataException("The call panel has no persistent state.");
+			string text3 = FloorTextKey(project, e, num2);
+			builder4.Add((text3, elevatorFloor.Name));
+			elevatorFloorTerminalControllerPS.ElevatorFloorSetup = FloorSetup(array[num2], elevatorFloor.Name, text3, typeInfo.CabinDoors);
+			worldDeviceNode worldDeviceNode3 = new worldDeviceNode
+			{
+				EntityTemplate = new CResourceAsyncReference<entEntityTemplate>("base\\gameplay\\devices\\elevators\\terminals\\elevator_floor_terminal_1.ent"),
+				AppearanceName = ElevatorTypes.PanelAppearance(style),
+				DebugName = e.Name + " · " + elevatorFloor.Name + " · panel",
+				InstanceData = Instance(elevatorFloorTerminalController2)
+			};
+			string text4 = array3[num2];
+			if (text4 != null)
+			{
+				worldDeviceNode3.DeviceConnections.Add(Connections("DoorControllerPS", new _003C_003Ez__ReadOnlySingleElementList<string>(text4)));
+			}
+			PlacementTransform transform2 = ElevatorLayout.Panel(e, num2);
+			builder.Add(new PreparedNode($"{e.Id}:panel:{num2}", worldDeviceNode3, transform2, array2[num2], bounds));
+			ulong num3 = ReferenceHash(array2[num2]);
+			System.Numerics.Vector3 position = transform2.Position;
+			ImmutableArray<ulong> parents = ImmutableCollectionsMarshal.AsImmutableArray(new ulong[1] { num });
+			string text5 = array3[num2];
+			builder2.Add(new DeviceEntry(num3, "ElevatorFloorTerminalControllerPS", position, parents, (text5 != null) ? ImmutableCollectionsMarshal.AsImmutableArray(new ulong[1] { ReferenceHash(text5) }) : ImmutableArray<ulong>.Empty));
+			builder3.Add(new PersistentEntry(PersistentId(num3, elevatorFloorTerminalController.Name.GetResolvedText() ?? "controller"), (IRedType)elevatorFloorTerminalControllerPS.DeepCopy()));
+			string text6 = array3[num2];
+			if (text6 != null)
+			{
+				PlacementTransform? placementTransform = ElevatorLayout.LandingDoor(e, num2);
+				if (placementTransform.HasValue)
+				{
+					PlacementTransform valueOrDefault = placementTransform.GetValueOrDefault();
+					worldEntityNode node2 = new worldEntityNode
+					{
+						EntityTemplate = new CResourceAsyncReference<entEntityTemplate>(typeInfo.LandingDoor),
+						AppearanceName = ElevatorTypes.LandingDoorLook(typeInfo, style),
+						DebugName = e.Name + " · " + elevatorFloor.Name + " · door"
+					};
+					builder.Add(new PreparedNode($"{e.Id}:door:{num2}", node2, valueOrDefault, text6, bounds));
+					builder2.Add(new DeviceEntry(ReferenceHash(text6), "DoorControllerPS", valueOrDefault.Position, ImmutableCollectionsMarshal.AsImmutableArray(new ulong[1] { num3 }), ImmutableArray<ulong>.Empty));
+				}
+			}
+		}
+		AuthoredCollision shaft = (e.Shaft ? new AuthoredCollision("c:elevator-" + text2 + "-shaft", e.Name + " shaft", new PlacementTransform(e.Position, ElevatorLayout.Rotation(e), System.Numerics.Vector3.One), ElevatorLayout.ShaftShapes(e)).Validated() : null);
+		return new ElevatorExport(builder.ToImmutable(), builder2.ToImmutable(), builder3.ToImmutable(), shaft, builder4.ToImmutable());
+	}
 
-    private static worldDeviceConnections Connections(string className, IEnumerable<string> references)
-    {
-        var connection = new worldDeviceConnections { DeviceClassName = className };
-        foreach (var reference in references) connection.NodeRefs.Add((NodeRef)reference);
-        return connection;
-    }
+	private static ElevatorFloorSetup FloorSetup(string marker, string name, string textKey, (bool First, bool Second, bool Third) cabinDoors)
+	{
+		return new ElevatorFloorSetup
+		{
+			FloorMarker = marker,
+			FloorName = name,
+			FloorDisplayName = "LocKey#" + FloorTextId(textKey),
+			DoorShouldOpenFrontLeftRight = 
+			{
+				(CBool)cabinDoors.First,
+				(CBool)cabinDoors.Second,
+				(CBool)cabinDoors.Third
+			}
+		};
+	}
 
-    // A node's instance data: the template's controller (same component id, so the game matches
-    // it) with this node's settings.
-    private static CHandle<entEntityInstanceData> Instance(entIComponent controller)
-    {
-        var package = new RedPackage();
-        package.Chunks.Add(controller);
-        return new CHandle<entEntityInstanceData>(new entEntityInstanceData { Buffer = new DataBuffer { Data = package } });
-    }
+	private static worldDeviceConnections Connections(string className, IEnumerable<string> references)
+	{
+		worldDeviceConnections worldDeviceConnections2 = new worldDeviceConnections
+		{
+			DeviceClassName = className
+		};
+		foreach (string reference in references)
+		{
+			worldDeviceConnections2.NodeRefs.Add(reference);
+		}
+		return worldDeviceConnections2;
+	}
 
-    // The world device graph patch: every device of the project's elevators.
-    public static CR2WFile DeviceResource(IEnumerable<DeviceEntry> devices)
-    {
-        var data = new gameDeviceResourceData { Version = 2 };
-        foreach (var device in devices)
-        {
-            var entry = new gameDeviceResourceData_Cls1 { Hash = device.Hash, ClassName = device.ClassName, NodePosition = new() { X = device.Position.X, Y = device.Position.Y, Z = device.Position.Z } };
-            foreach (var parent in device.Parents) entry.Parents.Add(parent);
-            foreach (var child in device.Children) entry.Children.Add(child);
-            data.Unk1.Add(entry);
-        }
-        return new CR2WFile { RootChunk = new gameDeviceResource { Data = new CHandle<gameDeviceResourceData>(data) } };
-    }
+	private static CHandle<entEntityInstanceData> Instance(entIComponent controller)
+	{
+		RedPackage redPackage = new RedPackage();
+		redPackage.Chunks.Add(controller);
+		return new CHandle<entEntityInstanceData>(new entEntityInstanceData
+		{
+			Buffer = new DataBuffer
+			{
+				Data = redPackage
+			}
+		});
+	}
 
-    // The floors' names (ArchiveXL onscreens): one entry per floor under its primary key (FloorTextId),
-    // its secondary key kept for reading.
-    public static CR2WFile TextResource(IEnumerable<(string Key, string Text)> texts)
-    {
-        var entries = new localizationPersistenceOnScreenEntries();
-        foreach (var (key, text) in texts)
-            entries.Entries.Add(new localizationPersistenceOnScreenEntry { PrimaryKey = FloorTextId(key), SecondaryKey = key, FemaleVariant = text, MaleVariant = text });
-        return new CR2WFile { RootChunk = new JsonResource { Root = new CHandle<ISerializable>(entries) } };
-    }
+	public static CR2WFile DeviceResource(IEnumerable<DeviceEntry> devices)
+	{
+		gameDeviceResourceData gameDeviceResourceData2 = new gameDeviceResourceData
+		{
+			Version = 2u
+		};
+		foreach (DeviceEntry device in devices)
+		{
+			gameDeviceResourceData_Cls1 gameDeviceResourceData_Cls2 = new gameDeviceResourceData_Cls1
+			{
+				Hash = device.Hash,
+				ClassName = device.ClassName,
+				NodePosition = new WolvenKit.RED4.Types.Vector3
+				{
+					X = device.Position.X,
+					Y = device.Position.Y,
+					Z = device.Position.Z
+				}
+			};
+			foreach (ulong parent in device.Parents)
+			{
+				gameDeviceResourceData_Cls2.Parents.Add(parent);
+			}
+			foreach (ulong child in device.Children)
+			{
+				gameDeviceResourceData_Cls2.Children.Add(child);
+			}
+			gameDeviceResourceData2.Unk1.Add(gameDeviceResourceData_Cls2);
+		}
+		return new CR2WFile
+		{
+			RootChunk = new gameDeviceResource
+			{
+				Data = new CHandle<gameDeviceResourceData>(gameDeviceResourceData2)
+			}
+		};
+	}
 
-    // The persistent states patch: each state keyed by its persistent id.
-    public static CR2WFile StateResource(IEnumerable<PersistentEntry> states)
-    {
-        var package = new RedPackage();
-        foreach (var state in states)
-        {
-            var chunk = (RedBaseClass)state.State;
-            package.Chunks.Add(chunk);
-            package.ChunkDictionary[chunk] = (CRUID)state.Id;
-        }
-        return new CR2WFile { RootChunk = new gamePersistentStateDataResource { Buffer = new DataBuffer { Data = package } } };
-    }
+	public static CR2WFile TextResource(IEnumerable<(string Key, string Text)> texts)
+	{
+		localizationPersistenceOnScreenEntries localizationPersistenceOnScreenEntries2 = new localizationPersistenceOnScreenEntries();
+		foreach (var (text, text2) in texts)
+		{
+			localizationPersistenceOnScreenEntries2.Entries.Add(new localizationPersistenceOnScreenEntry
+			{
+				PrimaryKey = FloorTextId(text),
+				SecondaryKey = text,
+				FemaleVariant = text2,
+				MaleVariant = text2
+			});
+		}
+		return new CR2WFile
+		{
+			RootChunk = new JsonResource
+			{
+				Root = new CHandle<ISerializable>(localizationPersistenceOnScreenEntries2)
+			}
+		};
+	}
+
+	public static CR2WFile StateResource(IEnumerable<PersistentEntry> states)
+	{
+		RedPackage redPackage = new RedPackage();
+		foreach (PersistentEntry state in states)
+		{
+			RedBaseClass redBaseClass = (RedBaseClass)state.State;
+			redPackage.Chunks.Add(redBaseClass);
+			redPackage.ChunkDictionary[redBaseClass] = state.Id;
+		}
+		return new CR2WFile
+		{
+			RootChunk = new gamePersistentStateDataResource
+			{
+				Buffer = new DataBuffer
+				{
+					Data = redPackage
+				}
+			}
+		};
+	}
 }

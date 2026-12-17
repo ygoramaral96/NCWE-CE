@@ -1,133 +1,230 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using NCWE.Core;
 
 namespace NCWE.Formats.CustomSounds;
 
-// The custom sound library: one folder per sound (sound.json and the Open77-ready sound.mp3 or
-// sound.wav), shared by every project of this user.
 public sealed class CustomSoundLibrary
 {
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        WriteIndented = true, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals, Converters = { new JsonStringEnumConverter() }
-    };
-    private readonly object _gate = new();
-    private Dictionary<string, CustomSoundInfo>? _items;
+	private static readonly JsonSerializerOptions Json = new JsonSerializerOptions
+	{
+		WriteIndented = true,
+		NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
+		Converters = { (JsonConverter)new JsonStringEnumConverter() }
+	};
 
-    public CustomSoundLibrary(string directory) { Directory = directory; System.IO.Directory.CreateDirectory(directory); }
+	private readonly object _gate = new object();
 
-    public string Directory { get; }
-    public long Revision { get; private set; }
-    public event Action? Changed;
+	private Dictionary<string, CustomSoundInfo>? _items;
 
-    public string Folder(string id) => Path.Combine(Directory, id);
-    public string FilePath(CustomSoundInfo info) => Path.Combine(Folder(info.Id), info.File);
-    private string InfoPath(string id) => Path.Combine(Folder(id), "sound.json");
+	public string Directory { get; }
 
-    private Dictionary<string, CustomSoundInfo> Items()
-    {
-        lock (_gate)
-        {
-            if (_items is not null) return _items;
-            var items = new Dictionary<string, CustomSoundInfo>(StringComparer.OrdinalIgnoreCase);
-            foreach (var folder in System.IO.Directory.EnumerateDirectories(Directory))
-            {
-                string id = Path.GetFileName(folder);
-                if (!CustomMeshPaths.IsValidId(id) || !File.Exists(InfoPath(id))) continue;
-                try
-                {
-                    if (JsonSerializer.Deserialize<CustomSoundInfo>(File.ReadAllText(InfoPath(id)), Json) is { } info && info.Id == id && File.Exists(Path.Combine(folder, info.File)))
-                        items[id] = info;
-                }
-                catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
-            }
-            return _items = items;
-        }
-    }
+	public long Revision { get; private set; }
 
-    public IReadOnlyList<CustomSoundInfo> List() { lock (_gate) return Items().Values.OrderBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList(); }
-    public CustomSoundInfo? Get(string id) { lock (_gate) return Items().GetValueOrDefault(id); }
+	public event Action? Changed;
 
-    // Copies (or converts) an audio file into the library. Slow for conversions: call off the UI thread.
-    public CustomSoundInfo Import(string path, string? name = null, IProgress<string>? progress = null)
-    {
-        if (!AudioFiles.IsAudio(path)) throw new InvalidDataException($"{Path.GetFileName(path)}: import MP3, WAV, OGG, FLAC, M4A, AAC or WMA files.");
-        name = string.IsNullOrWhiteSpace(name) ? Pretty(Path.GetFileNameWithoutExtension(path)) : name.Trim();
-        progress?.Report("Reading " + Path.GetFileName(path));
-        var probe = AudioFiles.Probe(path);
-        string id = CustomMeshPaths.NewId(name, "sound"), folder = Folder(id), work = folder + ".partial";
-        System.IO.Directory.CreateDirectory(work);
-        try
-        {
-            var notes = new List<string>();
-            string file;
-            if (AudioFiles.Open77Problem(probe) is { } problem)
-            {
-                progress?.Report($"Converting {Path.GetFileName(path)}: {problem}");
-                file = AudioFiles.ConvertForOpen77(path, Path.Combine(work, "sound"), notes);
-                notes[^1] = problem + ": " + notes[^1];
-                probe = AudioFiles.Probe(file);
-                file = Path.GetFileName(file);
-            }
-            else
-            {
-                file = "sound" + probe.Extension;
-                File.Copy(path, Path.Combine(work, file));
-            }
-            var info = new CustomSoundInfo(id, name)
-            {
-                File = file, SourceFile = Path.GetFileName(path), Duration = Math.Round(probe.Duration, 3), SampleRate = probe.SampleRate, Channels = probe.Channels,
-                Bytes = probe.Bytes, Converted = notes.Count > 0, Warnings = [.. notes]
-            };
-            File.WriteAllText(Path.Combine(work, "sound.json"), JsonSerializer.Serialize(info, Json));
-            System.IO.Directory.Move(work, folder);
-            lock (_gate) Items()[id] = info;
-            Touched();
-            return info;
-        }
-        catch
-        {
-            TryDelete(work);
-            throw;
-        }
-    }
+	public CustomSoundLibrary(string directory)
+	{
+		Directory = directory;
+		System.IO.Directory.CreateDirectory(directory);
+	}
 
-    public CustomSoundInfo Rename(string id, string name)
-    {
-        if (Get(id) is not { } current) throw new InvalidOperationException("This sound is no longer in the library.");
-        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A sound needs a name.");
-        var saved = current with { Name = name.Trim(), Modified = DateTimeOffset.UtcNow };
-        string path = InfoPath(id);
-        File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(saved, Json));
-        File.Move(path + ".tmp", path, true);
-        lock (_gate) Items()[id] = saved;
-        Touched();
-        return saved;
-    }
+	public string Folder(string id)
+	{
+		return Path.Combine(Directory, id);
+	}
 
-    public void Delete(string id)
-    {
-        lock (_gate) Items().Remove(id);
-        TryDelete(Folder(id));
-        Touched();
-    }
+	public string FilePath(CustomSoundInfo info)
+	{
+		return Path.Combine(Folder(info.Id), info.File);
+	}
 
-    // Sounds written into the folder from elsewhere (a project package) are listed again.
-    public void Reload()
-    {
-        lock (_gate) _items = null;
-        Touched();
-    }
+	private string InfoPath(string id)
+	{
+		return Path.Combine(Folder(id), "sound.json");
+	}
 
-    private void Touched() { Revision++; Changed?.Invoke(); }
+	private Dictionary<string, CustomSoundInfo> Items()
+	{
+		lock (_gate)
+		{
+			if (_items != null)
+			{
+				return _items;
+			}
+			Dictionary<string, CustomSoundInfo> dictionary = new Dictionary<string, CustomSoundInfo>(StringComparer.OrdinalIgnoreCase);
+			foreach (string item in System.IO.Directory.EnumerateDirectories(Directory))
+			{
+				string fileName = Path.GetFileName(item);
+				if (!CustomMeshPaths.IsValidId(fileName) || !File.Exists(InfoPath(fileName)))
+				{
+					continue;
+				}
+				try
+				{
+					CustomSoundInfo customSoundInfo = JsonSerializer.Deserialize<CustomSoundInfo>(File.ReadAllText(InfoPath(fileName)), Json);
+					if ((object)customSoundInfo != null && customSoundInfo.Id == fileName && File.Exists(Path.Combine(item, customSoundInfo.File)))
+					{
+						dictionary[fileName] = customSoundInfo;
+					}
+				}
+				catch (Exception ex) when ((ex is IOException || ex is JsonException || ex is UnauthorizedAccessException) ? true : false)
+				{
+				}
+			}
+			return _items = dictionary;
+		}
+	}
 
-    private static string Pretty(string name) => name.Replace('_', ' ').Replace('-', ' ').Trim() is { Length: > 0 } n ? char.ToUpperInvariant(n[0]) + n[1..] : "Sound";
+	public IReadOnlyList<CustomSoundInfo> List()
+	{
+		lock (_gate)
+		{
+			return Items().Values.OrderBy((CustomSoundInfo i) => i.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+		}
+	}
 
-    private static void TryDelete(string folder)
-    {
-        try { if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-    }
+	public CustomSoundInfo? Get(string id)
+	{
+		lock (_gate)
+		{
+			return Items().GetValueOrDefault(id);
+		}
+	}
+
+	public CustomSoundInfo Import(string path, string? name = null, IProgress<string>? progress = null)
+	{
+		if (!AudioFiles.IsAudio(path))
+		{
+			throw new InvalidDataException(Path.GetFileName(path) + ": import MP3, WAV, OGG, FLAC, M4A, AAC or WMA files.");
+		}
+		name = (string.IsNullOrWhiteSpace(name) ? Pretty(Path.GetFileNameWithoutExtension(path)) : name.Trim());
+		progress?.Report("Reading " + Path.GetFileName(path));
+		AudioProbe audioProbe = AudioFiles.Probe(path);
+		string text = CustomMeshPaths.NewId(name, "sound");
+		string text2 = Folder(text);
+		string text3 = text2 + ".partial";
+		System.IO.Directory.CreateDirectory(text3);
+		try
+		{
+			List<string> list = new List<string>();
+			string text4 = AudioFiles.Open77Problem(audioProbe);
+			string path2;
+			if (text4 != null)
+			{
+				progress?.Report("Converting " + Path.GetFileName(path) + ": " + text4);
+				path2 = AudioFiles.ConvertForOpen77(path, Path.Combine(text3, "sound"), list);
+				list[list.Count - 1] = text4 + ": " + list[list.Count - 1];
+				audioProbe = AudioFiles.Probe(path2);
+				path2 = Path.GetFileName(path2);
+			}
+			else
+			{
+				path2 = "sound" + audioProbe.Extension;
+				File.Copy(path, Path.Combine(text3, path2));
+			}
+			CustomSoundInfo customSoundInfo = new CustomSoundInfo(text, name)
+			{
+				File = path2,
+				SourceFile = Path.GetFileName(path),
+				Duration = Math.Round(audioProbe.Duration, 3),
+				SampleRate = audioProbe.SampleRate,
+				Channels = audioProbe.Channels,
+				Bytes = audioProbe.Bytes,
+				Converted = (list.Count > 0),
+				Warnings = ImmutableCollectionsMarshal.AsImmutableArray(list.ToArray())
+			};
+			File.WriteAllText(Path.Combine(text3, "sound.json"), JsonSerializer.Serialize(customSoundInfo, Json));
+			System.IO.Directory.Move(text3, text2);
+			lock (_gate)
+			{
+				Items()[text] = customSoundInfo;
+			}
+			Touched();
+			return customSoundInfo;
+		}
+		catch
+		{
+			TryDelete(text3);
+			throw;
+		}
+	}
+
+	public CustomSoundInfo Rename(string id, string name)
+	{
+		CustomSoundInfo? customSoundInfo = Get(id) ?? throw new InvalidOperationException("This sound is no longer in the library.");
+		if (string.IsNullOrWhiteSpace(name))
+		{
+			throw new ArgumentException("A sound needs a name.");
+		}
+		CustomSoundInfo customSoundInfo2 = customSoundInfo with
+		{
+			Name = name.Trim(),
+			Modified = DateTimeOffset.UtcNow
+		};
+		string text = InfoPath(id);
+		File.WriteAllText(text + ".tmp", JsonSerializer.Serialize(customSoundInfo2, Json));
+		File.Move(text + ".tmp", text, overwrite: true);
+		lock (_gate)
+		{
+			Items()[id] = customSoundInfo2;
+		}
+		Touched();
+		return customSoundInfo2;
+	}
+
+	public void Delete(string id)
+	{
+		lock (_gate)
+		{
+			Items().Remove(id);
+		}
+		TryDelete(Folder(id));
+		Touched();
+	}
+
+	public void Reload()
+	{
+		lock (_gate)
+		{
+			_items = null;
+		}
+		Touched();
+	}
+
+	private void Touched()
+	{
+		Revision++;
+		Changed?.Invoke();
+	}
+
+	private static string Pretty(string name)
+	{
+		string text = name.Replace('_', ' ').Replace('-', ' ').Trim();
+		if (text == null || text.Length <= 0)
+		{
+			return "Sound";
+		}
+		return char.ToUpperInvariant(text[0]) + text.Substring(1);
+	}
+
+	private static void TryDelete(string folder)
+	{
+		try
+		{
+			if (System.IO.Directory.Exists(folder))
+			{
+				System.IO.Directory.Delete(folder, recursive: true);
+			}
+		}
+		catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) ? true : false)
+		{
+		}
+	}
 }

@@ -1,483 +1,709 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using NCWE.Core;
 using NCWE.Core.Terrain;
 using NCWE.Formats.CustomMeshes;
+using WolvenKit.Common.FNV1A;
+using WolvenKit.RED4.Archive;
 using WolvenKit.RED4.Archive.Buffer;
 using WolvenKit.RED4.Archive.CR2W;
 using WolvenKit.RED4.Archive.IO;
 using WolvenKit.RED4.Types;
-using Vector2 = System.Numerics.Vector2;
-using Vector3 = System.Numerics.Vector3;
 
 namespace NCWE.Formats.Terrain;
 
-// An ArchiveXL node deletion outside the project's placement edits (a terrain collision node the
-// export replaces).
-public sealed record ExtraNodeDeletion(string SectorPath, int ExpectedNodes, int Placement, string NodeType);
-
-public sealed record TerrainExportSummary(int Cells, int Collisions, int CellsWithoutCollision, int SculptedCells, int PaintedCells, int CutCells, string[] Notes)
-{
-    // Distant terrain meshes (proxies) rewritten with the edits.
-    public int Proxies { get; init; }
-    // Plant nodes replaced, plants moved with the ground, plants left out (in holes).
-    public int PlantNodes { get; init; }
-    public int PlantsMoved { get; init; }
-    public int PlantsRemoved { get; init; }
-}
-
-// Nodes: the edited cells' collision height fields and the plant nodes that follow the ground.
-public sealed record TerrainExport(IReadOnlyList<CookedFile> Files, IReadOnlyList<PreparedNode> Nodes, IReadOnlyList<ExtraNodeDeletion> Deletions, TerrainExportSummary Summary);
-
-// The game files of a project's terrain edits:
-// - each edited cell's mesh, at the game's own path (the archive replaces it): a 1 m grid with the
-//   edited heights and holes, its normal map recomputed from them, its multilayer mask repainted;
-// - each edited cell's collision: the sector's height field node deleted (ArchiveXL) and a copy
-//   with the new heights, holes and ground materials added to the project's sectors.
 public static class TerrainExporter
 {
-    public const string NodeType = "worldTerrainCollisionNode";
+	public sealed record FoliageExport(CookedFile? File, IReadOnlyList<PreparedNode> Nodes, IReadOnlyList<ExtraNodeDeletion> Deletions, int Moved, int Removed);
 
-    // shapes: the roads that shape the ground (RoadGround), applied over the edits.
-    public static async Task<TerrainExport> BuildAsync(GameArchiveIndex index, Guid project, IReadOnlyDictionary<string, TerrainCellData> terrain,
-        IProgress<string>? progress = null, CancellationToken cancellation = default, IReadOnlyCollection<TerrainShape>? shapes = null)
-    {
-        var source = new ArchiveTerrainSource(index);
-        var sculptor = new TerrainSculptor(source);
-        sculptor.SetCommitted(terrain);
-        if (shapes is { Count: > 0 })
-        {
-            progress?.Report($"Terrain under {shapes.Count} road(s)...");
-            // The ground along the roads is read first: how far their banks reach depends on it.
-            sculptor.Load(shapes.SelectMany(s => s.Line).Select(p => TerrainCell.At(p.X, p.Y)).Distinct()
-                .SelectMany(c => Enumerable.Range(-1, 3).SelectMany(dy => Enumerable.Range(-1, 3).Select(dx => new TerrainCell(c.X + dx, c.Y + dy)))).Distinct(), cancellation);
-            sculptor.SetShapes(shapes);
-            sculptor.Load(sculptor.ShapedCells.ToArray(), cancellation);
-        }
-        var cells = sculptor.EditedCells.Order().ToArray();
-        // The cells and their neighbours (normals and collision borders read across the edge).
-        sculptor.Load(cells.SelectMany(c => Enumerable.Range(-1, 3).SelectMany(dy => Enumerable.Range(-1, 3).Select(dx => new TerrainCell(c.X + dx, c.Y + dy)))).Distinct(), cancellation);
-        var files = new List<CookedFile>(); var nodes = new List<PreparedNode>(); var deletions = new List<ExtraNodeDeletion>();
-        int sculpted = 0, painted = 0, cut = 0, missing = 0;
-        var notes = new List<string>();
-        foreach (var cell in cells)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            if (sculptor.Base(cell) is not { } @base || sculptor.Effective(cell) is not { } edit) { notes.Add($"Cell {cell}: no game terrain there; skipped."); continue; }
-            // Plants removed and nothing else: the ground stays the game's (the plants go below).
-            if (edit.Height is null && edit.Holes is null && edit.Paint is null) continue;
-            progress?.Report($"Terrain cell {cell}: mesh...");
-            if (edit.Height is not null) sculpted++;
-            if (edit.Paint is not null) painted++;
-            if (edit.Holes is not null) cut++;
-            files.Add(new(cell.MeshPath, await Task.Run(() => CellMesh(index, sculptor, @base, edit), cancellation)));
-            progress?.Report($"Terrain cell {cell}: collision...");
-            var collision = await index.FindTerrainCollisionAsync(cell, cancellation);
-            if (collision is null || !collision.Standard || collision.Node is null) { missing++; notes.Add($"Cell {cell}: no terrain collision node found; only its look changes."); continue; }
-            var (node, transform, bounds) = CollisionNode(sculptor, @base, edit, collision);
-            nodes.Add(new PreparedNode($"terrain-collision-{cell}", node, transform, null, bounds));
-            deletions.Add(new(collision.SectorPath, collision.ExpectedNodes, collision.Placement, NodeType));
-        }
-        // The distant terrain (proxies of 2 to 32 cells drawn beyond ~360 m) follows the edits.
-        int proxies = 0;
-        foreach (var path in ProxyPaths(cells).Where(index.Contains))
-        {
-            cancellation.ThrowIfCancellationRequested();
-            progress?.Report("Distant terrain: " + Path.GetFileNameWithoutExtension(path) + "...");
-            if (await Task.Run(() => ProxyMesh(index, sculptor, path), cancellation) is { } bytes) { files.Add(new(path, bytes)); proxies++; }
-        }
-        int collisions = nodes.Count;
-        // The plants on the edited ground follow it.
-        progress?.Report("Terrain: plants on the edited ground...");
-        var plants = await FoliageAsync(index, project, sculptor, cells, cancellation);
-        if (plants.File is { } plantFile) files.Add(plantFile);
-        nodes.AddRange(plants.Nodes); deletions.AddRange(plants.Deletions);
-        return new(files, nodes, deletions, new(cells.Length, collisions, missing, sculpted, painted, cut, notes.ToArray())
-        {
-            Proxies = proxies, PlantNodes = plants.Deletions.Count, PlantsMoved = plants.Moved, PlantsRemoved = plants.Removed
-        });
-    }
+	public const string NodeType = "worldTerrainCollisionNode";
 
-    // --- Distant terrain ---------------------------------------------------------------------------
+	public const int ProxyLevels = 5;
 
-    public const int ProxyLevels = 5;
+	public const string FoliageNodeType = "worldFoliageNode";
 
-    // terrain_aaayaai_prefab_lod<L>_<x>_<y>.mesh covers 2^L × 2^L cells from cell (x, y); its node
-    // sits at the block's centre.
-    public static IEnumerable<string> ProxyPaths(IEnumerable<TerrainCell> cells) => cells
-        .SelectMany(c => Enumerable.Range(1, ProxyLevels).Select(level => (level, Block(c, level))))
-        .Distinct().Select(p => ProxyPath(p.level, p.Item2));
+	public static async Task<TerrainExport> BuildAsync(GameArchiveIndex index, Guid project, IReadOnlyDictionary<string, TerrainCellData> terrain, IProgress<string>? progress = null, CancellationToken cancellation = default(CancellationToken), IReadOnlyCollection<TerrainShape>? shapes = null)
+	{
+		ArchiveTerrainSource source = new ArchiveTerrainSource(index);
+		TerrainSculptor sculptor = new TerrainSculptor(source);
+		sculptor.SetCommitted(terrain);
+		if (shapes != null && shapes.Count > 0)
+		{
+			progress?.Report($"Terrain under {shapes.Count} road(s)...");
+			sculptor.Load((from p in shapes.SelectMany((TerrainShape s) => s.Line)
+				select TerrainCell.At(p.X, p.Y)).Distinct().SelectMany((TerrainCell c) => Enumerable.Range(-1, 3).SelectMany((int dy) => from dx in Enumerable.Range(-1, 3)
+				select new TerrainCell(c.X + dx, c.Y + dy))).Distinct(), cancellation);
+			sculptor.SetShapes(shapes);
+			sculptor.Load(sculptor.ShapedCells.ToArray(), cancellation);
+		}
+		TerrainCell[] cells = sculptor.EditedCells.Order().ToArray();
+		sculptor.Load(cells.SelectMany((TerrainCell c) => Enumerable.Range(-1, 3).SelectMany((int dy) => from dx in Enumerable.Range(-1, 3)
+			select new TerrainCell(c.X + dx, c.Y + dy))).Distinct(), cancellation);
+		List<CookedFile> files = new List<CookedFile>();
+		List<PreparedNode> nodes = new List<PreparedNode>();
+		List<ExtraNodeDeletion> deletions = new List<ExtraNodeDeletion>();
+		int sculpted = 0;
+		int painted = 0;
+		int cut = 0;
+		int missing = 0;
+		List<string> notes = new List<string>();
+		TerrainCell[] array = cells;
+		for (int num = 0; num < array.Length; num++)
+		{
+			TerrainCell cell = array[num];
+			cancellation.ThrowIfCancellationRequested();
+			TerrainBase @base = sculptor.Base(cell);
+			if (@base != null)
+			{
+				TerrainCellEdit edit = sculptor.Effective(cell);
+				if (edit != null)
+				{
+					if (edit.Height != null || edit.Holes != null || edit.Paint != null)
+					{
+						progress?.Report($"Terrain cell {cell}: mesh...");
+						if (edit.Height != null)
+						{
+							sculpted++;
+						}
+						if (edit.Paint != null)
+						{
+							painted++;
+						}
+						if (edit.Holes != null)
+						{
+							cut++;
+						}
+						List<CookedFile> list = files;
+						string meshPath = cell.MeshPath;
+						list.Add(new CookedFile(meshPath, await Task.Run(() => CellMesh(index, sculptor, @base, edit), cancellation)));
+						progress?.Report($"Terrain cell {cell}: collision...");
+						TerrainCollision terrainCollision = await index.FindTerrainCollisionAsync(cell, cancellation);
+						if ((object)terrainCollision == null || !terrainCollision.Standard || terrainCollision.Node == null)
+						{
+							missing++;
+							notes.Add($"Cell {cell}: no terrain collision node found; only its look changes.");
+						}
+						else
+						{
+							var (node, transform, bounds) = CollisionNode(sculptor, @base, edit, terrainCollision);
+							nodes.Add(new PreparedNode($"terrain-collision-{cell}", node, transform, null, bounds));
+							deletions.Add(new ExtraNodeDeletion(terrainCollision.SectorPath, terrainCollision.ExpectedNodes, terrainCollision.Placement, "worldTerrainCollisionNode"));
+						}
+					}
+					continue;
+				}
+			}
+			notes.Add($"Cell {cell}: no game terrain there; skipped.");
+		}
+		int proxies = 0;
+		foreach (string path in ProxyPaths(cells).Where(index.Contains))
+		{
+			cancellation.ThrowIfCancellationRequested();
+			progress?.Report("Distant terrain: " + Path.GetFileNameWithoutExtension(path) + "...");
+			byte[] array2 = await Task.Run(() => ProxyMesh(index, sculptor, path), cancellation);
+			if (array2 != null)
+			{
+				files.Add(new CookedFile(path, array2));
+				proxies++;
+			}
+		}
+		int collisions = nodes.Count;
+		progress?.Report("Terrain: plants on the edited ground...");
+		FoliageExport foliageExport = await FoliageAsync(index, project, sculptor, cells, cancellation);
+		CookedFile file = foliageExport.File;
+		if ((object)file != null)
+		{
+			files.Add(file);
+		}
+		nodes.AddRange(foliageExport.Nodes);
+		deletions.AddRange(foliageExport.Deletions);
+		return new TerrainExport(files, nodes, deletions, new TerrainExportSummary(cells.Length, collisions, missing, sculpted, painted, cut, notes.ToArray())
+		{
+			Proxies = proxies,
+			PlantNodes = foliageExport.Deletions.Count,
+			PlantsMoved = foliageExport.Moved,
+			PlantsRemoved = foliageExport.Removed
+		});
+	}
 
-    private static TerrainCell Block(TerrainCell cell, int level)
-    {
-        int size = 1 << level;
-        return new((int)Math.Floor((cell.X - TerrainCell.Origin) / (double)size) * size + TerrainCell.Origin, (int)Math.Floor((cell.Y - TerrainCell.Origin) / (double)size) * size + TerrainCell.Origin);
-    }
+	public static IEnumerable<string> ProxyPaths(IEnumerable<TerrainCell> cells)
+	{
+		return from p in cells.SelectMany((TerrainCell c) => from level in Enumerable.Range(1, 5)
+				select (level: level, Block(c, level))).Distinct()
+			select ProxyPath(p.level, p.Item2);
+	}
 
-    public static string ProxyPath(int level, TerrainCell block) => $@"base\worlds\03_night_city\sectors\_global\terrain\terrain_aaayaai_prefab_lod{level}_{block.X}_{block.Y}.mesh";
+	private static TerrainCell Block(TerrainCell cell, int level)
+	{
+		int num = 1 << level;
+		return new TerrainCell((int)Math.Floor((double)(cell.X - 16384) / (double)num) * num + 16384, (int)Math.Floor((double)(cell.Y - 16384) / (double)num) * num + 16384);
+	}
 
-    private static (int Level, TerrainCell Block)? ParseProxy(string path)
-    {
-        var name = Path.GetFileNameWithoutExtension(path);
-        var m = System.Text.RegularExpressions.Regex.Match(name, @"_prefab_lod(\d+)_(\d+)_(\d+)$");
-        return m.Success ? (int.Parse(m.Groups[1].Value), new TerrainCell(int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value))) : null;
-    }
+	public static string ProxyPath(int level, TerrainCell block)
+	{
+		return $"base\\worlds\\03_night_city\\sectors\\_global\\terrain\\terrain_aaayaai_prefab_lod{level}_{block.X}_{block.Y}.mesh";
+	}
 
-    // A proxy with the edits: its vertices moved by the height change (same triangles), its normals
-    // tilted by the change's slope, its mask repainted where cells were painted. Null when the
-    // edits do not reach it.
-    public static byte[]? ProxyMesh(GameArchiveIndex index, TerrainSculptor sculptor, string path)
-    {
-        if (ParseProxy(path) is not { } proxy) return null;
-        using var file = index.ReadFile(path);
-        if (file?.RootChunk is not CMesh mesh) return null;
-        int size = 1 << proxy.Level;
-        var centre = proxy.Block.Minimum + new Vector2(size * TerrainCell.Size / 2);
-        var geometry = TerrainCellMesh.Read(mesh);
-        float moved = 0;
-        var chunks = geometry.Chunks.Select(c => new TerrainCellMesh.ChunkGeometry(c.Positions.Select(p =>
-        {
-            float d = sculptor.DeltaAt(centre + new Vector2(p.X, p.Y));
-            moved = Math.Max(moved, MathF.Abs(d));
-            return p with { Z = p.Z + d };
-        }).ToArray(), c.Indices)).ToArray();
-        var painted = sculptor.EditedCells.Where(c => sculptor.Edit(c)?.Paint is not null && sculptor.Base(c) is not null
-            && Block(c, proxy.Level) == proxy.Block).ToArray();
-        if (moved < 1e-3f && painted.Length == 0) return null;
-        float span = ArchiveTerrainSource.UvSpan(mesh);
-        if (moved >= 1e-3f)
-        {
-            TerrainCellMesh.Write(mesh, chunks);
-            if (file.EmbeddedFiles.Select(e => e.Content).OfType<CBitmapTexture>().FirstOrDefault(t => t.Setup.Compression == Enums.ETextureCompression.TCM_Normalmap) is { } normal
-                && XbmReader.Decode(normal) is { } image)
-                Replace(normal, XbmWriter.Build(TiltNormals(image, sculptor, centre, span), TextureKind.Normal));
-        }
-        if (painted.Length > 0 && file.EmbeddedFiles.Select(e => e.Content).OfType<Multilayer_Mask>().FirstOrDefault() is { } mask
-            && mask.RenderResourceBlob.RenderResourceBlobPC?.Chunk is rendRenderMultilayerMaskBlob blob)
-        {
-            var layers = MultilayerMaskCodec.Decode(blob);
-            var resolved = painted.ToDictionary(c => c, c => (Edit: sculptor.Edit(c)!.Paint!, Layers: sculptor.Edit(c)!.Paint!.Resolve(sculptor.Base(c)!)));
-            int count = Math.Max(layers.Layers.Length, resolved.Values.Max(r => r.Layers.Count));
-            var output = Enumerable.Range(0, count).Select(l => l < layers.Layers.Length ? layers.Layers[l] : new byte[layers.Width * layers.Height]).ToArray();
-            for (int y = 0; y < layers.Height; y++)
-                for (int x = 0; x < layers.Width; x++)
-                {
-                    var world = centre + new Vector2(((x + .5f) / layers.Width - .5f) * span, (.5f - (y + .5f) / layers.Height) * span);
-                    if (!resolved.TryGetValue(TerrainCell.At(world), out var cell)) continue;
-                    var px = cell.Layers.PixelOf(world - TerrainCell.At(world).Centre);
-                    int cx = Math.Clamp((int)MathF.Round(px.X), 0, cell.Layers.Width - 1), cy = Math.Clamp((int)MathF.Round(px.Y), 0, cell.Layers.Height - 1);
-                    for (int l = 0; l < cell.Layers.Count; l++)
-                        if (l < cell.Edit.Layers.Length && cell.Edit.Layers[l] is not null) output[l][y * layers.Width + x] = cell.Layers.Layers[l][cy * cell.Layers.Width + cx];
-                }
-            MultilayerMaskCodec.Encode(blob, new MaskLayers(layers.Width, layers.Height, output));
-        }
-        using var stream = new MemoryStream();
-        using (var writer = new CR2WWriter(stream, System.Text.Encoding.UTF8, true)) writer.WriteFile(file);
-        var bytes = stream.ToArray();
-        Verify(bytes, chunks.Select(c => new TerrainMesher.Chunk(c.Positions, c.Indices)).ToArray(), painted.Length > 0);
-        return bytes;
-    }
+	private static (int Level, TerrainCell Block)? ParseProxy(string path)
+	{
+		Match match = Regex.Match(Path.GetFileNameWithoutExtension(path), "_prefab_lod(\\d+)_(\\d+)_(\\d+)$");
+		if (!match.Success)
+		{
+			return null;
+		}
+		return (int.Parse(match.Groups[1].Value), new TerrainCell(int.Parse(match.Groups[2].Value), int.Parse(match.Groups[3].Value)));
+	}
 
-    // A height field's normal (-hx, -hy, 1) with the edits' slope added to it.
-    private static RgbaImage TiltNormals(RgbaImage image, TerrainSculptor sculptor, Vector2 centre, float span)
-    {
-        var pixels = (byte[])image.Pixels.Clone();
-        float texel = span / image.Width;
-        for (int y = 0; y < image.Height; y++)
-            for (int x = 0; x < image.Width; x++)
-            {
-                var world = centre + new Vector2(((x + .5f) / image.Width - .5f) * span, (.5f - (y + .5f) / image.Height) * span);
-                float dx = (sculptor.DeltaAt(world + new Vector2(texel, 0)) - sculptor.DeltaAt(world - new Vector2(texel, 0))) / (2 * texel);
-                float dy = (sculptor.DeltaAt(world + new Vector2(0, texel)) - sculptor.DeltaAt(world - new Vector2(0, texel))) / (2 * texel);
-                if (dx == 0 && dy == 0) continue;
-                int at = (y * image.Width + x) * 4;
-                float nx = pixels[at] / 127.5f - 1, ny = pixels[at + 1] / 127.5f - 1, nz = MathF.Sqrt(Math.Max(1e-4f, 1 - nx * nx - ny * ny));
-                var n = Vector3.Normalize(new(-(-nx / nz + dx), -(-ny / nz + dy), 1));
-                pixels[at] = (byte)Math.Clamp(MathF.Round((n.X * .5f + .5f) * 255), 0, 255);
-                pixels[at + 1] = (byte)Math.Clamp(MathF.Round((n.Y * .5f + .5f) * 255), 0, 255);
-                pixels[at + 2] = (byte)Math.Clamp(MathF.Round((n.Z * .5f + .5f) * 255), 0, 255);
-            }
-        return new RgbaImage(image.Width, image.Height, pixels);
-    }
+	public static byte[]? ProxyMesh(GameArchiveIndex index, TerrainSculptor sculptor, string path)
+	{
+		(int, TerrainCell)? tuple = ParseProxy(path);
+		if (tuple.HasValue)
+		{
+			(int Level, TerrainCell Block) proxy = tuple.GetValueOrDefault();
+			using CR2WFile cR2WFile = index.ReadFile(path);
+			if (!(cR2WFile?.RootChunk is CMesh mesh))
+			{
+				return null;
+			}
+			int num = 1 << proxy.Level;
+			System.Numerics.Vector2 centre = proxy.Block.Minimum + new System.Numerics.Vector2((float)num * 128f / 2f);
+			TerrainCellMesh terrainCellMesh = TerrainCellMesh.Read(mesh);
+			float moved = 0f;
+			TerrainCellMesh.ChunkGeometry[] array = terrainCellMesh.Chunks.Select((TerrainCellMesh.ChunkGeometry c) => new TerrainCellMesh.ChunkGeometry(c.Positions.Select((System.Numerics.Vector3 p) =>
+			{
+				float num8 = sculptor.DeltaAt(centre + new System.Numerics.Vector2(p.X, p.Y));
+				moved = Math.Max(moved, MathF.Abs(num8));
+				System.Numerics.Vector3 result = p;
+				result.Z = p.Z + num8;
+				return result;
+			}).ToArray(), c.Indices)).ToArray();
+			TerrainCell[] array2 = sculptor.EditedCells.Where((TerrainCell c) => sculptor.Edit(c)?.Paint != null && sculptor.Base(c) != null && Block(c, proxy.Level) == proxy.Block).ToArray();
+			if (moved < 0.001f && array2.Length == 0)
+			{
+				return null;
+			}
+			float num2 = ArchiveTerrainSource.UvSpan(mesh);
+			if (moved >= 0.001f)
+			{
+				TerrainCellMesh.Write(mesh, array);
+				CBitmapTexture cBitmapTexture = cR2WFile.EmbeddedFiles.Select((ICR2WEmbeddedFile e) => e.Content).OfType<CBitmapTexture>().FirstOrDefault((CBitmapTexture t) => (Enums.ETextureCompression)t.Setup.Compression == Enums.ETextureCompression.TCM_Normalmap);
+				if (cBitmapTexture != null)
+				{
+					RgbaImage rgbaImage = XbmReader.Decode(cBitmapTexture);
+					if ((object)rgbaImage != null)
+					{
+						Replace(cBitmapTexture, XbmWriter.Build(TiltNormals(rgbaImage, sculptor, centre, num2), TextureKind.Normal));
+					}
+				}
+			}
+			if (array2.Length != 0)
+			{
+				Multilayer_Mask multilayer_Mask = cR2WFile.EmbeddedFiles.Select((ICR2WEmbeddedFile e) => e.Content).OfType<Multilayer_Mask>().FirstOrDefault();
+				if (multilayer_Mask != null && multilayer_Mask.RenderResourceBlob.RenderResourceBlobPC?.Chunk is rendRenderMultilayerMaskBlob blob)
+				{
+					MaskLayers layers = MultilayerMaskCodec.Decode(blob);
+					Dictionary<TerrainCell, (TerrainPaintEdit, TerrainPaintLayers)> dictionary = array2.ToDictionary((TerrainCell c) => c, (TerrainCell c) => (Edit: sculptor.Edit(c).Paint, Layers: sculptor.Edit(c).Paint.Resolve(sculptor.Base(c))));
+					int count = Math.Max(layers.Layers.Length, dictionary.Values.Max(((TerrainPaintEdit Edit, TerrainPaintLayers Layers) r) => r.Layers.Count));
+					byte[][] array3 = (from l in Enumerable.Range(0, count)
+						select (l >= layers.Layers.Length) ? new byte[layers.Width * layers.Height] : layers.Layers[l]).ToArray();
+					for (int num3 = 0; num3 < layers.Height; num3++)
+					{
+						for (int num4 = 0; num4 < layers.Width; num4++)
+						{
+							System.Numerics.Vector2 vector = centre + new System.Numerics.Vector2((((float)num4 + 0.5f) / (float)layers.Width - 0.5f) * num2, (0.5f - ((float)num3 + 0.5f) / (float)layers.Height) * num2);
+							if (!dictionary.TryGetValue(TerrainCell.At(vector), out var value))
+							{
+								continue;
+							}
+							System.Numerics.Vector2 vector2 = value.Item2.PixelOf(vector - TerrainCell.At(vector).Centre);
+							int num5 = Math.Clamp((int)MathF.Round(vector2.X), 0, value.Item2.Width - 1);
+							int num6 = Math.Clamp((int)MathF.Round(vector2.Y), 0, value.Item2.Height - 1);
+							for (int num7 = 0; num7 < value.Item2.Count; num7++)
+							{
+								if (num7 < value.Item1.Layers.Length && value.Item1.Layers[num7] != null)
+								{
+									array3[num7][num3 * layers.Width + num4] = value.Item2.Layers[num7][num6 * value.Item2.Width + num5];
+								}
+							}
+						}
+					}
+					MultilayerMaskCodec.Encode(blob, new MaskLayers(layers.Width, layers.Height, array3));
+				}
+			}
+			using MemoryStream memoryStream = new MemoryStream();
+			using (CR2WWriter cR2WWriter = new CR2WWriter(memoryStream, Encoding.UTF8, leaveOpen: true))
+			{
+				cR2WWriter.WriteFile(cR2WFile);
+			}
+			byte[] array4 = memoryStream.ToArray();
+			Verify(array4, array.Select((TerrainCellMesh.ChunkGeometry c) => new TerrainMesher.Chunk(c.Positions, c.Indices)).ToArray(), array2.Length != 0);
+			return array4;
+		}
+		return null;
+	}
 
-    // --- Mesh -----------------------------------------------------------------------------------------
+	private static RgbaImage TiltNormals(RgbaImage image, TerrainSculptor sculptor, System.Numerics.Vector2 centre, float span)
+	{
+		byte[] array = (byte[])image.Pixels.Clone();
+		float num = span / (float)image.Width;
+		for (int i = 0; i < image.Height; i++)
+		{
+			for (int j = 0; j < image.Width; j++)
+			{
+				System.Numerics.Vector2 vector = centre + new System.Numerics.Vector2((((float)j + 0.5f) / (float)image.Width - 0.5f) * span, (0.5f - ((float)i + 0.5f) / (float)image.Height) * span);
+				float num2 = (sculptor.DeltaAt(vector + new System.Numerics.Vector2(num, 0f)) - sculptor.DeltaAt(vector - new System.Numerics.Vector2(num, 0f))) / (2f * num);
+				float num3 = (sculptor.DeltaAt(vector + new System.Numerics.Vector2(0f, num)) - sculptor.DeltaAt(vector - new System.Numerics.Vector2(0f, num))) / (2f * num);
+				if (num2 != 0f || num3 != 0f)
+				{
+					int num4 = (i * image.Width + j) * 4;
+					float num5 = (float)(int)array[num4] / 127.5f - 1f;
+					float num6 = (float)(int)array[num4 + 1] / 127.5f - 1f;
+					float num7 = MathF.Sqrt(Math.Max(0.0001f, 1f - num5 * num5 - num6 * num6));
+					System.Numerics.Vector3 vector2 = System.Numerics.Vector3.Normalize(new System.Numerics.Vector3(0f - ((0f - num5) / num7 + num2), 0f - ((0f - num6) / num7 + num3), 1f));
+					array[num4] = (byte)Math.Clamp(MathF.Round((vector2.X * 0.5f + 0.5f) * 255f), 0f, 255f);
+					array[num4 + 1] = (byte)Math.Clamp(MathF.Round((vector2.Y * 0.5f + 0.5f) * 255f), 0f, 255f);
+					array[num4 + 2] = (byte)Math.Clamp(MathF.Round((vector2.Z * 0.5f + 0.5f) * 255f), 0f, 255f);
+				}
+			}
+		}
+		return new RgbaImage(image.Width, image.Height, array);
+	}
 
-    public static byte[] CellMesh(GameArchiveIndex index, TerrainSculptor sculptor, TerrainBase @base, TerrainCellEdit edit)
-    {
-        var cell = @base.Cell;
-        using var file = index.ReadTerrainCell(cell) ?? throw new FileNotFoundException(cell.MeshPath);
-        var mesh = (CMesh)file.RootChunk;
-        var chunks = TerrainMesher.Build(@base, edit);
-        if (chunks.Count == 0)
-        {
-            // Every quad cut out: one degenerate triangle far below keeps the resource valid.
-            chunks = [new TerrainMesher.Chunk([new(0, 0, -5000), new(.01f, 0, -5000), new(0, .01f, -5000)], [0, 1, 2])];
-        }
-        TerrainCellMesh.Write(mesh, chunks.Select(c => new TerrainCellMesh.ChunkGeometry(c.Positions, c.Indices)).ToArray());
-        var textures = file.EmbeddedFiles.Select(e => e.Content).OfType<CBitmapTexture>().ToArray();
-        if (edit.Height is not null && textures.FirstOrDefault(t => t.Setup.Compression == Enums.ETextureCompression.TCM_Normalmap) is { } normal)
-            Replace(normal, XbmWriter.Build(NormalMap(sculptor, @base, Math.Max((int)(uint)normal.Width, RoundUp4(@base.UvSpan))), TextureKind.Normal));
-        if (edit.Paint is { } paint && file.EmbeddedFiles.Select(e => e.Content).OfType<Multilayer_Mask>().FirstOrDefault() is { } mask
-            && mask.RenderResourceBlob.RenderResourceBlobPC?.Chunk is rendRenderMultilayerMaskBlob blob)
-        {
-            var layers = paint.Resolve(@base);
-            MultilayerMaskCodec.Encode(blob, new MaskLayers(layers.Width, layers.Height, layers.Layers));
-        }
-        byte[] bytes;
-        using (var stream = new MemoryStream())
-        {
-            using (var writer = new CR2WWriter(stream, System.Text.Encoding.UTF8, true)) writer.WriteFile(file);
-            bytes = stream.ToArray();
-        }
-        Verify(bytes, chunks, edit.Paint is not null);
-        return bytes;
-    }
+	public static byte[] CellMesh(GameArchiveIndex index, TerrainSculptor sculptor, TerrainBase @base, TerrainCellEdit edit)
+	{
+		TerrainCell cell = @base.Cell;
+		using CR2WFile cR2WFile = index.ReadTerrainCell(cell) ?? throw new FileNotFoundException(cell.MeshPath);
+		CMesh mesh = (CMesh)cR2WFile.RootChunk;
+		IReadOnlyList<TerrainMesher.Chunk> readOnlyList = TerrainMesher.Build(@base, edit);
+		if (readOnlyList.Count == 0)
+		{
+			readOnlyList = new _003C_003Ez__ReadOnlySingleElementList<TerrainMesher.Chunk>(new TerrainMesher.Chunk(new System.Numerics.Vector3[3]
+			{
+				new System.Numerics.Vector3(0f, 0f, -5000f),
+				new System.Numerics.Vector3(0.01f, 0f, -5000f),
+				new System.Numerics.Vector3(0f, 0.01f, -5000f)
+			}, new ushort[3] { 0, 1, 2 }));
+		}
+		TerrainCellMesh.Write(mesh, readOnlyList.Select((TerrainMesher.Chunk c) => new TerrainCellMesh.ChunkGeometry(c.Positions, c.Indices)).ToArray());
+		CBitmapTexture[] source = cR2WFile.EmbeddedFiles.Select((ICR2WEmbeddedFile e) => e.Content).OfType<CBitmapTexture>().ToArray();
+		if (edit.Height != null)
+		{
+			CBitmapTexture cBitmapTexture = source.FirstOrDefault((CBitmapTexture t) => (Enums.ETextureCompression)t.Setup.Compression == Enums.ETextureCompression.TCM_Normalmap);
+			if (cBitmapTexture != null)
+			{
+				Replace(cBitmapTexture, XbmWriter.Build(NormalMap(sculptor, @base, Math.Max((int)(uint)cBitmapTexture.Width, RoundUp4(@base.UvSpan))), TextureKind.Normal));
+			}
+		}
+		TerrainPaintEdit paint = edit.Paint;
+		if (paint != null)
+		{
+			Multilayer_Mask multilayer_Mask = cR2WFile.EmbeddedFiles.Select((ICR2WEmbeddedFile e) => e.Content).OfType<Multilayer_Mask>().FirstOrDefault();
+			if (multilayer_Mask != null && multilayer_Mask.RenderResourceBlob.RenderResourceBlobPC?.Chunk is rendRenderMultilayerMaskBlob blob)
+			{
+				TerrainPaintLayers terrainPaintLayers = paint.Resolve(@base);
+				MultilayerMaskCodec.Encode(blob, new MaskLayers(terrainPaintLayers.Width, terrainPaintLayers.Height, terrainPaintLayers.Layers));
+			}
+		}
+		byte[] array;
+		using (MemoryStream memoryStream = new MemoryStream())
+		{
+			using (CR2WWriter cR2WWriter = new CR2WWriter(memoryStream, Encoding.UTF8, leaveOpen: true))
+			{
+				cR2WWriter.WriteFile(cR2WFile);
+			}
+			array = memoryStream.ToArray();
+		}
+		Verify(array, readOnlyList, edit.Paint != null);
+		return array;
+	}
 
-    private static int RoundUp4(float value) => ((int)MathF.Ceiling(value) + 3) / 4 * 4;
+	private static int RoundUp4(float value)
+	{
+		return ((int)MathF.Ceiling(value) + 3) / 4 * 4;
+	}
 
-    private static void Replace(CBitmapTexture target, CBitmapTexture built)
-    {
-        target.Width = built.Width; target.Height = built.Height; target.Depth = built.Depth;
-        target.Setup = built.Setup;
-        target.HistBiasMulCoef = built.HistBiasMulCoef; target.HistBiasAddCoef = built.HistBiasAddCoef;
-        target.RenderTextureResource = built.RenderTextureResource;
-    }
+	private static void Replace(CBitmapTexture target, CBitmapTexture built)
+	{
+		target.Width = built.Width;
+		target.Height = built.Height;
+		target.Depth = built.Depth;
+		target.Setup = built.Setup;
+		target.HistBiasMulCoef = built.HistBiasMulCoef;
+		target.HistBiasAddCoef = built.HistBiasAddCoef;
+		target.RenderTextureResource = built.RenderTextureResource;
+	}
 
-    // The world-space normals of the edited ground over the material's span (red: x, green: y),
-    // north at the top, as the game's GlobalNormal textures.
-    public static RgbaImage NormalMap(TerrainSculptor sculptor, TerrainBase @base, int size)
-    {
-        var pixels = new byte[size * size * 4];
-        var centre = @base.Cell.Centre;
-        float half = TerrainCell.Size / 2;
-        Parallel.For(0, size, y =>
-        {
-            for (int x = 0; x < size; x++)
-            {
-                var local = new Vector2(((x + .5f) / size - .5f) * @base.UvSpan, (.5f - (y + .5f) / size) * @base.UvSpan);
-                var p = centre + local;
-                float H(Vector2 at)
-                {
-                    if (sculptor.HeightAt(at) is { } h) return h;
-                    // Outside the read terrain: the nearest point of this cell.
-                    var clamped = centre + Vector2.Clamp(at - centre, new(-half), new(half));
-                    return sculptor.HeightAt(clamped) ?? 0;
-                }
-                float dx = (H(p + new Vector2(1, 0)) - H(p - new Vector2(1, 0))) / 2, dy = (H(p + new Vector2(0, 1)) - H(p - new Vector2(0, 1))) / 2;
-                var n = Vector3.Normalize(new(-dx, -dy, 1));
-                int at = (y * size + x) * 4;
-                pixels[at] = (byte)Math.Clamp(MathF.Round((n.X * .5f + .5f) * 255), 0, 255);
-                pixels[at + 1] = (byte)Math.Clamp(MathF.Round((n.Y * .5f + .5f) * 255), 0, 255);
-                pixels[at + 2] = (byte)Math.Clamp(MathF.Round((n.Z * .5f + .5f) * 255), 0, 255);
-                pixels[at + 3] = 255;
-            }
-        });
-        return new RgbaImage(size, size, pixels);
-    }
+	public static RgbaImage NormalMap(TerrainSculptor sculptor, TerrainBase @base, int size)
+	{
+		byte[] pixels = new byte[size * size * 4];
+		System.Numerics.Vector2 centre = @base.Cell.Centre;
+		float half = 64f;
+		Parallel.For(0, size, (int y) =>
+		{
+			for (int i = 0; i < size; i++)
+			{
+				System.Numerics.Vector2 vector = new System.Numerics.Vector2((((float)i + 0.5f) / (float)size - 0.5f) * @base.UvSpan, (0.5f - ((float)y + 0.5f) / (float)size) * @base.UvSpan);
+				System.Numerics.Vector2 vector2 = centre + vector;
+				float num = (H(vector2 + new System.Numerics.Vector2(1f, 0f)) - H(vector2 - new System.Numerics.Vector2(1f, 0f))) / 2f;
+				float num2 = (H(vector2 + new System.Numerics.Vector2(0f, 1f)) - H(vector2 - new System.Numerics.Vector2(0f, 1f))) / 2f;
+				System.Numerics.Vector3 vector3 = System.Numerics.Vector3.Normalize(new System.Numerics.Vector3(0f - num, 0f - num2, 1f));
+				int num3 = (y * size + i) * 4;
+				pixels[num3] = (byte)Math.Clamp(MathF.Round((vector3.X * 0.5f + 0.5f) * 255f), 0f, 255f);
+				pixels[num3 + 1] = (byte)Math.Clamp(MathF.Round((vector3.Y * 0.5f + 0.5f) * 255f), 0f, 255f);
+				pixels[num3 + 2] = (byte)Math.Clamp(MathF.Round((vector3.Z * 0.5f + 0.5f) * 255f), 0f, 255f);
+				pixels[num3 + 3] = byte.MaxValue;
+			}
+		});
+		return new RgbaImage(size, size, pixels);
+		float H(System.Numerics.Vector2 at)
+		{
+			float? num = sculptor.HeightAt(at);
+			if (num.HasValue)
+			{
+				return num.GetValueOrDefault();
+			}
+			System.Numerics.Vector2 position = centre + System.Numerics.Vector2.Clamp(at - centre, new System.Numerics.Vector2(0f - half), new System.Numerics.Vector2(half));
+			return sculptor.HeightAt(position).GetValueOrDefault();
+		}
+	}
 
-    // The written mesh reads back with the same chunks (and a mask that decodes).
-    private static void Verify(byte[] bytes, IReadOnlyList<TerrainMesher.Chunk> chunks, bool painted)
-    {
-        using var stream = new MemoryStream(bytes);
-        using var reader = new CR2WReader(stream);
-        if (reader.ReadFile(out var file) != EFileReadErrorCodes.NoError || file?.RootChunk is not CMesh mesh) throw new InvalidDataException("A terrain cell mesh could not be read back.");
-        using (file)
-        {
-            var read = TerrainCellMesh.Read(mesh);
-            if (read.Chunks.Length != chunks.Count) throw new InvalidDataException("A terrain cell mesh lost chunks when written.");
-            for (int i = 0; i < chunks.Count; i++)
-            {
-                if (read.Chunks[i].Positions.Length != chunks[i].Positions.Length || !read.Chunks[i].Indices.AsSpan().SequenceEqual(chunks[i].Indices))
-                    throw new InvalidDataException("A terrain cell mesh's triangles changed when written.");
-                for (int v = 0; v < chunks[i].Positions.Length; v++)
-                    if (Vector3.Distance(read.Chunks[i].Positions[v], chunks[i].Positions[v]) > .05f) throw new InvalidDataException("A terrain cell mesh's heights changed when written.");
-            }
-            if (painted && file.EmbeddedFiles.Select(e => e.Content).OfType<Multilayer_Mask>().FirstOrDefault()?.RenderResourceBlob.RenderResourceBlobPC?.Chunk is rendRenderMultilayerMaskBlob blob)
-                MultilayerMaskCodec.Decode(blob);
-        }
-    }
+	private static void Verify(byte[] bytes, IReadOnlyList<TerrainMesher.Chunk> chunks, bool painted)
+	{
+		using MemoryStream input = new MemoryStream(bytes);
+		using CR2WReader cR2WReader = new CR2WReader(input);
+		if (cR2WReader.ReadFile(out CR2WFile file) != EFileReadErrorCodes.NoError || !(file?.RootChunk is CMesh mesh))
+		{
+			throw new InvalidDataException("A terrain cell mesh could not be read back.");
+		}
+		using (file)
+		{
+			TerrainCellMesh terrainCellMesh = TerrainCellMesh.Read(mesh);
+			if (terrainCellMesh.Chunks.Length != chunks.Count)
+			{
+				throw new InvalidDataException("A terrain cell mesh lost chunks when written.");
+			}
+			for (int i = 0; i < chunks.Count; i++)
+			{
+				if (terrainCellMesh.Chunks[i].Positions.Length != chunks[i].Positions.Length || !((ReadOnlySpan<ushort>)terrainCellMesh.Chunks[i].Indices.AsSpan()).SequenceEqual((ReadOnlySpan<ushort>)chunks[i].Indices))
+				{
+					throw new InvalidDataException("A terrain cell mesh's triangles changed when written.");
+				}
+				for (int j = 0; j < chunks[i].Positions.Length; j++)
+				{
+					if (System.Numerics.Vector3.Distance(terrainCellMesh.Chunks[i].Positions[j], chunks[i].Positions[j]) > 0.05f)
+					{
+						throw new InvalidDataException("A terrain cell mesh's heights changed when written.");
+					}
+				}
+			}
+			if (painted && file.EmbeddedFiles.Select((ICR2WEmbeddedFile e) => e.Content).OfType<Multilayer_Mask>().FirstOrDefault()?.RenderResourceBlob.RenderResourceBlobPC?.Chunk is rendRenderMultilayerMaskBlob blob)
+			{
+				MultilayerMaskCodec.Decode(blob);
+			}
+		}
+	}
 
-    // --- Collision --------------------------------------------------------------------------------
+	public static (worldTerrainCollisionNode Node, PlacementTransform Transform, Bounds3 Bounds) CollisionNode(TerrainSculptor sculptor, TerrainBase @base, TerrainCellEdit edit, TerrainCollision collision)
+	{
+		PhysxHeightField physxHeightField = collision.Field.Clone();
+		int rows = physxHeightField.Rows;
+		int columns = physxHeightField.Columns;
+		float[] array = new float[rows * columns];
+		TerrainPaintLayers terrainPaintLayers = edit.Paint?.Resolve(@base);
+		TerrainPaintLayers terrainPaintLayers2 = ((terrainPaintLayers == null) ? null : @base.Paint.Resample(terrainPaintLayers.Width, terrainPaintLayers.Height));
+		System.Numerics.Vector2 centre = @base.Cell.Centre;
+		for (int i = 0; i < rows; i++)
+		{
+			for (int j = 0; j < columns; j++)
+			{
+				int num = physxHeightField.Index(i, j);
+				System.Numerics.Vector2 vector = collision.SamplePosition(i, j);
+				long gx = (long)MathF.Round(vector.X / 0.5f);
+				long gy = (long)MathF.Round(vector.Y / 0.5f);
+				float num2 = collision.ActorPosition.Z + (float)physxHeightField.Heights[num] * collision.HeightScale + sculptor.LatticeDelta(gx, gy).GetValueOrDefault();
+				array[num] = num2;
+				byte b = (byte)(physxHeightField.Material0[num] & 0x80);
+				if (sculptor.IsHole(vector + new System.Numerics.Vector2(0.25f)))
+				{
+					physxHeightField.Material0[num] = (byte)(b | 0x7F);
+					physxHeightField.Material1[num] = 127;
+				}
+				else
+				{
+					if ((physxHeightField.Material0[num] & 0x7F) == 127 || terrainPaintLayers == null || terrainPaintLayers2 == null)
+					{
+						continue;
+					}
+					System.Numerics.Vector2 vector2 = terrainPaintLayers.PixelOf(vector + new System.Numerics.Vector2(0.25f) - centre);
+					int num3 = (int)MathF.Round(vector2.X);
+					int num4 = (int)MathF.Round(vector2.Y);
+					if (num3 >= 0 && num4 >= 0 && num3 < terrainPaintLayers.Width && num4 < terrainPaintLayers.Height)
+					{
+						int num5 = terrainPaintLayers.Dominant(num3, num4);
+						int num6 = terrainPaintLayers2.Dominant(num3, num4);
+						if (num5 != num6 && num5 < collision.MaterialIndices.Length)
+						{
+							physxHeightField.Material0[num] = (byte)(b | num5);
+							physxHeightField.Material1[num] = (byte)num5;
+						}
+					}
+				}
+			}
+		}
+		float num7 = array.Min();
+		float num8 = array.Max();
+		float num9 = Math.Max((num8 - num7) / 32766f, 1E-05f);
+		for (int k = 0; k < array.Length; k++)
+		{
+			physxHeightField.Heights[k] = (short)Math.Clamp(MathF.Round((array[k] - num7) / num9), 0f, 32766f);
+		}
+		worldTerrainCollisionNode worldTerrainCollisionNode2 = (worldTerrainCollisionNode)collision.Node.DeepCopy();
+		worldTerrainCollisionNode2.HeightfieldGeometry = new SerializationDeferredDataBuffer(physxHeightField.ToBytes());
+		worldTerrainCollisionNode2.HeightScale = num9;
+		worldTerrainCollisionNode2.ActorTransform.Position.Z = num7;
+		float num10 = (num8 - num7) / 2f;
+		if (num10 + 1f > (float)worldTerrainCollisionNode2.Extents.Z)
+		{
+			worldTerrainCollisionNode2.Extents = new WolvenKit.RED4.Types.Vector4
+			{
+				X = worldTerrainCollisionNode2.Extents.X,
+				Y = worldTerrainCollisionNode2.Extents.Y,
+				Z = num10 + 1f,
+				W = worldTerrainCollisionNode2.Extents.W
+			};
+		}
+		System.Numerics.Vector3 position = new System.Numerics.Vector3(collision.NodePosition.X, collision.NodePosition.Y, (num7 + num8) / 2f);
+		return new ValueTuple<worldTerrainCollisionNode, PlacementTransform, Bounds3>(item3: new Bounds3(new System.Numerics.Vector3(centre.X - 64f - 2f, centre.Y - 64f - 2f, num7), new System.Numerics.Vector3(centre.X + 64f + 2f, centre.Y + 64f + 2f, num8)), item1: worldTerrainCollisionNode2, item2: PlacementTransform.Identity with
+		{
+			Position = position
+		});
+	}
 
-    public static (worldTerrainCollisionNode Node, PlacementTransform Transform, Bounds3 Bounds) CollisionNode(TerrainSculptor sculptor, TerrainBase @base, TerrainCellEdit edit, TerrainCollision collision)
-    {
-        var field = collision.Field.Clone();
-        int rows = field.Rows, columns = field.Columns;
-        var heights = new float[rows * columns];
-        TerrainPaintLayers? paint = edit.Paint?.Resolve(@base);
-        TerrainPaintLayers? original = paint is null ? null : @base.Paint.Resample(paint.Width, paint.Height);
-        var centre = @base.Cell.Centre;
-        for (int r = 0; r < rows; r++)
-            for (int c = 0; c < columns; c++)
-            {
-                int i = field.Index(r, c);
-                var p = collision.SamplePosition(r, c);
-                long gx = (long)MathF.Round(p.X / TerrainBase.Step), gy = (long)MathF.Round(p.Y / TerrainBase.Step);
-                float h = collision.ActorPosition.Z + field.Heights[i] * collision.HeightScale + (sculptor.LatticeDelta(gx, gy) ?? 0);
-                heights[i] = h;
-                byte tess = (byte)(field.Material0[i] & 0x80);
-                // The triangles of the sample's square: cut where the 1 m quad holding its centre is.
-                if (sculptor.IsHole(p + new Vector2(.25f)))
-                {
-                    field.Material0[i] = (byte)(tess | PhysxHeightField.HoleMaterial); field.Material1[i] = PhysxHeightField.HoleMaterial;
-                    continue;
-                }
-                if ((field.Material0[i] & 0x7F) == PhysxHeightField.HoleMaterial)
-                {
-                    // A hole of the game's own that the edits did not ask for stays.
-                    continue;
-                }
-                // Ground material: the layer painted on top, where painting changed it.
-                if (paint is not null && original is not null)
-                {
-                    var px = paint.PixelOf(p + new Vector2(.25f) - centre);
-                    int x = (int)MathF.Round(px.X), y = (int)MathF.Round(px.Y);
-                    if (x < 0 || y < 0 || x >= paint.Width || y >= paint.Height) continue;
-                    int now = paint.Dominant(x, y), before = original.Dominant(x, y);
-                    if (now != before && now < collision.MaterialIndices.Length)
-                    {
-                        field.Material0[i] = (byte)(tess | now); field.Material1[i] = (byte)now;
-                    }
-                }
-            }
-        float min = heights.Min(), max = heights.Max();
-        float scale = Math.Max((max - min) / 32766f, 1e-5f);
-        for (int i = 0; i < heights.Length; i++) field.Heights[i] = (short)Math.Clamp(MathF.Round((heights[i] - min) / scale), 0, 32766);
-        var node = (worldTerrainCollisionNode)collision.Node!.DeepCopy();
-        node.HeightfieldGeometry = new SerializationDeferredDataBuffer(field.ToBytes());
-        node.HeightScale = scale;
-        node.ActorTransform.Position.Z = min;
-        float halfHeight = (max - min) / 2;
-        if (halfHeight + 1 > node.Extents.Z) node.Extents = new Vector4 { X = node.Extents.X, Y = node.Extents.Y, Z = halfHeight + 1, W = node.Extents.W };
-        var position = new Vector3(collision.NodePosition.X, collision.NodePosition.Y, (min + max) / 2);
-        var bounds = new Bounds3(new(centre.X - TerrainCell.Size / 2 - 2, centre.Y - TerrainCell.Size / 2 - 2, min), new(centre.X + TerrainCell.Size / 2 + 2, centre.Y + TerrainCell.Size / 2 + 2, max));
-        return (node, PlacementTransform.Identity with { Position = position }, bounds);
-    }
+	public static string FoliagePath(Guid project)
+	{
+		return WorldResourceWriter.Namespace(project) + "\\terrain\\plants.cfoliage";
+	}
 
-    // --- Plants -------------------------------------------------------------------------------------
+	public static async Task<FoliageExport> FoliageAsync(GameArchiveIndex index, Guid project, TerrainSculptor sculptor, IReadOnlyCollection<TerrainCell> cells, CancellationToken cancellation = default(CancellationToken))
+	{
+		if (cells.Count == 0)
+		{
+			return new FoliageExport(null, Array.Empty<PreparedNode>(), Array.Empty<ExtraNodeDeletion>(), 0, 0);
+		}
+		System.Numerics.Vector2 minimum = new System.Numerics.Vector2(cells.Min((TerrainCell c) => c.Minimum.X) - 64f, cells.Min((TerrainCell c) => c.Minimum.Y) - 64f);
+		System.Numerics.Vector2 maximum = new System.Numerics.Vector2(cells.Max((TerrainCell c) => c.Minimum.X) + 128f + 64f, cells.Max((TerrainCell c) => c.Minimum.Y) + 128f + 64f);
+		IReadOnlyList<FoliagePlacement> source = await index.FindFoliageAsync(minimum, maximum, cancellation);
+		List<FoliageStance> list = new List<FoliageStance>();
+		List<(int, int)> list2 = new List<(int, int)>();
+		List<PreparedNode> list3 = new List<PreparedNode>();
+		List<ExtraNodeDeletion> list4 = new List<ExtraNodeDeletion>();
+		int num = 0;
+		int num2 = 0;
+		ulong num3 = 0uL;
+		string text = FoliagePath(project);
+		foreach (FoliagePlacement item3 in source.OrderBy((FoliagePlacement f) => f.SectorPath, StringComparer.Ordinal).ThenBy((FoliagePlacement f) => f.Placement))
+		{
+			cancellation.ThrowIfCancellationRequested();
+			PlacementTransform t = item3.Transform;
+			System.Numerics.Quaternion rotation = System.Numerics.Quaternion.Inverse(t.Rotation);
+			FoliageStance[] array = new FoliageStance[item3.Stances.Length];
+			bool[] array2 = new bool[item3.Stances.Length];
+			int num4 = 0;
+			int num5 = 0;
+			for (int num6 = 0; num6 < array.Length; num6++)
+			{
+				FoliageStance foliageStance = item3.Stances[num6];
+				System.Numerics.Vector3 position = t.Position + System.Numerics.Vector3.Transform(foliageStance.Position * t.Scale, t.Rotation);
+				array[num6] = foliageStance;
+				array2[num6] = true;
+				TerrainFollow.Follow? follow = sculptor.OnEditedGround(position, 2.5f, 1f);
+				if (follow.HasValue)
+				{
+					TerrainFollow.Follow valueOrDefault = follow.GetValueOrDefault();
+					if (valueOrDefault.Gone)
+					{
+						array2[num6] = false;
+						num5++;
+						continue;
+					}
+					System.Numerics.Vector3 vector = System.Numerics.Vector3.Transform(new System.Numerics.Vector3(0f, 0f, valueOrDefault.Delta), rotation) / System.Numerics.Vector3.Max(System.Numerics.Vector3.Abs(t.Scale), new System.Numerics.Vector3(0.0001f));
+					array[num6] = foliageStance with
+					{
+						Position = foliageStance.Position + vector
+					};
+					num4++;
+				}
+			}
+			if (num4 == 0 && num5 == 0)
+			{
+				continue;
+			}
+			list4.Add(new ExtraNodeDeletion(item3.SectorPath, item3.ExpectedNodes, item3.Placement, "worldFoliageNode"));
+			num += num4;
+			num2 += num5;
+			bool num7 = item3.Buckets.Length != 0 && item3.Buckets[0].Sub == 0 && item3.Buckets.Zip(item3.Buckets.Skip(1)).All((((int Sub, int Count) First, (int Sub, int Count) Second) p) => p.First.Sub + p.First.Count == p.Second.Sub) && item3.Buckets[^1].Sub + item3.Buckets[^1].Count == array.Length;
+			int count = list.Count;
+			int count2 = list2.Count;
+			if (num7)
+			{
+				(int, int)[] buckets = item3.Buckets;
+				for (int num8 = 0; num8 < buckets.Length; num8++)
+				{
+					(int, int) tuple = buckets[num8];
+					int item = tuple.Item1;
+					int item2 = tuple.Item2;
+					int num9 = list.Count - count;
+					for (int num10 = item; num10 < item + item2; num10++)
+					{
+						if (array2[num10])
+						{
+							list.Add(array[num10]);
+						}
+					}
+					if (list.Count - count > num9)
+					{
+						list2.Add((num9, list.Count - count - num9));
+					}
+				}
+			}
+			else
+			{
+				for (int num11 = 0; num11 < array.Length; num11++)
+				{
+					list.Add(array2[num11] ? array[num11] : (array[num11] with
+					{
+						Scale = 0.0001f
+					}));
+				}
+				list2.AddRange(item3.Buckets);
+			}
+			int num12 = list.Count - count;
+			if (num12 != 0)
+			{
+				num3 = ((num3 == 0L) ? item3.Resource : num3);
+				worldFoliageNode node = item3.Node;
+				node.FoliageResource = new CResourceAsyncReference<worldFoliageCompiledResource>(text);
+				node.PopulationSpanInfo = new worldFoliagePopulationSpanInfo
+				{
+					StancesBegin = (uint)count,
+					StancesCount = (uint)num12,
+					CketBegin = (uint)count2,
+					CketCount = (uint)(list2.Count - count2)
+				};
+				System.Numerics.Vector3[] source2 = (from s in list.Skip(count).Take(num12)
+					select s.Position).ToArray();
+				System.Numerics.Vector3 vector2 = source2.Aggregate(System.Numerics.Vector3.Min);
+				System.Numerics.Vector3 vector3 = source2.Aggregate(System.Numerics.Vector3.Max);
+				Box foliageLocalBounds = node.FoliageLocalBounds;
+				node.FoliageLocalBounds = new Box
+				{
+					Min = new WolvenKit.RED4.Types.Vector4
+					{
+						X = MathF.Min(foliageLocalBounds.Min.X, vector2.X),
+						Y = MathF.Min(foliageLocalBounds.Min.Y, vector2.Y),
+						Z = MathF.Min(foliageLocalBounds.Min.Z, vector2.Z),
+						W = foliageLocalBounds.Min.W
+					},
+					Max = new WolvenKit.RED4.Types.Vector4
+					{
+						X = MathF.Max(foliageLocalBounds.Max.X, vector3.X),
+						Y = MathF.Max(foliageLocalBounds.Max.Y, vector3.Y),
+						Z = MathF.Max(foliageLocalBounds.Max.Z, vector3.Z),
+						W = foliageLocalBounds.Max.W
+					}
+				};
+				System.Numerics.Vector3[] source3 = source2.Select((System.Numerics.Vector3 p) => t.Position + System.Numerics.Vector3.Transform(p * t.Scale, t.Rotation)).ToArray();
+				float z = (float)node.MeshHeight * 4f + 2f;
+				list3.Add(new PreparedNode(Bounds: new Bounds3(source3.Aggregate(System.Numerics.Vector3.Min) - new System.Numerics.Vector3(2f, 2f, 1f), source3.Aggregate(System.Numerics.Vector3.Max) + new System.Numerics.Vector3(2f, 2f, z)), Id: $"terrain-plants-{FNV1A64HashAlgorithm.HashString(item3.SectorPath):x16}-{item3.Placement}", Node: node, Transform: t, GlobalReference: null));
+			}
+		}
+		if (list4.Count == 0)
+		{
+			return new FoliageExport(null, Array.Empty<PreparedNode>(), Array.Empty<ExtraNodeDeletion>(), 0, 0);
+		}
+		return new FoliageExport((list.Count == 0) ? null : new CookedFile(text, FoliageResource(index, index.FoliageTemplate(num3), list, list2)), list3, list4, num, num2);
+	}
 
-    public const string FoliageNodeType = "worldFoliageNode";
-    public static string FoliagePath(Guid project) => WorldResourceWriter.Namespace(project) + @"\terrain\plants.cfoliage";
-
-    public sealed record FoliageExport(CookedFile? File, IReadOnlyList<PreparedNode> Nodes, IReadOnlyList<ExtraNodeDeletion> Deletions, int Moved, int Removed);
-
-    // The game's plants standing on the edited ground follow it (TerrainFollow, as the editor draws
-    // them): each plant node with a plant moved or in a hole is deleted from its sector (ArchiveXL)
-    // and a copy added to the project's sectors, its stances in one compiled resource of the
-    // project's (the game's shared resources stay untouched), its plants in holes left out.
-    public static async Task<FoliageExport> FoliageAsync(GameArchiveIndex index, Guid project, TerrainSculptor sculptor, IReadOnlyCollection<TerrainCell> cells,
-        CancellationToken cancellation = default)
-    {
-        if (cells.Count == 0) return new(null, [], [], 0, 0);
-        // A plant node's stances reach a few tens of metres from its placement.
-        const float reach = 64;
-        var minimum = new Vector2(cells.Min(c => c.Minimum.X) - reach, cells.Min(c => c.Minimum.Y) - reach);
-        var maximum = new Vector2(cells.Max(c => c.Minimum.X) + TerrainCell.Size + reach, cells.Max(c => c.Minimum.Y) + TerrainCell.Size + reach);
-        var found = await index.FindFoliageAsync(minimum, maximum, cancellation);
-        var stances = new List<FoliageStance>(); var buckets = new List<(int Sub, int Count)>();
-        var nodes = new List<PreparedNode>(); var deletions = new List<ExtraNodeDeletion>();
-        int moved = 0, removed = 0;
-        ulong template = 0;
-        string path = FoliagePath(project);
-        foreach (var plant in found.OrderBy(f => f.SectorPath, StringComparer.Ordinal).ThenBy(f => f.Placement))
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var t = plant.Transform;
-            var inverse = System.Numerics.Quaternion.Inverse(t.Rotation);
-            var placed = new FoliageStance[plant.Stances.Length];
-            var kept = new bool[plant.Stances.Length];
-            int nodeMoved = 0, nodeRemoved = 0;
-            for (int k = 0; k < placed.Length; k++)
-            {
-                var s = plant.Stances[k];
-                var world = t.Position + Vector3.Transform(s.Position * t.Scale, t.Rotation);
-                placed[k] = s; kept[k] = true;
-                if (TerrainFollow.OnEditedGround(sculptor, world, TerrainFollow.FoliageBelow, TerrainFollow.FoliageAbove) is not { } follow) continue;
-                if (follow.Gone) { kept[k] = false; nodeRemoved++; continue; }
-                var local = Vector3.Transform(new Vector3(0, 0, follow.Delta), inverse) / Vector3.Max(Vector3.Abs(t.Scale), new(1e-4f));
-                placed[k] = s with { Position = s.Position + local };
-                nodeMoved++;
-            }
-            if (nodeMoved == 0 && nodeRemoved == 0) continue;
-            deletions.Add(new(plant.SectorPath, plant.ExpectedNodes, plant.Placement, FoliageNodeType));
-            moved += nodeMoved; removed += nodeRemoved;
-            // The node's buckets: consecutive ranges covering its stances. Plants in holes leave
-            // them (and an emptied bucket goes); buckets of another shape keep every plant, those
-            // in holes shrunk to nothing.
-            bool partition = plant.Buckets.Length > 0 && plant.Buckets[0].Sub == 0
-                && plant.Buckets.Zip(plant.Buckets.Skip(1)).All(p => p.First.Sub + p.First.Count == p.Second.Sub)
-                && plant.Buckets[^1].Sub + plant.Buckets[^1].Count == placed.Length;
-            int stanceBegin = stances.Count, bucketBegin = buckets.Count;
-            if (partition)
-                foreach (var (sub, count) in plant.Buckets)
-                {
-                    int start = stances.Count - stanceBegin;
-                    for (int k = sub; k < sub + count; k++) if (kept[k]) stances.Add(placed[k]);
-                    if (stances.Count - stanceBegin > start) buckets.Add((start, stances.Count - stanceBegin - start));
-                }
-            else
-            {
-                for (int k = 0; k < placed.Length; k++) stances.Add(kept[k] ? placed[k] : placed[k] with { Scale = 1e-4f });
-                buckets.AddRange(plant.Buckets);
-            }
-            int stanceCount = stances.Count - stanceBegin;
-            if (stanceCount == 0) continue;   // every plant in a hole: the node only goes
-            template = template == 0 ? plant.Resource : template;
-            var node = plant.Node;
-            node.FoliageResource = new CResourceAsyncReference<worldFoliageCompiledResource>(path);
-            node.PopulationSpanInfo = new worldFoliagePopulationSpanInfo
-            {
-                StancesBegin = (uint)stanceBegin, StancesCount = (uint)stanceCount, CketBegin = (uint)bucketBegin, CketCount = (uint)(buckets.Count - bucketBegin)
-            };
-            // Local bounds (stance offsets) grown to the moved plants.
-            var mine = stances.Skip(stanceBegin).Take(stanceCount).Select(s => s.Position).ToArray();
-            var lo = mine.Aggregate(Vector3.Min); var hi = mine.Aggregate(Vector3.Max);
-            var box = node.FoliageLocalBounds;
-            node.FoliageLocalBounds = new Box
-            {
-                Min = new Vector4 { X = MathF.Min(box.Min.X, lo.X), Y = MathF.Min(box.Min.Y, lo.Y), Z = MathF.Min(box.Min.Z, lo.Z), W = box.Min.W },
-                Max = new Vector4 { X = MathF.Max(box.Max.X, hi.X), Y = MathF.Max(box.Max.Y, hi.Y), Z = MathF.Max(box.Max.Z, hi.Z), W = box.Max.W }
-            };
-            var worlds = mine.Select(p => t.Position + Vector3.Transform(p * t.Scale, t.Rotation)).ToArray();
-            float height = (float)node.MeshHeight * 4 + 2;
-            var bounds = new Bounds3(worlds.Aggregate(Vector3.Min) - new Vector3(2, 2, 1), worlds.Aggregate(Vector3.Max) + new Vector3(2, 2, height));
-            nodes.Add(new PreparedNode($"terrain-plants-{WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(plant.SectorPath):x16}-{plant.Placement}", node, t, null, bounds));
-        }
-        if (deletions.Count == 0) return new(null, [], [], 0, 0);
-        // Written from a foliage file of the archives: the plants' own, or (outside the city, where
-        // the sectors carry their plants inside themselves) any of them.
-        CookedFile? file = stances.Count == 0 ? null : new(path, FoliageResource(index, index.FoliageTemplate(template), stances, buckets));
-        return new(file, nodes, deletions, moved, removed);
-    }
-
-    // A compiled foliage resource with these stances and buckets, written from a game one (its
-    // version and buffer layout), then read back.
-    public static byte[] FoliageResource(GameArchiveIndex index, ulong template, IReadOnlyList<FoliageStance> stances, IReadOnlyList<(int Sub, int Count)> buckets)
-    {
-        using var file = index.ReadFile(template) ?? throw new InvalidDataException("The game's foliage resource could not be read.");
-        if (file.RootChunk is not worldFoliageCompiledResource { DataBuffer.Buffer.Data: FoliageBuffer buffer } resource) throw new InvalidDataException("Not a compiled foliage resource.");
-        buffer.Populations.Clear(); buffer.Buckets.Clear();
-        foreach (var s in stances)
-            buffer.Populations.Add(new Foliage_Class1
-            {
-                Position = new WolvenKit.RED4.Types.Vector3 { X = s.Position.X, Y = s.Position.Y, Z = s.Position.Z }, Scale = s.Scale,
-                Rotation = new Vector4 { X = s.Rotation.X, Y = s.Rotation.Y, Z = s.Rotation.Z, W = s.Rotation.W }
-            });
-        foreach (var (sub, count) in buckets) buffer.Buckets.Add(new Foliage_BucketClass { PopulationSubIndex = (uint)sub, PopulationCount = (uint)count });
-        resource.PopulationCount = (uint)stances.Count; resource.BucketCount = (uint)buckets.Count;
-        byte[] bytes;
-        using (var stream = new MemoryStream())
-        {
-            using (var writer = new CR2WWriter(stream, System.Text.Encoding.UTF8, true)) writer.WriteFile(file);
-            bytes = stream.ToArray();
-        }
-        using var back = new MemoryStream(bytes);
-        using var reader = new CR2WReader(back);
-        if (reader.ReadFile(out var read) != EFileReadErrorCodes.NoError || read?.RootChunk is not worldFoliageCompiledResource { DataBuffer.Buffer.Data: FoliageBuffer check }
-            || check.Populations.Count != stances.Count || check.Buckets.Count != buckets.Count)
-            throw new InvalidDataException("The plants' foliage resource could not be read back.");
-        using (read)
-            for (int i = 0; i < stances.Count; i++)
-                if (MathF.Abs(check.Populations[i].Position.Z - stances[i].Position.Z) > .01f) throw new InvalidDataException("The plants' heights changed when written.");
-        return bytes;
-    }
+	public static byte[] FoliageResource(GameArchiveIndex index, ulong template, IReadOnlyList<FoliageStance> stances, IReadOnlyList<(int Sub, int Count)> buckets)
+	{
+		using CR2WFile cR2WFile = index.ReadFile(template) ?? throw new InvalidDataException("The game's foliage resource could not be read.");
+		if (cR2WFile.RootChunk is worldFoliageCompiledResource { DataBuffer: { } dataBuffer } worldFoliageCompiledResource2)
+		{
+			RedBuffer buffer = dataBuffer.Buffer;
+			if (buffer != null && buffer.Data is FoliageBuffer foliageBuffer)
+			{
+				foliageBuffer.Populations.Clear();
+				foliageBuffer.Buckets.Clear();
+				foreach (FoliageStance stance in stances)
+				{
+					foliageBuffer.Populations.Add(new Foliage_Class1
+					{
+						Position = new WolvenKit.RED4.Types.Vector3
+						{
+							X = stance.Position.X,
+							Y = stance.Position.Y,
+							Z = stance.Position.Z
+						},
+						Scale = stance.Scale,
+						Rotation = new WolvenKit.RED4.Types.Vector4
+						{
+							X = stance.Rotation.X,
+							Y = stance.Rotation.Y,
+							Z = stance.Rotation.Z,
+							W = stance.Rotation.W
+						}
+					});
+				}
+				foreach (var (num, num2) in buckets)
+				{
+					foliageBuffer.Buckets.Add(new Foliage_BucketClass
+					{
+						PopulationSubIndex = (uint)num,
+						PopulationCount = (uint)num2
+					});
+				}
+				worldFoliageCompiledResource2.PopulationCount = (uint)stances.Count;
+				worldFoliageCompiledResource2.BucketCount = (uint)buckets.Count;
+				byte[] array;
+				using (MemoryStream memoryStream = new MemoryStream())
+				{
+					using (CR2WWriter cR2WWriter = new CR2WWriter(memoryStream, Encoding.UTF8, leaveOpen: true))
+					{
+						cR2WWriter.WriteFile(cR2WFile);
+					}
+					array = memoryStream.ToArray();
+				}
+				using MemoryStream input = new MemoryStream(array);
+				using CR2WReader cR2WReader = new CR2WReader(input);
+				if (cR2WReader.ReadFile(out CR2WFile file) == EFileReadErrorCodes.NoError && file?.RootChunk is worldFoliageCompiledResource { DataBuffer: { } dataBuffer2 })
+				{
+					buffer = dataBuffer2.Buffer;
+					if (buffer != null && buffer.Data is FoliageBuffer foliageBuffer2 && foliageBuffer2.Populations.Count == stances.Count && foliageBuffer2.Buckets.Count == buckets.Count)
+					{
+						using (file)
+						{
+							for (int i = 0; i < stances.Count; i++)
+							{
+								if (MathF.Abs(foliageBuffer2.Populations[i].Position.Z - stances[i].Position.Z) > 0.01f)
+								{
+									throw new InvalidDataException("The plants' heights changed when written.");
+								}
+							}
+						}
+						return array;
+					}
+				}
+				throw new InvalidDataException("The plants' foliage resource could not be read back.");
+			}
+		}
+		throw new InvalidDataException("Not a compiled foliage resource.");
+	}
 }

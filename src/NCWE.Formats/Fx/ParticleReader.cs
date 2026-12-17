@@ -1,308 +1,929 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
 using System.Buffers.Binary;
 using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Numerics;
 using NCWE.Core;
 using NCWE.Core.Fx;
 using WolvenKit.RED4.Types;
-using Vector3 = System.Numerics.Vector3;
-using Vector4 = System.Numerics.Vector4;
 
 namespace NCWE.Formats.Fx;
 
-// The game's particle systems (.particle: CParticleSystem) and effects (.effect: worldEffect) as
-// the editor plays them (NCWE.Core.Fx). Shipping files keep the authored modules of each emitter
-// beside the cooked simulation data: those are read. Of an emitter's detail levels, the first.
 public static class ParticleReader
 {
-    public static FxSystem ReadSystem(CParticleSystem system, string path, Func<string, CMaterialInstance?>? instances = null)
-    {
-        var emitters = new List<FxEmitter>();
-        foreach (var handle in system.Emitters)
-            if (handle.Chunk is { } emitter && emitter.IsEnabled && Emitter(emitter, instances) is { } read) emitters.Add(read);
-        var box = system.BoundingBox;
-        return new FxSystem
-        {
-            Path = path, Emitters = emitters.ToArray(), Prewarm = Math.Clamp(system.PrewarmingTime, 0, 30), AutoHideDistance = system.AutoHideDistance > 0 ? system.AutoHideDistance : 50,
-            Bounds = new(new(box.Min.X, box.Min.Y, box.Min.Z), new(box.Max.X, box.Max.Y, box.Max.Z))
-        };
-    }
+	public static FxSystem ReadSystem(CParticleSystem system, string path, Func<string, CMaterialInstance?>? instances = null)
+	{
+		List<FxEmitter> list = new List<FxEmitter>();
+		foreach (CHandle<CParticleEmitter> emitter in system.Emitters)
+		{
+			CParticleEmitter chunk = emitter.Chunk;
+			if (chunk != null && (bool)chunk.IsEnabled)
+			{
+				FxEmitter fxEmitter = Emitter(chunk, instances);
+				if (fxEmitter != null)
+				{
+					list.Add(fxEmitter);
+				}
+			}
+		}
+		Box boundingBox = system.BoundingBox;
+		return new FxSystem
+		{
+			Path = path,
+			Emitters = list.ToArray(),
+			Prewarm = Math.Clamp(system.PrewarmingTime, 0f, 30f),
+			AutoHideDistance = (((float)system.AutoHideDistance > 0f) ? system.AutoHideDistance : ((CFloat)50f)),
+			Bounds = new Bounds3(new System.Numerics.Vector3(boundingBox.Min.X, boundingBox.Min.Y, boundingBox.Min.Z), new System.Numerics.Vector3(boundingBox.Max.X, boundingBox.Max.Y, boundingBox.Max.Z))
+		};
+	}
 
-    private static FxEmitter? Emitter(CParticleEmitter e, Func<string, CMaterialInstance?>? instances)
-    {
-        var lod = e.Lods.Count > 0 ? e.Lods[0] : null;
-        if (lod is null || !lod.IsEnabled) return null;
-        var modules = new List<FxModule>();
-        foreach (var handle in e.Modules)
-            if (handle.Chunk is { } module && module.IsEnabled && Module(module) is { } read) modules.Add(read);
-        var drawer = e.ParticleDrawer?.Chunk;
-        // The drawers derive from one another: told apart by their exact type.
-        var kind = drawer?.GetType().Name switch
-        {
-            "CParticleDrawerMotionBlur" => FxDrawer.MotionBlur, "CParticleDrawerMesh" => FxDrawer.Mesh, "CParticleDrawerScreen" => FxDrawer.Screen,
-            "CParticleDrawerEmitterOrientation" => FxDrawer.EmitterOrientation, "CParticleDrawerSphereAligned" => FxDrawer.SphereAligned,
-            "CParticleDrawerFacingTrail" => FxDrawer.FacingTrail, "CParticleDrawerTrail" => FxDrawer.Trail,
-            "CParticleDrawerFacingBeam" => FxDrawer.FacingBeam, "CParticleDrawerBeam" => FxDrawer.Beam, _ => FxDrawer.Billboard
-        };
-        var duration = lod.EmitterDurationSettings; var delay = lod.EmitterDelaySettings;
-        var meshes = drawer is CParticleDrawerMesh mesh ? mesh.Meshes.Select(m => m.DepotPath.GetResolvedText() ?? "").Where(m => m.Length > 0).ToArray() : [];
-        return new FxEmitter
-        {
-            Name = e.EditorName.ToString() ?? "", Modules = modules.ToArray(), Drawer = kind,
-            PivotOffset = Number(drawer, "pivotOffset"), StretchPerVelocity = kind == FxDrawer.MotionBlur ? Number(drawer, "stretchPerVelocity") : 0,
-            Orientation = drawer is CParticleDrawerEmitterOrientation oriented ? new(oriented.CoordinateSystem.Pitch, oriented.CoordinateSystem.Yaw, oriented.CoordinateSystem.Roll) : default,
-            Meshes = meshes, MeshOrientation = drawer is CParticleDrawerMesh m2 ? m2.OrientationMode.ToString() switch { "MPOM_MovementDirection" => FxMeshOrientation.MovementDirection, "MPOM_NoRotation" => FxMeshOrientation.NoRotation, _ => FxMeshOrientation.Normal } : default,
-            TexturesPerUnit = kind is FxDrawer.Trail or FxDrawer.FacingTrail or FxDrawer.Beam or FxDrawer.FacingBeam ? Number(drawer, "texturesPerUnit", 1) : 1,
-            Material = Material(e, kind, instances),
-            MaxParticles = (int)Math.Clamp((uint)e.MaxParticles, 1u, 4096u), Loops = e.EmitterLoops,
-            Duration = Math.Max(duration?.EmitterDuration ?? 1, 1e-3f), DurationLow = duration is not null && duration.UseEmitterDurationRange ? duration.EmitterDurationLow : -1,
-            Delay = Math.Max(delay?.EmitterDelay ?? 0, 0), DelayLow = delay is not null && delay.UseEmitterDelayRange ? delay.EmitterDelayLow : -1, DelayOnce = delay is not null && delay.UseEmitterDelayOnce,
-            BirthRate = Float(lod.BirthRate?.Chunk),
-            Bursts = lod.BurstList.Select(b => new FxBurst(b.BurstTime, (int)Math.Min((uint)b.SpawnCount, 4096u), b.SpawnTimeRange, b.RepeatTime)).ToArray(),
-            InitialParticles = (int)Math.Min((uint)e.InitialParticleCount, 4096u), Local = e.KeepSimulationLocal, Sorted = lod.SortingMode.ToString() != "PSM_None"
-        };
-    }
+	private static FxEmitter? Emitter(CParticleEmitter e, Func<string, CMaterialInstance?>? instances)
+	{
+		SParticleEmitterLODLevel sParticleEmitterLODLevel = ((e.Lods.Count > 0) ? e.Lods[0] : null);
+		if (sParticleEmitterLODLevel == null || !sParticleEmitterLODLevel.IsEnabled)
+		{
+			return null;
+		}
+		List<FxModule> list = new List<FxModule>();
+		foreach (CHandle<IParticleModule> module in e.Modules)
+		{
+			IParticleModule chunk = module.Chunk;
+			if (chunk != null && (bool)chunk.IsEnabled)
+			{
+				FxModule fxModule = Module(chunk);
+				if (fxModule != null)
+				{
+					list.Add(fxModule);
+				}
+			}
+		}
+		IParticleDrawer particleDrawer = e.ParticleDrawer?.Chunk;
+		FxDrawer fxDrawer = particleDrawer?.GetType().Name switch
+		{
+			"CParticleDrawerMotionBlur" => FxDrawer.MotionBlur, 
+			"CParticleDrawerMesh" => FxDrawer.Mesh, 
+			"CParticleDrawerScreen" => FxDrawer.Screen, 
+			"CParticleDrawerEmitterOrientation" => FxDrawer.EmitterOrientation, 
+			"CParticleDrawerSphereAligned" => FxDrawer.SphereAligned, 
+			"CParticleDrawerFacingTrail" => FxDrawer.FacingTrail, 
+			"CParticleDrawerTrail" => FxDrawer.Trail, 
+			"CParticleDrawerFacingBeam" => FxDrawer.FacingBeam, 
+			"CParticleDrawerBeam" => FxDrawer.Beam, 
+			_ => FxDrawer.Billboard, 
+		};
+		EmitterDurationSettings emitterDurationSettings = sParticleEmitterLODLevel.EmitterDurationSettings;
+		EmitterDelaySettings emitterDelaySettings = sParticleEmitterLODLevel.EmitterDelaySettings;
+		string[] meshes = ((particleDrawer is CParticleDrawerMesh { Meshes: var meshes2 }) ? (from m in meshes2
+			select m.DepotPath.GetResolvedText() ?? "" into m
+			where m.Length > 0
+			select m).ToArray() : Array.Empty<string>());
+		FxMeshOrientation meshOrientation;
+		if (particleDrawer is CParticleDrawerMesh { OrientationMode: var orientationMode })
+		{
+			string text = orientationMode.ToString();
+			FxMeshOrientation fxMeshOrientation = ((text == "MPOM_MovementDirection") ? FxMeshOrientation.MovementDirection : ((text == "MPOM_NoRotation") ? FxMeshOrientation.NoRotation : FxMeshOrientation.Normal));
+			meshOrientation = fxMeshOrientation;
+		}
+		else
+		{
+			meshOrientation = FxMeshOrientation.Normal;
+		}
+		bool flag = (uint)(fxDrawer - 6) <= 3u;
+		FxEmitter fxEmitter =  new FxEmitter
+		{
+			Name = (e.EditorName.ToString() ?? ""),
+			Modules = list.ToArray(),
+			Drawer = fxDrawer,
+			PivotOffset = Number(particleDrawer, "pivotOffset"),
+			StretchPerVelocity = ((fxDrawer == FxDrawer.MotionBlur) ? Number(particleDrawer, "stretchPerVelocity") : 0f),
+			Orientation = ((particleDrawer is CParticleDrawerEmitterOrientation cParticleDrawerEmitterOrientation) ? new System.Numerics.Vector3(cParticleDrawerEmitterOrientation.CoordinateSystem.Pitch, cParticleDrawerEmitterOrientation.CoordinateSystem.Yaw, cParticleDrawerEmitterOrientation.CoordinateSystem.Roll) : default(System.Numerics.Vector3)),
+			Meshes = meshes,
+			MeshOrientation = meshOrientation,
+			TexturesPerUnit = (flag ? Number(particleDrawer, "texturesPerUnit", 1f) : 1f),
+			Material = Material(e, fxDrawer, instances),
+			MaxParticles = (int)Math.Clamp((ushort)e.MaxParticles, 1u, 4096u),
+			Loops = (sbyte)e.EmitterLoops,
+			Duration = Math.Max(emitterDurationSettings?.EmitterDuration ?? ((CFloat)1f), 0.001f),
+			DurationLow = ((emitterDurationSettings != null && (bool)emitterDurationSettings.UseEmitterDurationRange) ? emitterDurationSettings.EmitterDurationLow : ((CFloat)(-1f))),
+			Delay = Math.Max(emitterDelaySettings?.EmitterDelay ?? ((CFloat)0f), 0f),
+			DelayLow = ((emitterDelaySettings != null && (bool)emitterDelaySettings.UseEmitterDelayRange) ? emitterDelaySettings.EmitterDelayLow : ((CFloat)(-1f))),
+			DelayOnce = emitterDelaySettings != null && (bool)emitterDelaySettings.UseEmitterDelayOnce,
+			BirthRate = Float(sParticleEmitterLODLevel.BirthRate?.Chunk),
+			Bursts = sParticleEmitterLODLevel.BurstList.Select((ParticleBurst b) => new FxBurst(b.BurstTime, (int)Math.Min(b.SpawnCount, 4096u), b.SpawnTimeRange, b.RepeatTime)).ToArray(),
+			InitialParticles = (int)Math.Min((byte)e.InitialParticleCount, 4096u),
+			Local = e.KeepSimulationLocal,
+			SubFrameEmission = e.UseSubFrameEmission,
+			Sorted = sParticleEmitterLODLevel.SortingMode.ToString() != "PSM_None"
+		};
+		return fxEmitter;
+	}
 
-    // A number of a drawer, by the game's property name.
-    private static float Number(IParticleDrawer? drawer, string property, float fallback = 0)
-        => drawer is RedBaseClass red && red.GetProperty(property) is CFloat value ? (float)value : fallback;
+	private static float Number(IParticleDrawer? drawer, string property, float fallback = 0f)
+	{
+		if (drawer == null || !(drawer.GetProperty(property) is CFloat cFloat))
+		{
+			return fallback;
+		}
+		return cFloat;
+	}
 
-    // --- Modules -------------------------------------------------------------------------------
+	private static FxModule? Module(IParticleModule module)
+	{
+		if (!(module is CParticleInitializerLifeTime cParticleInitializerLifeTime))
+		{
+			if (!(module is CParticleInitializerPosition cParticleInitializerPosition))
+			{
+				if (!(module is CParticleInitializerSpawnBox cParticleInitializerSpawnBox))
+				{
+					if (!(module is CParticleInitializerSpawnSphere cParticleInitializerSpawnSphere))
+					{
+						if (!(module is CParticleInitializerSpawnCircle cParticleInitializerSpawnCircle))
+						{
+							if (!(module is CParticleInitializerVelocity cParticleInitializerVelocity))
+							{
+								if (!(module is CParticleInitializerVelocitySpread cParticleInitializerVelocitySpread))
+								{
+									if (!(module is CParticleInitializerSize cParticleInitializerSize))
+									{
+										if (!(module is CParticleInitializerRotation cParticleInitializerRotation))
+										{
+											if (!(module is CParticleInitializerRotationRate cParticleInitializerRotationRate))
+											{
+												if (!(module is CParticleInitializerRotation3D cParticleInitializerRotation3D))
+												{
+													if (!(module is CParticleInitializerRotationRate3D cParticleInitializerRotationRate3D))
+													{
+														if (!(module is CParticleInitializerAlpha cParticleInitializerAlpha))
+														{
+															if (!(module is CParticleInitializerColor cParticleInitializerColor))
+															{
+																if (!(module is CParticleModificatorAcceleration cParticleModificatorAcceleration))
+																{
+																	if (!(module is CParticleModificatorDrag cParticleModificatorDrag))
+																	{
+																		if (!(module is CParticleModificatorVelocityOverLife cParticleModificatorVelocityOverLife))
+																		{
+																			if (!(module is CParticleModificatorSizeOverLife cParticleModificatorSizeOverLife))
+																			{
+																				if (!(module is CParticleModificatorAlphaOverLife cParticleModificatorAlphaOverLife))
+																				{
+																					if (!(module is CParticleModificatorColorOverLife cParticleModificatorColorOverLife))
+																					{
+																						if (!(module is CParticleModificatorRotationOverLife cParticleModificatorRotationOverLife))
+																						{
+																							if (!(module is CParticleModificatorRotationRateOverLife cParticleModificatorRotationRateOverLife))
+																							{
+																								if (!(module is CParticleModificatorRotation3DOverLife cParticleModificatorRotation3DOverLife))
+																								{
+																									if (!(module is CParticleModificatorRotationRate3DOverLife cParticleModificatorRotationRate3DOverLife))
+																									{
+																										if (!(module is CParticleModificatorTextureAnimation cParticleModificatorTextureAnimation))
+																										{
+																											if (!(module is CParticleModificatorAlphaByDistance cParticleModificatorAlphaByDistance))
+																											{
+																												if (!(module is CParticleModificatorSizeByDistance cParticleModificatorSizeByDistance))
+																												{
+																													if (!(module is CParticleModificatorAlphaOverEffect))
+																													{
+																														if (!(module is CParticleModificatorVelocityTurbulize cParticleModificatorVelocityTurbulize))
+																														{
+																															if (module is CParticleModificatorNoise cParticleModificatorNoise)
+																															{
+																																return new FxModule
+																																{
+																																	Kind = FxModuleKind.Noise,
+																																	A = Vector(cParticleModificatorNoise.Amplitude?.Chunk),
+																																	B = Vector(cParticleModificatorNoise.Frequency?.Chunk),
+																																	C = Vector(cParticleModificatorNoise.Offset?.Chunk),
+																																	ToPosition = cParticleModificatorNoise.ApplyToPosition,
+																																	Interval = MathF.Max(MathF.Abs(cParticleModificatorNoise.ChangeRate.X), MathF.Max(MathF.Abs(cParticleModificatorNoise.ChangeRate.Y), MathF.Abs(cParticleModificatorNoise.ChangeRate.Z)))
+																																};
+																															}
+																															return null;
+																														}
+																														return new FxModule
+																														{
+																															Kind = FxModuleKind.VelocityTurbulize,
+																															A = Vector(cParticleModificatorVelocityTurbulize.Scale?.Chunk),
+																															B = Float(cParticleModificatorVelocityTurbulize.TimelifeLimit?.Chunk),
+																															Interval = cParticleModificatorVelocityTurbulize.NoiseInterval,
+																															Duration = cParticleModificatorVelocityTurbulize.Duration,
+																															WorldSpace = cParticleModificatorVelocityTurbulize.WorldSpace
+																														};
+																													}
+																													return new FxModule
+																													{
+																														Kind = FxModuleKind.AlphaOverEffect
+																													};
+																												}
+																												return new FxModule
+																												{
+																													Kind = FxModuleKind.SizeByDistance,
+																													Distances = new System.Numerics.Vector4(Float(cParticleModificatorSizeByDistance.NearDistanceRangeStart?.Chunk).A.X, Float(cParticleModificatorSizeByDistance.NearDistanceRangeEnd?.Chunk).A.X, Float(cParticleModificatorSizeByDistance.FarDistanceRangeStart?.Chunk).A.X, Float(cParticleModificatorSizeByDistance.FarDistanceRangeEnd?.Chunk).A.X),
+																													Multipliers = new System.Numerics.Vector2(Float(cParticleModificatorSizeByDistance.NearDistanceSizeMultiplier?.Chunk).A.X, Float(cParticleModificatorSizeByDistance.FarDistanceSizeMultiplier?.Chunk).A.X)
+																												};
+																											}
+																											return new FxModule
+																											{
+																												Kind = FxModuleKind.AlphaByDistance,
+																												Distances = new System.Numerics.Vector4(cParticleModificatorAlphaByDistance.NearBlendDistance.X, cParticleModificatorAlphaByDistance.NearBlendDistance.Y, cParticleModificatorAlphaByDistance.FarBlendDistance.X, cParticleModificatorAlphaByDistance.FarBlendDistance.Y)
+																											};
+																										}
+																										return new FxModule
+																										{
+																											Kind = FxModuleKind.TextureAnimation,
+																											A = Float(cParticleModificatorTextureAnimation.InitialFrame?.Chunk),
+																											B = Float(cParticleModificatorTextureAnimation.AnimationSpeed?.Chunk),
+																											BySpeed = (cParticleModificatorTextureAnimation.AnimationMode.ToString() == "TAM_Speed")
+																										};
+																									}
+																									return new FxModule
+																									{
+																										Kind = FxModuleKind.RotationRate3DOverLife,
+																										A = Vector(cParticleModificatorRotationRate3DOverLife.RotationRate?.Chunk)
+																									};
+																								}
+																								return new FxModule
+																								{
+																									Kind = FxModuleKind.Rotation3DOverLife,
+																									A = Vector(cParticleModificatorRotation3DOverLife.Rotation?.Chunk),
+																									Modulate = cParticleModificatorRotation3DOverLife.Modulate
+																								};
+																							}
+																							return new FxModule
+																							{
+																								Kind = FxModuleKind.RotationRateOverLife,
+																								A = Float(cParticleModificatorRotationRateOverLife.RotationRate?.Chunk),
+																								Modulate = cParticleModificatorRotationRateOverLife.Modulate
+																							};
+																						}
+																						return new FxModule
+																						{
+																							Kind = FxModuleKind.RotationOverLife,
+																							A = Float(cParticleModificatorRotationOverLife.Rotation?.Chunk),
+																							Modulate = cParticleModificatorRotationOverLife.Modulate
+																						};
+																					}
+																					return new FxModule
+																					{
+																						Kind = FxModuleKind.ColorOverLife,
+																						A = Color(cParticleModificatorColorOverLife.Color?.Chunk),
+																						Modulate = cParticleModificatorColorOverLife.Modulate
+																					};
+																				}
+																				return new FxModule
+																				{
+																					Kind = FxModuleKind.AlphaOverLife,
+																					A = Float(cParticleModificatorAlphaOverLife.Alpha?.Chunk),
+																					Modulate = cParticleModificatorAlphaOverLife.Modulate
+																				};
+																			}
+																			return new FxModule
+																			{
+																				Kind = FxModuleKind.SizeOverLife,
+																				A = Vector(cParticleModificatorSizeOverLife.Size?.Chunk),
+																				Scale = cParticleModificatorSizeOverLife.Scale,
+																				Modulate = cParticleModificatorSizeOverLife.Modulate
+																			};
+																		}
+																		return new FxModule
+																		{
+																			Kind = FxModuleKind.VelocityOverLife,
+																			A = Vector(cParticleModificatorVelocityOverLife.Velocity?.Chunk),
+																			Scale = cParticleModificatorVelocityOverLife.Scale,
+																			Modulate = cParticleModificatorVelocityOverLife.Modulate,
+																			Absolute = cParticleModificatorVelocityOverLife.Absolute
+																		};
+																	}
+																	return new FxModule
+																	{
+																		Kind = FxModuleKind.Drag,
+																		A = Float(cParticleModificatorDrag.DragCoefficient?.Chunk),
+																		Scale = cParticleModificatorDrag.Scale
+																	};
+																}
+																return new FxModule
+																{
+																	Kind = FxModuleKind.Acceleration,
+																	A = Vector(cParticleModificatorAcceleration.Direction?.Chunk),
+																	B = Float(cParticleModificatorAcceleration.Scale?.Chunk),
+																	WorldSpace = cParticleModificatorAcceleration.WorldSpace
+																};
+															}
+															return new FxModule
+															{
+																Kind = FxModuleKind.Color,
+																A = Color(cParticleInitializerColor.Color?.Chunk),
+																Seed = cParticleInitializerColor.Seed
+															};
+														}
+														return new FxModule
+														{
+															Kind = FxModuleKind.Alpha,
+															A = Float(cParticleInitializerAlpha.Alpha?.Chunk),
+															Seed = cParticleInitializerAlpha.Seed
+														};
+													}
+													return new FxModule
+													{
+														Kind = FxModuleKind.RotationRate3D,
+														A = Vector(cParticleInitializerRotationRate3D.RotationRate?.Chunk),
+														Seed = cParticleInitializerRotationRate3D.Seed
+													};
+												}
+												return new FxModule
+												{
+													Kind = FxModuleKind.Rotation3D,
+													A = Vector(cParticleInitializerRotation3D.Rotation?.Chunk),
+													Seed = cParticleInitializerRotation3D.Seed
+												};
+											}
+											return new FxModule
+											{
+												Kind = FxModuleKind.RotationRate,
+												A = Float(cParticleInitializerRotationRate.RotationRate?.Chunk),
+												Seed = cParticleInitializerRotationRate.Seed
+											};
+										}
+										return new FxModule
+										{
+											Kind = FxModuleKind.Rotation,
+											A = Float(cParticleInitializerRotation.Rotation?.Chunk),
+											Seed = cParticleInitializerRotation.Seed
+										};
+									}
+									return new FxModule
+									{
+										Kind = FxModuleKind.Size,
+										A = Vector(cParticleInitializerSize.Size?.Chunk),
+										Scale = cParticleInitializerSize.Scale,
+										Seed = cParticleInitializerSize.Seed
+									};
+								}
+								return new FxModule
+								{
+									Kind = FxModuleKind.VelocitySpread,
+									A = Float(cParticleInitializerVelocitySpread.Scale?.Chunk),
+									Seed = cParticleInitializerVelocitySpread.Seed
+								};
+							}
+							return new FxModule
+							{
+								Kind = FxModuleKind.Velocity,
+								A = Vector(cParticleInitializerVelocity.Velocity?.Chunk),
+								Scale = cParticleInitializerVelocity.Scale,
+								WorldSpace = cParticleInitializerVelocity.WorldSpace,
+								Seed = cParticleInitializerVelocity.Seed
+							};
+						}
+						return new FxModule
+						{
+							Kind = FxModuleKind.SpawnCircle,
+							A = Float(cParticleInitializerSpawnCircle.InnerRadius?.Chunk),
+							B = Float(cParticleInitializerSpawnCircle.OuterRadius?.Chunk),
+							SurfaceOnly = cParticleInitializerSpawnCircle.SurfaceOnly,
+							WorldSpace = cParticleInitializerSpawnCircle.WorldSpace,
+							Seed = cParticleInitializerSpawnCircle.Seed,
+							Frame = new Matrix4x4(cParticleInitializerSpawnCircle.SpawnToLocal.X.X, cParticleInitializerSpawnCircle.SpawnToLocal.X.Y, cParticleInitializerSpawnCircle.SpawnToLocal.X.Z, 0f, cParticleInitializerSpawnCircle.SpawnToLocal.Y.X, cParticleInitializerSpawnCircle.SpawnToLocal.Y.Y, cParticleInitializerSpawnCircle.SpawnToLocal.Y.Z, 0f, cParticleInitializerSpawnCircle.SpawnToLocal.Z.X, cParticleInitializerSpawnCircle.SpawnToLocal.Z.Y, cParticleInitializerSpawnCircle.SpawnToLocal.Z.Z, 0f, 0f, 0f, 0f, 1f)
+						};
+					}
+					return new FxModule
+					{
+						Kind = FxModuleKind.SpawnSphere,
+						A = Float(cParticleInitializerSpawnSphere.InnerRadius?.Chunk),
+						B = Float(cParticleInitializerSpawnSphere.OuterRadius?.Chunk),
+						C = Float(cParticleInitializerSpawnSphere.ForceScale?.Chunk),
+						SurfaceOnly = cParticleInitializerSpawnSphere.SurfaceOnly,
+						WorldSpace = cParticleInitializerSpawnSphere.WorldSpace,
+						Outward = cParticleInitializerSpawnSphere.Velocity,
+						Seed = cParticleInitializerSpawnSphere.Seed,
+						Sides = ((int)((((bool)cParticleInitializerSpawnSphere.SpawnPositiveX) ? 1u : 0u) | (uint)(cParticleInitializerSpawnSphere.SpawnNegativeX ? 2 : 0) | (uint)(cParticleInitializerSpawnSphere.SpawnPositiveY ? 4 : 0) | (uint)(cParticleInitializerSpawnSphere.SpawnNegativeY ? 8 : 0) | (uint)(cParticleInitializerSpawnSphere.SpawnPositiveZ ? 16 : 0)) | (cParticleInitializerSpawnSphere.SpawnNegativeZ ? 32 : 0))
+					};
+				}
+				return new FxModule
+				{
+					Kind = FxModuleKind.SpawnBox,
+					A = Vector(cParticleInitializerSpawnBox.Extents?.Chunk),
+					SurfaceOnly = cParticleInitializerSpawnBox.SurfaceOnly,
+					WorldSpace = cParticleInitializerSpawnBox.WorldSpace,
+					Seed = cParticleInitializerSpawnBox.Seed
+				};
+			}
+			return new FxModule
+			{
+				Kind = FxModuleKind.Position,
+				A = Vector(cParticleInitializerPosition.Position?.Chunk),
+				WorldSpace = cParticleInitializerPosition.WorldSpace,
+				Seed = cParticleInitializerPosition.Seed
+			};
+		}
+		return new FxModule
+		{
+			Kind = FxModuleKind.LifeTime,
+			A = Float(cParticleInitializerLifeTime.LifeTime?.Chunk),
+			Seed = cParticleInitializerLifeTime.Seed
+		};
+	}
 
-    private static FxModule? Module(IParticleModule module) => module switch
-    {
-        CParticleInitializerLifeTime m => new() { Kind = FxModuleKind.LifeTime, A = Float(m.LifeTime?.Chunk), Seed = m.Seed },
-        CParticleInitializerPosition m => new() { Kind = FxModuleKind.Position, A = Vector(m.Position?.Chunk), WorldSpace = m.WorldSpace, Seed = m.Seed },
-        CParticleInitializerSpawnBox m => new() { Kind = FxModuleKind.SpawnBox, A = Vector(m.Extents?.Chunk), SurfaceOnly = m.SurfaceOnly, WorldSpace = m.WorldSpace, Seed = m.Seed },
-        CParticleInitializerSpawnSphere m => new()
-        {
-            Kind = FxModuleKind.SpawnSphere, A = Float(m.InnerRadius?.Chunk), B = Float(m.OuterRadius?.Chunk), C = Float(m.ForceScale?.Chunk), SurfaceOnly = m.SurfaceOnly, WorldSpace = m.WorldSpace,
-            Outward = m.Velocity, Seed = m.Seed,
-            Sides = (m.SpawnPositiveX ? 1 : 0) | (m.SpawnNegativeX ? 2 : 0) | (m.SpawnPositiveY ? 4 : 0) | (m.SpawnNegativeY ? 8 : 0) | (m.SpawnPositiveZ ? 16 : 0) | (m.SpawnNegativeZ ? 32 : 0)
-        },
-        CParticleInitializerSpawnCircle m => new()
-        {
-            Kind = FxModuleKind.SpawnCircle, A = Float(m.InnerRadius?.Chunk), B = Float(m.OuterRadius?.Chunk), SurfaceOnly = m.SurfaceOnly, WorldSpace = m.WorldSpace, Seed = m.Seed,
-            Frame = new(m.SpawnToLocal.X.X, m.SpawnToLocal.X.Y, m.SpawnToLocal.X.Z, 0, m.SpawnToLocal.Y.X, m.SpawnToLocal.Y.Y, m.SpawnToLocal.Y.Z, 0, m.SpawnToLocal.Z.X, m.SpawnToLocal.Z.Y, m.SpawnToLocal.Z.Z, 0, 0, 0, 0, 1)
-        },
-        CParticleInitializerVelocity m => new() { Kind = FxModuleKind.Velocity, A = Vector(m.Velocity?.Chunk), Scale = m.Scale, WorldSpace = m.WorldSpace, Seed = m.Seed },
-        CParticleInitializerVelocitySpread m => new() { Kind = FxModuleKind.VelocitySpread, A = Float(m.Scale?.Chunk), Seed = m.Seed },
-        CParticleInitializerSize m => new() { Kind = FxModuleKind.Size, A = Vector(m.Size?.Chunk), Scale = m.Scale, Seed = m.Seed },
-        CParticleInitializerRotation m => new() { Kind = FxModuleKind.Rotation, A = Float(m.Rotation?.Chunk), Seed = m.Seed },
-        CParticleInitializerRotationRate m => new() { Kind = FxModuleKind.RotationRate, A = Float(m.RotationRate?.Chunk), Seed = m.Seed },
-        CParticleInitializerRotation3D m => new() { Kind = FxModuleKind.Rotation3D, A = Vector(m.Rotation?.Chunk), Seed = m.Seed },
-        CParticleInitializerRotationRate3D m => new() { Kind = FxModuleKind.RotationRate3D, A = Vector(m.RotationRate?.Chunk), Seed = m.Seed },
-        CParticleInitializerAlpha m => new() { Kind = FxModuleKind.Alpha, A = Float(m.Alpha?.Chunk), Seed = m.Seed },
-        CParticleInitializerColor m => new() { Kind = FxModuleKind.Color, A = Color(m.Color?.Chunk), Seed = m.Seed },
-        CParticleModificatorAcceleration m => new() { Kind = FxModuleKind.Acceleration, A = Vector(m.Direction?.Chunk), B = Float(m.Scale?.Chunk), WorldSpace = m.WorldSpace },
-        CParticleModificatorDrag m => new() { Kind = FxModuleKind.Drag, A = Float(m.DragCoefficient?.Chunk), Scale = m.Scale },
-        CParticleModificatorVelocityOverLife m => new() { Kind = FxModuleKind.VelocityOverLife, A = Vector(m.Velocity?.Chunk), Scale = m.Scale, Modulate = m.Modulate, Absolute = m.Absolute },
-        CParticleModificatorSizeOverLife m => new() { Kind = FxModuleKind.SizeOverLife, A = Vector(m.Size?.Chunk), Scale = m.Scale, Modulate = m.Modulate },
-        CParticleModificatorAlphaOverLife m => new() { Kind = FxModuleKind.AlphaOverLife, A = Float(m.Alpha?.Chunk), Modulate = m.Modulate },
-        CParticleModificatorColorOverLife m => new() { Kind = FxModuleKind.ColorOverLife, A = Color(m.Color?.Chunk), Modulate = m.Modulate },
-        CParticleModificatorRotationOverLife m => new() { Kind = FxModuleKind.RotationOverLife, A = Float(m.Rotation?.Chunk), Modulate = m.Modulate },
-        CParticleModificatorRotationRateOverLife m => new() { Kind = FxModuleKind.RotationRateOverLife, A = Float(m.RotationRate?.Chunk), Modulate = m.Modulate },
-        CParticleModificatorRotation3DOverLife m => new() { Kind = FxModuleKind.Rotation3DOverLife, A = Vector(m.Rotation?.Chunk), Modulate = m.Modulate },
-        CParticleModificatorRotationRate3DOverLife m => new() { Kind = FxModuleKind.RotationRate3DOverLife, A = Vector(m.RotationRate?.Chunk) },
-        CParticleModificatorTextureAnimation m => new() { Kind = FxModuleKind.TextureAnimation, A = Float(m.InitialFrame?.Chunk), B = Float(m.AnimationSpeed?.Chunk), BySpeed = m.AnimationMode.ToString() == "TAM_Speed" },
-        CParticleModificatorAlphaByDistance m => new() { Kind = FxModuleKind.AlphaByDistance, Distances = new(m.NearBlendDistance.X, m.NearBlendDistance.Y, m.FarBlendDistance.X, m.FarBlendDistance.Y) },
-        CParticleModificatorSizeByDistance m => new()
-        {
-            Kind = FxModuleKind.SizeByDistance,
-            Distances = new(Float(m.NearDistanceRangeStart?.Chunk).A.X, Float(m.NearDistanceRangeEnd?.Chunk).A.X, Float(m.FarDistanceRangeStart?.Chunk).A.X, Float(m.FarDistanceRangeEnd?.Chunk).A.X),
-            Multipliers = new(Float(m.NearDistanceSizeMultiplier?.Chunk).A.X, Float(m.FarDistanceSizeMultiplier?.Chunk).A.X)
-        },
-        CParticleModificatorAlphaOverEffect => new() { Kind = FxModuleKind.AlphaOverEffect },
-        CParticleModificatorVelocityTurbulize m => new() { Kind = FxModuleKind.VelocityTurbulize, A = Vector(m.Scale?.Chunk), B = Float(m.TimelifeLimit?.Chunk), Interval = m.NoiseInterval, Duration = m.Duration, WorldSpace = m.WorldSpace },
-        CParticleModificatorNoise m => new()
-        {
-            Kind = FxModuleKind.Noise, A = Vector(m.Amplitude?.Chunk), B = Vector(m.Frequency?.Chunk), C = Vector(m.Offset?.Chunk), ToPosition = m.ApplyToPosition,
-            Interval = MathF.Max(MathF.Abs(m.ChangeRate.X), MathF.Max(MathF.Abs(m.ChangeRate.Y), MathF.Abs(m.ChangeRate.Z)))
-        },
-        _ => null   // collisions, forces, orbits, events: not played
-    };
+	public static FxValue Float(IEvaluatorFloat? evaluator)
+	{
+		if (!(evaluator is CEvaluatorFloatConst cEvaluatorFloatConst))
+		{
+			if (!(evaluator is CEvaluatorFloatRandomUniform cEvaluatorFloatRandomUniform))
+			{
+				if (!(evaluator is CEvaluatorFloatStartEnd cEvaluatorFloatStartEnd))
+				{
+					if (evaluator is CEvaluatorFloatCurve cEvaluatorFloatCurve)
+					{
+						return Curve(cEvaluatorFloatCurve.Curves, 1);
+					}
+					return FxValue.Zero;
+				}
+				return new FxValue
+				{
+					Kind = FxValue.Mode.StartEnd,
+					A = new System.Numerics.Vector4(cEvaluatorFloatStartEnd.Start),
+					B = new System.Numerics.Vector4(cEvaluatorFloatStartEnd.End)
+				};
+			}
+			return new FxValue
+			{
+				Kind = FxValue.Mode.Random,
+				A = new System.Numerics.Vector4(cEvaluatorFloatRandomUniform.Min),
+				B = new System.Numerics.Vector4(cEvaluatorFloatRandomUniform.Max),
+				PerChannel = false
+			};
+		}
+		return FxValue.Constant(cEvaluatorFloatConst.Value);
+	}
 
-    // --- Evaluators ----------------------------------------------------------------------------
+	public static FxValue Vector(IEvaluatorVector? evaluator)
+	{
+		if (!(evaluator is CEvaluatorVectorConst cEvaluatorVectorConst))
+		{
+			if (!(evaluator is CEvaluatorVectorRandomUniform cEvaluatorVectorRandomUniform))
+			{
+				if (!(evaluator is CEvaluatorVectorStartEnd cEvaluatorVectorStartEnd))
+				{
+					if (!(evaluator is CEvaluatorVectorCurve cEvaluatorVectorCurve))
+					{
+						if (evaluator is CEvaluatorVectorMultiCurve cEvaluatorVectorMultiCurve)
+						{
+							return With(MultiCurve(cEvaluatorVectorMultiCurve.Curves), Axes(cEvaluatorVectorMultiCurve.FreeAxes), cEvaluatorVectorMultiCurve.Spill);
+						}
+						return FxValue.Zero;
+					}
+					return With(Curve(cEvaluatorVectorCurve.Curves, 4), Axes(cEvaluatorVectorCurve.FreeAxes), cEvaluatorVectorCurve.Spill);
+				}
+				return new FxValue
+				{
+					Kind = FxValue.Mode.StartEnd,
+					A = V(cEvaluatorVectorStartEnd.Start),
+					B = V(cEvaluatorVectorStartEnd.End),
+					FreeAxes = Axes(cEvaluatorVectorStartEnd.FreeAxes),
+					Spill = cEvaluatorVectorStartEnd.Spill
+				};
+			}
+			return new FxValue
+			{
+				Kind = FxValue.Mode.Random,
+				A = V(cEvaluatorVectorRandomUniform.Min),
+				B = V(cEvaluatorVectorRandomUniform.Max),
+				FreeAxes = Axes(cEvaluatorVectorRandomUniform.FreeAxes),
+				Spill = cEvaluatorVectorRandomUniform.Spill,
+				LockX = cEvaluatorVectorRandomUniform.LockX,
+				LockY = cEvaluatorVectorRandomUniform.LockY,
+				LockZ = cEvaluatorVectorRandomUniform.LockZ,
+				LockW = cEvaluatorVectorRandomUniform.LockW
+			};
+		}
+		return new FxValue
+		{
+			Kind = FxValue.Mode.Constant,
+			A = V(cEvaluatorVectorConst.Value),
+			FreeAxes = Axes(cEvaluatorVectorConst.FreeAxes),
+			Spill = cEvaluatorVectorConst.Spill
+		};
+	}
 
-    public static FxValue Float(IEvaluatorFloat? evaluator) => evaluator switch
-    {
-        CEvaluatorFloatConst c => FxValue.Constant((float)c.Value),
-        CEvaluatorFloatRandomUniform r => new() { Kind = FxValue.Mode.Random, A = new((float)r.Min), B = new((float)r.Max), PerChannel = false },
-        CEvaluatorFloatStartEnd s => new() { Kind = FxValue.Mode.StartEnd, A = new((float)s.Start), B = new((float)s.End) },
-        CEvaluatorFloatCurve c => Curve(c.Curves, 1),
-        _ => FxValue.Zero
-    };
+	public static FxValue Color(IEvaluatorColor? evaluator)
+	{
+		if (!(evaluator is CEvaluatorColorConst cEvaluatorColorConst))
+		{
+			if (!(evaluator is CEvaluatorColorRandom cEvaluatorColorRandom))
+			{
+				if (!(evaluator is CEvaluatorColorStartEnd cEvaluatorColorStartEnd))
+				{
+					if (!(evaluator is CEvaluatorColorCurve cEvaluatorColorCurve))
+					{
+						if (evaluator is CEvaluatorColorMultiCurve cEvaluatorColorMultiCurve)
+						{
+							return MultiCurve(cEvaluatorColorMultiCurve.Curves);
+						}
+						return FxValue.One;
+					}
+					return Curve(cEvaluatorColorCurve.Curves, 4);
+				}
+				return new FxValue
+				{
+					Kind = FxValue.Mode.StartEnd,
+					A = C(cEvaluatorColorStartEnd.Start),
+					B = C(cEvaluatorColorStartEnd.End)
+				};
+			}
+			return new FxValue
+			{
+				Kind = FxValue.Mode.Random,
+				A = C(cEvaluatorColorRandom.Min),
+				B = C(cEvaluatorColorRandom.Max),
+				PerChannel = cEvaluatorColorRandom.RandomPerChannel
+			};
+		}
+		return FxValue.Constant(C(cEvaluatorColorConst.Value));
+	}
 
-    public static FxValue Vector(IEvaluatorVector? evaluator) => evaluator switch
-    {
-        CEvaluatorVectorConst c => new() { Kind = FxValue.Mode.Constant, A = V(c.Value), FreeAxes = Axes(c.FreeAxes), Spill = c.Spill },
-        CEvaluatorVectorRandomUniform r => new()
-        {
-            Kind = FxValue.Mode.Random, A = V(r.Min), B = V(r.Max), FreeAxes = Axes(r.FreeAxes), Spill = r.Spill, LockX = r.LockX, LockY = r.LockY, LockZ = r.LockZ, LockW = r.LockW
-        },
-        CEvaluatorVectorStartEnd s => new() { Kind = FxValue.Mode.StartEnd, A = V(s.Start), B = V(s.End), FreeAxes = Axes(s.FreeAxes), Spill = s.Spill },
-        CEvaluatorVectorCurve c => With(Curve(c.Curves, 4), Axes(c.FreeAxes), c.Spill),
-        CEvaluatorVectorMultiCurve c => With(MultiCurve(c.Curves), Axes(c.FreeAxes), c.Spill),
-        _ => FxValue.Zero
-    };
+	private static FxValue With(FxValue value, int axes, bool spill)
+	{
+		return new FxValue
+		{
+			Kind = value.Kind,
+			A = value.A,
+			B = value.B,
+			Times = value.Times,
+			Values = value.Values,
+			FreeAxes = axes,
+			Spill = spill
+		};
+	}
 
-    // Colors: 0..1 per channel; only their red, green and blue reach the particles.
-    public static FxValue Color(IEvaluatorColor? evaluator) => evaluator switch
-    {
-        CEvaluatorColorConst c => FxValue.Constant(C(c.Value)),
-        CEvaluatorColorRandom r => new() { Kind = FxValue.Mode.Random, A = C(r.Min), B = C(r.Max), PerChannel = r.RandomPerChannel },
-        CEvaluatorColorStartEnd s => new() { Kind = FxValue.Mode.StartEnd, A = C(s.Start), B = C(s.End) },
-        CEvaluatorColorCurve c => Curve(c.Curves, 4),
-        CEvaluatorColorMultiCurve c => MultiCurve(c.Curves),
-        _ => FxValue.One
-    };
+	private static int Axes(Enum free)
+	{
+		return free.ToString() switch
+		{
+			"FVA_One" => 1, 
+			"FVA_Two" => 2, 
+			"FVA_Three" => 3, 
+			_ => 4, 
+		};
+	}
 
-    private static FxValue With(FxValue value, int axes, bool spill) => new()
-    {
-        Kind = value.Kind, A = value.A, B = value.B, Times = value.Times, Values = value.Values, FreeAxes = axes, Spill = spill
-    };
+	private static System.Numerics.Vector4 V(WolvenKit.RED4.Types.Vector4 v)
+	{
+		return new System.Numerics.Vector4(v.X, v.Y, v.Z, v.W);
+	}
 
-    private static int Axes(Enum free) => free.ToString() switch { "FVA_One" => 1, "FVA_Two" => 2, "FVA_Three" => 3, _ => 4 };
-    private static Vector4 V(WolvenKit.RED4.Types.Vector4 v) => new(v.X, v.Y, v.Z, v.W);
-    private static Vector4 C(CColor c) => new(c.Red / 255f, c.Green / 255f, c.Blue / 255f, c.Alpha / 255f);
+	private static System.Numerics.Vector4 C(CColor c)
+	{
+		return new System.Numerics.Vector4((float)(int)(byte)c.Red / 255f, (float)(int)(byte)c.Green / 255f, (float)(int)(byte)c.Blue / 255f, (float)(int)(byte)c.Alpha / 255f);
+	}
 
-    // A keyed curve: its points in time order; every channel shares the keys.
-    private static FxValue Curve(IEnumerable? points, int channels)
-    {
-        if (points is null) return channels == 1 ? FxValue.Zero : FxValue.Constant(Vector4.Zero);
-        var keys = new List<(float Time, Vector4 Value)>();
-        foreach (var item in points)
-        {
-            if (item is not IRedCurvePoint point) continue;
-            Vector4 value = point.GetValue() switch
-            {
-                CFloat f => new((float)f), WolvenKit.RED4.Types.Vector4 v => V(v), WolvenKit.RED4.Types.Vector3 v => new(v.X, v.Y, v.Z, 0),
-                HDRColor h => new(h.Red, h.Green, h.Blue, h.Alpha), CColor c => C(c), _ => default
-            };
-            keys.Add(((float)point.GetPoint(), value));
-        }
-        if (keys.Count == 0) return FxValue.Zero;
-        keys.Sort((a, b) => a.Time.CompareTo(b.Time));
-        if (keys.Count == 1) return FxValue.Constant(keys[0].Value);
-        var times = keys.Select(k => k.Time).ToArray();
-        var values = new float[channels][];
-        for (int c = 0; c < channels; c++) values[c] = keys.Select(k => c switch { 0 => k.Value.X, 1 => k.Value.Y, 2 => k.Value.Z, _ => k.Value.W }).ToArray();
-        return new() { Kind = FxValue.Mode.Curve, Times = Enumerable.Repeat(times, channels).ToArray(), Values = values, FreeAxes = channels == 1 ? 1 : 4 };
-    }
+	private static FxValue Curve(IEnumerable? points, int channels)
+	{
+		if (points == null)
+		{
+			if (channels != 1)
+			{
+				return FxValue.Constant(System.Numerics.Vector4.Zero);
+			}
+			return FxValue.Zero;
+		}
+		List<(float, System.Numerics.Vector4)> list = new List<(float, System.Numerics.Vector4)>();
+		foreach (object point in points)
+		{
+			if (point is IRedCurvePoint redCurvePoint)
+			{
+				IRedType value = redCurvePoint.GetValue();
+				System.Numerics.Vector4 vector;
+				if (value is CFloat cFloat)
+				{
+					vector = new System.Numerics.Vector4(cFloat);
+				}
+				else if (value is WolvenKit.RED4.Types.Vector4 v)
+				{
+					vector = V(v);
+				}
+				else if (value is WolvenKit.RED4.Types.Vector3 vector2)
+				{
+					vector = new System.Numerics.Vector4(vector2.X, vector2.Y, vector2.Z, 0f);
+				}
+				else if (value is HDRColor hDRColor)
+				{
+					vector = new System.Numerics.Vector4(hDRColor.Red, hDRColor.Green, hDRColor.Blue, hDRColor.Alpha);
+				}
+				else
+				{
+					vector = ((!(value is CColor c)) ? default(System.Numerics.Vector4) : C(c));
+				}
+				System.Numerics.Vector4 item = vector;
+				list.Add((redCurvePoint.GetPoint(), item));
+			}
+		}
+		if (list.Count == 0)
+		{
+			return FxValue.Zero;
+		}
+		list.Sort(((float Time, System.Numerics.Vector4 Value) a, (float Time, System.Numerics.Vector4 Value) b) => a.Time.CompareTo(b.Time));
+		if (list.Count == 1)
+		{
+			return FxValue.Constant(list[0].Item2);
+		}
+		float[] element = list.Select(((float Time, System.Numerics.Vector4 Value) k) => k.Time).ToArray();
+		float[][] array = new float[channels][];
+		int c2;
+		for (c2 = 0; c2 < channels; c2++)
+		{
+			array[c2] = list.Select(((float Time, System.Numerics.Vector4 Value) k) => c2 switch
+			{
+				0 => k.Value.X, 
+				1 => k.Value.Y, 
+				2 => k.Value.Z, 
+				_ => k.Value.W, 
+			}).ToArray();
+		}
+		return new FxValue
+		{
+			Kind = FxValue.Mode.Curve,
+			Times = Enumerable.Repeat(element, channels).ToArray(),
+			Values = array,
+			FreeAxes = ((channels == 1) ? 1 : 4)
+		};
+	}
 
-    // A multi-channel curve's buffer: per channel a key count and the offsets of its times and
-    // of its values, then the floats. Keys are read as straight segments: curved kinds (Bezier,
-    // Hermite) keep their control values beside each key, of which the first is the key's own.
-    private static FxValue MultiCurve(IRedMultiChannelCurve? curve)
-    {
-        if (curve is null) return FxValue.Zero;
-        var data = curve.Data; int channels = (int)Math.Min(curve.NumChannels, 4u);
-        if (data is null || channels == 0 || data.Length < channels * 12) return FxValue.Zero;
-        var times = new float[channels][]; var values = new float[channels][];
-        var offsets = new List<int> { data.Length };
-        for (int c = 0; c < (int)curve.NumChannels && c * 12 + 12 <= data.Length; c++)
-        { offsets.Add(BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(c * 12 + 4))); offsets.Add(BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(c * 12 + 8))); }
-        offsets.Sort();
-        for (int c = 0; c < channels; c++)
-        {
-            int count = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(c * 12)), timeAt = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(c * 12 + 4)), valueAt = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(c * 12 + 8));
-            if (count <= 0 || count > 4096 || timeAt < 0 || valueAt < 0 || timeAt + 4 * count > data.Length) { times[c] = [0]; values[c] = [0]; continue; }
-            int next = offsets.First(o => o > valueAt), stride = Math.Max(1, (next - valueAt) / 4 / count);
-            times[c] = new float[count]; values[c] = new float[count];
-            for (int i = 0; i < count; i++)
-            {
-                times[c][i] = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(timeAt + 4 * i));
-                int at = valueAt + 4 * i * stride;
-                values[c][i] = at + 4 <= data.Length ? BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(at)) : 0;
-            }
-        }
-        return new() { Kind = FxValue.Mode.Curve, Times = times, Values = values };
-    }
+	private static FxValue MultiCurve(IRedMultiChannelCurve? curve)
+	{
+		if (curve == null)
+		{
+			return FxValue.Zero;
+		}
+		byte[] data = curve.Data;
+		int num = (int)Math.Min(curve.NumChannels, 4u);
+		if (data == null || num == 0 || data.Length < num * 12)
+		{
+			return FxValue.Zero;
+		}
+		float[][] array = new float[num][];
+		float[][] array2 = new float[num][];
+		List<int> list = new List<int> { data.Length };
+		for (int i = 0; i < (int)curve.NumChannels && i * 12 + 12 <= data.Length; i++)
+		{
+			list.Add(BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(i * 12 + 4)));
+			list.Add(BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(i * 12 + 8)));
+		}
+		list.Sort();
+		for (int j = 0; j < num; j++)
+		{
+			int num2 = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(j * 12));
+			int num3 = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(j * 12 + 4));
+			int valueAt = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(j * 12 + 8));
+			if (num2 <= 0 || num2 > 4096 || num3 < 0 || valueAt < 0 || num3 + 4 * num2 > data.Length)
+			{
+				array[j] = new float[1];
+				array2[j] = new float[1];
+				continue;
+			}
+			int num4 = list.First((int o) => o > valueAt);
+			int num5 = Math.Max(1, (num4 - valueAt) / 4 / num2);
+			array[j] = new float[num2];
+			array2[j] = new float[num2];
+			for (int num6 = 0; num6 < num2; num6++)
+			{
+				array[j][num6] = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(num3 + 4 * num6));
+				int num7 = valueAt + 4 * num6 * num5;
+				array2[j][num6] = ((num7 + 4 <= data.Length) ? BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(num7)) : 0f);
+			}
+		}
+		return new FxValue
+		{
+			Kind = FxValue.Mode.Curve,
+			Times = array,
+			Values = array2
+		};
+	}
 
-    // --- Materials -----------------------------------------------------------------------------
+	private static FxMaterial Material(CParticleEmitter e, FxDrawer drawer, Func<string, CMaterialInstance?>? instances)
+	{
+		List<CMaterialInstance> list = new List<CMaterialInstance>();
+		string text = e.Material.DepotPath.GetResolvedText() ?? "";
+		if (e.LocalMaterialInstance?.Chunk is CMaterialInstance cMaterialInstance)
+		{
+			list.Add(cMaterialInstance);
+			text = cMaterialInstance.BaseMaterial.DepotPath.GetResolvedText() ?? text;
+		}
+		for (int i = 0; i < 6; i++)
+		{
+			if (!text.EndsWith(".mi", StringComparison.OrdinalIgnoreCase))
+			{
+				break;
+			}
+			CMaterialInstance cMaterialInstance2 = instances?.Invoke(text);
+			if (cMaterialInstance2 == null)
+			{
+				break;
+			}
+			list.Add(cMaterialInstance2);
+			text = cMaterialInstance2.BaseMaterial.DepotPath.GetResolvedText() ?? "";
+		}
+		string text2 = Path.GetFileNameWithoutExtension(text).ToLowerInvariant();
+		FxShader fxShader;
+		if (drawer == FxDrawer.Mesh)
+		{
+			fxShader = (text2.StartsWith("metal_base", StringComparison.Ordinal) ? FxShader.Mesh : FxShader.Unsupported);
+		}
+		else
+		{
+			FxShader fxShader2;
+			switch (text2)
+			{
+			case "blackbodyradiation_distant":
+			case "blackbodyradiation":
+			case "blackbodyradiation_notxaa":
+			case "balckbodyradiation_v2":
+			case "blackbody_lit":
+			case "blackbody_simple":
+				fxShader2 = FxShader.Blackbody;
+				break;
+			case "particles_generic_expanded":
+			case "particles_generic":
+				fxShader2 = FxShader.Generic;
+				break;
+			default:
+				fxShader2 = FxShader.Unsupported;
+				break;
+			}
+			fxShader = fxShader2;
+		}
+		FxShader shader = fxShader;
+		FxMaterial fxMaterial = new FxMaterial
+		{
+			Shader = shader,
+			Template = text
+		};
+		for (int num = list.Count - 1; num >= 0; num--)
+		{
+			foreach (CKeyValuePair value2 in list[num].Values)
+			{
+				string key = value2.Key.ToString() ?? "";
+				IRedType value = value2.Value;
+				if (!(value is CFloat cFloat))
+				{
+					if (!(value is CColor c))
+					{
+						if (!(value is WolvenKit.RED4.Types.Vector4 v))
+						{
+							if (value is IRedResourceReference { DepotPath: var depotPath })
+							{
+								string resolvedText = depotPath.GetResolvedText();
+								if (resolvedText != null && resolvedText.Length > 0)
+								{
+									fxMaterial.Textures[key] = resolvedText;
+								}
+							}
+						}
+						else
+						{
+							fxMaterial.Vectors[key] = V(v);
+						}
+					}
+					else
+					{
+						fxMaterial.Vectors[key] = C(c);
+					}
+				}
+				else
+				{
+					fxMaterial.Scalars[key] = cFloat;
+				}
+			}
+		}
+		return fxMaterial;
+	}
 
-    // The emitter's own material instance over what it derives from (instances first, then templates).
-    private static FxMaterial Material(CParticleEmitter e, FxDrawer drawer, Func<string, CMaterialInstance?>? instances)
-    {
-        var chain = new List<CMaterialInstance>();
-        string template = e.Material.DepotPath.GetResolvedText() ?? "";
-        if (e.LocalMaterialInstance?.Chunk is CMaterialInstance local) { chain.Add(local); template = local.BaseMaterial.DepotPath.GetResolvedText() ?? template; }
-        for (int depth = 0; depth < 6 && template.EndsWith(".mi", StringComparison.OrdinalIgnoreCase) && instances?.Invoke(template) is { } parent; depth++)
-        { chain.Add(parent); template = parent.BaseMaterial.DepotPath.GetResolvedText() ?? ""; }
-        string name = System.IO.Path.GetFileNameWithoutExtension(template).ToLowerInvariant();
-        // Only the templates whose shaders the renderer ports (and their variants with the same
-        // parameters); the others (lightning, liquids, heat haze, holograms...) are not drawn.
-        // Mesh particles: the solid ones (debris, on the game's metal_base surfaces). Meshes worn by
-        // lightning, holograms, glass or particle shaders are not solid things: left out.
-        var shader = drawer == FxDrawer.Mesh ? (name.StartsWith("metal_base", StringComparison.Ordinal) ? FxShader.Mesh : FxShader.Unsupported) : name switch
-        {
-            "blackbodyradiation" or "blackbodyradiation_notxaa" or "blackbodyradiation_distant" or "balckbodyradiation_v2" or "blackbody_lit" or "blackbody_simple" => FxShader.Blackbody,
-            "particles_generic" or "particles_generic_expanded" => FxShader.Generic,
-            _ => FxShader.Unsupported
-        };
-        var material = new FxMaterial { Shader = shader, Template = template };
-        for (int i = chain.Count - 1; i >= 0; i--)
-            foreach (var pair in chain[i].Values)
-            {
-                string key = pair.Key.ToString() ?? "";
-                switch (pair.Value)
-                {
-                    case CFloat f: material.Scalars[key] = f; break;
-                    case CColor c: material.Vectors[key] = C(c); break;
-                    case WolvenKit.RED4.Types.Vector4 v: material.Vectors[key] = V(v); break;
-                    case IRedResourceReference reference when reference.DepotPath.GetResolvedText() is { Length: > 0 } path: material.Textures[key] = path; break;
-                }
-            }
-        return material;
-    }
+	public static FxEffect ReadEffect(worldEffect effect, string path)
+	{
+		List<FxEffectParticles> list = new List<FxEffectParticles>();
+		List<FxEffectSound> list2 = new List<FxEffectSound>();
+		List<FxEffectLight> list3 = new List<FxEffectLight>();
+		SortedSet<string> sortedSet = new SortedSet<string>(StringComparer.Ordinal);
+		List<effectTrackItem> items = new List<effectTrackItem>();
+		Walk(effect.TrackRoot?.Chunk);
+		if (items.Count == 0)
+		{
+			foreach (CHandle<effectTrackItem> @event in effect.Events)
+			{
+				effectTrackItem chunk = @event.Chunk;
+				if (chunk != null)
+				{
+					items.Add(chunk);
+				}
+			}
+		}
+		foreach (effectTrackItem item in items)
+		{
+			effectTrackItem effectTrackItem2 = item;
+			if (!(effectTrackItem2 is effectTrackItemParticles { ParticleSystem: { DepotPath: var depotPath } } effectTrackItemParticles2))
+			{
+				if (!(effectTrackItem2 is effectTrackItemSound { EventName: var eventName } effectTrackItemSound2))
+				{
+					if (effectTrackItem2 is effectTrackItemPointLight effectTrackItemPointLight2)
+					{
+						list3.Add(new FxEffectLight
+						{
+							Begin = Math.Max(0f, effectTrackItemPointLight2.TimeBegin),
+							Duration = Math.Max(0f, effectTrackItemPointLight2.TimeDuration),
+							Offset = new System.Numerics.Vector3(effectTrackItemPointLight2.Offset.X, effectTrackItemPointLight2.Offset.Y, effectTrackItemPointLight2.Offset.Z),
+							Color = new System.Numerics.Vector3((float)(int)(byte)effectTrackItemPointLight2.Color.Red / 255f, (float)(int)(byte)effectTrackItemPointLight2.Color.Green / 255f, (float)(int)(byte)effectTrackItemPointLight2.Color.Blue / 255f),
+							Radius = Float(effectTrackItemPointLight2.Radius.Evaluator?.Chunk, 1f),
+							Intensity = Float(effectTrackItemPointLight2.Intensity.Evaluator?.Chunk, 1f),
+							Ev = effectTrackItemPointLight2.EV
+						});
+						continue;
+					}
+					if (effectTrackItem2 is effectTrackItemLoopMarker)
+					{
+						continue;
+					}
+				}
+				else
+				{
+					string text = eventName.ToString();
+					if (text != null && text.Length > 0 && text != "None")
+					{
+						list2.Add(new FxEffectSound
+						{
+							Event = text,
+							Begin = Math.Max(0f, effectTrackItemSound2.TimeBegin)
+						});
+						continue;
+					}
+				}
+			}
+			else
+			{
+				string resolvedText = depotPath.GetResolvedText();
+				if (resolvedText != null && resolvedText.Length > 0)
+				{
+					list.Add(new FxEffectParticles
+					{
+						System = resolvedText,
+						Begin = Math.Max(0f, effectTrackItemParticles2.TimeBegin),
+						Duration = Math.Max(0f, effectTrackItemParticles2.TimeDuration),
+						EmissionScale = Float(effectTrackItemParticles2.EmissionScale.Evaluator?.Chunk, 1f),
+						Alpha = Float(effectTrackItemParticles2.Alpha.Evaluator?.Chunk, 1f),
+						Size = Float(effectTrackItemParticles2.Size.Evaluator?.Chunk, 1f),
+						Velocity = Float(effectTrackItemParticles2.Velocity.Evaluator?.Chunk, 1f)
+					});
+					continue;
+				}
+			}
+			sortedSet.Add(item.GetType().Name.Replace("effectTrackItem", ""));
+		}
+		(float, float)? loop = ((effect.EffectLoops.Count > 0 && (float)effect.EffectLoops[0].EndTime > (float)effect.EffectLoops[0].StartTime) ? new (float, float)?((Math.Max(0f, effect.EffectLoops[0].StartTime), effect.EffectLoops[0].EndTime)) : (((float, float)?)null));
+		return new FxEffect
+		{
+			Path = path,
+			Length = Math.Max(effect.Length, 0.01f),
+			Loop = loop,
+			Particles = list.ToArray(),
+			Sounds = list2.ToArray(),
+			Lights = list3.ToArray(),
+			Skipped = sortedSet.ToArray()
+		};
+		void Walk(effectTrackBase? track)
+		{
+			if (track is effectTrackGroup effectTrackGroup2)
+			{
+				{
+					foreach (CHandle<effectTrackBase> childTrack in effectTrackGroup2.Tracks)
+					{
+						Walk(childTrack.Chunk);
+					}
+					return;
+				}
+			}
+			if (!(track is effectTrack effectTrack2))
+			{
+				return;
+			}
+			foreach (CHandle<effectTrackItem> item2 in effectTrack2.Items)
+			{
+				effectTrackItem chunk2 = item2.Chunk;
+				if (chunk2 != null)
+				{
+					items.Add(chunk2);
+				}
+			}
+		}
+	}
 
-    // --- Effects -------------------------------------------------------------------------------
-
-    public static FxEffect ReadEffect(worldEffect effect, string path)
-    {
-        var particles = new List<FxEffectParticles>(); var sounds = new List<FxEffectSound>(); var lights = new List<FxEffectLight>(); var skipped = new SortedSet<string>(StringComparer.Ordinal);
-        var items = new List<effectTrackItem>();
-        void Walk(effectTrackBase? track)
-        {
-            switch (track)
-            {
-                case effectTrackGroup group: foreach (var child in group.Tracks) Walk(child.Chunk); break;
-                case effectTrack leaf: foreach (var item in leaf.Items) if (item.Chunk is { } i) items.Add(i); break;
-            }
-        }
-        Walk(effect.TrackRoot?.Chunk);
-        if (items.Count == 0) foreach (var item in effect.Events) if (item.Chunk is { } i) items.Add(i);
-        foreach (var item in items)
-        {
-            switch (item)
-            {
-                case effectTrackItemParticles p when p.ParticleSystem.DepotPath.GetResolvedText() is { Length: > 0 } system:
-                    particles.Add(new()
-                    {
-                        System = system, Begin = Math.Max(0, p.TimeBegin), Duration = Math.Max(0, p.TimeDuration),
-                        EmissionScale = Float(p.EmissionScale.Evaluator?.Chunk, 1), Alpha = Float(p.Alpha.Evaluator?.Chunk, 1), Size = Float(p.Size.Evaluator?.Chunk, 1), Velocity = Float(p.Velocity.Evaluator?.Chunk, 1)
-                    });
-                    break;
-                case effectTrackItemSound s when s.EventName.ToString() is { Length: > 0 } name && name != "None":
-                    sounds.Add(new() { Event = name, Begin = Math.Max(0, s.TimeBegin) }); break;
-                case effectTrackItemPointLight l:
-                    lights.Add(new()
-                    {
-                        Begin = Math.Max(0, l.TimeBegin), Duration = Math.Max(0, l.TimeDuration), Offset = new(l.Offset.X, l.Offset.Y, l.Offset.Z),
-                        Color = new(l.Color.Red / 255f, l.Color.Green / 255f, l.Color.Blue / 255f), Radius = Float(l.Radius.Evaluator?.Chunk, 1), Intensity = Float(l.Intensity.Evaluator?.Chunk, 1), Ev = l.EV
-                    });
-                    break;
-                case effectTrackItemLoopMarker: break;
-                default: skipped.Add(item.GetType().Name.Replace("effectTrackItem", "")); break;
-            }
-        }
-        (float, float)? loop = effect.EffectLoops.Count > 0 && effect.EffectLoops[0].EndTime > effect.EffectLoops[0].StartTime
-            ? (Math.Max(0, effect.EffectLoops[0].StartTime), effect.EffectLoops[0].EndTime) : null;
-        return new FxEffect
-        {
-            Path = path, Length = Math.Max(effect.Length, 1e-2f), Loop = loop, Particles = particles.ToArray(), Sounds = sounds.ToArray(), Lights = lights.ToArray(), Skipped = skipped.ToArray()
-        };
-    }
-
-    private static FxValue Float(IEvaluatorFloat? evaluator, float fallback) => evaluator is null ? FxValue.Constant(fallback) : Float(evaluator);
+	private static FxValue Float(IEvaluatorFloat? evaluator, float fallback)
+	{
+		if (evaluator != null)
+		{
+			return Float(evaluator);
+		}
+		return FxValue.Constant(fallback);
+	}
 }

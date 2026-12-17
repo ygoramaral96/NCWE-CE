@@ -1,404 +1,660 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Numerics;
 using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using NCWE.Core;
-using LoggerVerbosity = WolvenKit.Common.LoggerVerbosity;
+using NCWE.Core.MeshEditing;
+using NCWE.Formats.CustomMeshes;
+using WolvenKit.Common;
 using WolvenKit.Common.FNV1A;
 using WolvenKit.Common.Services;
 using WolvenKit.Core.Interfaces;
+using WolvenKit.RED4.Archive;
 using WolvenKit.RED4.Archive.Buffer;
 using WolvenKit.RED4.Archive.CR2W;
 using WolvenKit.RED4.Archive.IO;
 using WolvenKit.RED4.Types;
-using Vector3 = System.Numerics.Vector3;
 
 namespace NCWE.Formats;
 
-public sealed record ExportMeshInfo(MeshReference Reference, Bounds3 ViewBounds, string Fingerprint, string SourceArchive);
-public sealed record GeneratedResource(string Path, CR2WFile File);
-public sealed record PackedResource(string Path, ulong Hash, string Sha256, long Bytes);
-public sealed record AuthoredResourceLocation(string ObjectId, string SectorPath, int PlacementIndex, ulong PlacementId);
-public sealed record GeneratedWorld(string BlockPath, GeneratedResource[] Resources, AuthoredResourceLocation[] Objects);
-// One bended placement of an editor road: node origin (game space), one frame per bone of
-// the cooked piece in node space, and the node-space box of the deformed geometry.
-public sealed record AuthoredRoadSegment(string Id, string Name, MeshReference Mesh, Vector3 Origin, System.Collections.Immutable.ImmutableArray<System.Numerics.Matrix4x4> Frames, Bounds3 DeformedBox)
-{
-    // A stretch of cable: its frames are a cable's (CableBending.Frames) and it is written as the
-    // game's cable node, with its length along the curve (m).
-    public bool Cable { get; init; }
-    public float Length { get; init; }
-    // How far the game streams it, when its own size does not say (a stretch of a long cable is
-    // seen as far as the whole cable); null: from its box, as for meshes.
-    public float? StreamingDistance { get; init; }
-}
-public sealed record PackedWorld(PackedResource[] Resources, AuthoredResourceLocation[] Objects, string[] Diagnostics);
-
 public static class WorldResourceWriter
 {
-    public static string Namespace(Guid project) => $"ncwe\\{project:N}";
-    public static string BlockPath(Guid project) => Namespace(project) + "\\world.streamingblock";
+	private sealed record Entry(string Id, System.Numerics.Vector3 Position, AuthoredPlacement? Object, AuthoredRoadSegment? Road, AuthoredElement? Element = null, worldNode? Template = null, entEntityTemplate? DoorTemplate = null, AuthoredCollision? Collision = null, PreparedNode? Prepared = null);
 
-    private sealed record Entry(string Id, Vector3 Position, AuthoredPlacement? Object, AuthoredRoadSegment? Road, AuthoredElement? Element = null, worldNode? Template = null, entEntityTemplate? DoorTemplate = null, AuthoredCollision? Collision = null, PreparedNode? Prepared = null);
+	private sealed class ExportLogger : ILoggerService
+	{
+		public List<string> Messages { get; } = new List<string>();
 
-    // Only editor-authored placements and road segments enter this builder. It never accepts vanilla CR2W objects.
-    public static GeneratedWorld Build(Guid project, IEnumerable<AuthoredPlacement> objects, IReadOnlyDictionary<ulong, ExportMeshInfo> meshes,
-        IEnumerable<AuthoredRoadSegment>? roads = null, IEnumerable<(AuthoredElement Element, worldNode? Template, entEntityTemplate? DoorTemplate)>? elements = null,
-        IEnumerable<AuthoredCollision>? collisions = null, IReadOnlyDictionary<string, worldNode>? objectTemplates = null,
-        IEnumerable<PreparedNode>? prepared = null, IEnumerable<GeneratedResource>? extraResources = null)
-    {
-        var input = objects.OrderBy(o => o.Id, StringComparer.Ordinal).Select(o => new Entry(o.Id, o.Transform.Position, o, null, Template: objectTemplates?.GetValueOrDefault(o.Id)))
-            .Concat((collisions ?? []).OrderBy(c => c.Id, StringComparer.Ordinal).Select(c => new Entry(c.Id, c.Transform.Position, null, null, Collision: c)))
-            .Concat((roads ?? []).OrderBy(r => r.Id, StringComparer.Ordinal).Select(r => new Entry(r.Id, r.Origin, null, r)))
-            .Concat((elements ?? []).OrderBy(e => e.Element.Id, StringComparer.Ordinal).Select(e => new Entry(e.Element.Id, e.Element.Transform.Position, null, null, e.Element, e.Template, e.DoorTemplate)))
-            .Concat((prepared ?? []).Select(p => new Entry(p.Id, p.Transform.Position, null, null, Prepared: p))).ToArray();
-        if (project == Guid.Empty || input.Length == 0) throw new InvalidDataException("A custom world requires a project identity and added objects.");
-        var resources = new List<GeneratedResource>(); var locations = new List<AuthoredResourceLocation>();
-        var block = new worldStreamingBlock(); int sectorNumber = 0;
-        // This grid partitions our own output; source discovery never relies on it.
-        foreach (var cell in input.GroupBy(o => (Math.Floor(o.Position.X / 128d), Math.Floor(o.Position.Y / 128d))))
-        foreach (var batch in cell.Chunk(ushort.MaxValue))
-        {
-            string path = Namespace(project) + $"\\sectors\\added_{sectorNumber++:D4}.streamingsector";
-            var sector = new worldStreamingSector { Version = 62, Level = 0, Category = Enums.worldStreamingSectorCategory.Exterior };
-            sector.VariantIndices.Add(0);
-            var setups = new worldNodeDataBuffer(); sector.NodeData.Buffer.Data = setups;
-            sector.NodeData.Buffer.Parent = sector; sector.NodeData.Buffer.RootChunk = sector;
-            sector.NodeData.Buffer.ParentTypes.Add("worldStreamingSector.transforms");
-            Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
-            foreach (var entry in batch)
-            {
-                PlacementTransform t; worldNode node; Bounds3 gameBounds;
-                if (entry.Prepared is { } ready)
-                {
-                    // Elevator parts: built and referenced by ElevatorNodes; their streaming covers the shaft.
-                    t = ready.Transform.Validated();
-                    node = ready.Node;
-                    gameBounds = ready.Bounds;
-                }
-                else if (entry.Collision is { } collision)
-                {
-                    // A collision actor: one worldCollisionNode (WolvenKit's writer fills the counts).
-                    t = collision.Transform.Validated();
-                    node = CollisionNode(project, collision, out var reach);
-                    gameBounds = new(t.Position - new Vector3(reach), t.Position + new Vector3(reach));
-                }
-                else if (entry.Element is { } element)
-                {
-                    // Lights, effects, sounds and decals: their reach (or a small box) sets the streaming range.
-                    t = element.Transform.Validated();
-                    node = ElementNodes.Create(element, entry.Template, entry.DoorTemplate);
-                    float reach = element.Properties.Kind is ElementKind.Light or ElementKind.Sound ? element.Properties.Radius : 2 * MathF.Max(t.Scale.X, MathF.Max(t.Scale.Y, t.Scale.Z));
-                    gameBounds = new(t.Position - new Vector3(reach), t.Position + new Vector3(reach));
-                }
-                else
-                {
-                var meshReference = entry.Object?.Mesh ?? entry.Road!.Mesh;
-                if (!meshes.TryGetValue(meshReference.Hash, out var mesh)) throw new InvalidDataException($"Mesh was not resolved: {meshReference.Path}");
-                var reference = new CResourceAsyncReference<CMesh>(mesh.Reference.Path);
-                if (reference.DepotPath.GetRedHash() != meshReference.Hash) throw new InvalidDataException($"Mesh path does not identify the expected resource: {meshReference.Path}");
-                if (entry.Object is { } item)
-                {
-                    t = item.Transform.Validated();
-                    // A copy of a game mesh node keeps every property; a new mesh starts from defaults.
-                    node = entry.Template is worldMeshNode copied ? copied : new worldStaticMeshNode { Mesh = reference, MeshAppearance = item.Mesh.Appearance };
-                    // A copy wearing project materials draws its mesh's variant (MaterialPaths).
-                    if (entry.Template is worldMeshNode { } dressed && (MaterialPaths.IsMaterialPath(item.Mesh.Path) || NCWE.Core.MeshEditing.MeshEdits.IsEditedPath(item.Mesh.Path))) dressed.Mesh = reference;
-                    node.DebugName = item.Name;
-                    if (node is worldMeshNode meshNode && item.Occluder is { } occluder)
-                    {
-                        meshNode.OccluderType = Enum.Parse<Enums.visWorldOccluderType>(occluder.Type);
-                        meshNode.OccluderAutohideDistanceScale = (byte)occluder.AutohideScale;
-                    }
-                    var transform = t;
-                    gameBounds = Bounds3.From(Enumerable.Range(0, 8).Select(i => {
-                        var b = mesh.ViewBounds;
-                        var p = new Vector3((i & 1) == 0 ? b.Min.X : b.Max.X, (i & 2) == 0 ? b.Min.Y : b.Max.Y, (i & 4) == 0 ? b.Min.Z : b.Max.Z);
-                        return Vector3.Transform(Coordinates.ViewToGame(p), transform.GameMatrix);
-                    }));
-                }
-                else
-                {
-                    var road = entry.Road!;
-                    t = (PlacementTransform.Identity with { Position = road.Origin }).Validated();
-                    node = BendedRoad(road, reference);
-                    gameBounds = new(road.DeformedBox.Min + road.Origin, road.DeformedBox.Max + road.Origin);
-                }
-                }
-                float range = StreamingRange(gameBounds, t.Position, entry.Object?.StreamingDistance ?? entry.Road?.StreamingDistance);
-                min = Vector3.Min(min, gameBounds.Min - new Vector3(range)); max = Vector3.Max(max, gameBounds.Max + new Vector3(range));
-                ulong placementId = FNV1A64HashAlgorithm.HashString($"ncwe:{project:N}:{entry.Id}");
-                int placementIndex = setups.Count;
-                // Entities need a global node reference, as every shipping entity has one: the
-                // game derives the entity's persistent identity from it, and devices (doors,
-                // vending machines, terminals) only create their persistent state, hence their
-                // interactions, with it. The sector lists the reference (NodeRefs, sorted by
-                // hash) and the setup carries its hash (QuestPrefabRefHash, the field the
-                // proxies' OwnerGlobalId points at). Stable across exports for saved states.
-                string? nodeReference = entry.Prepared is { } p ? p.GlobalReference : node is worldEntityNode ? (string)NodeReferencePath(project, entry.Id, entry.Element?.Name ?? entry.Id) : null;
-                NodeRef globalRef = nodeReference is null ? default(NodeRef) : (NodeRef)nodeReference;
-                if (nodeReference is not null) sector.NodeRefs.Add(globalRef);
-                setups.Add(new worldNodeData {
-                    QuestPrefabRefHash = globalRef,
-                    Id = placementId, NodeIndex = checked((ushort)sector.Nodes.Count),
-                    // Collision actors carry world transforms; shipping collision setups are unrotated and unscaled.
-                    Position = V4(t.Position), Orientation = entry.Collision is null ? new() { I = t.Rotation.X, J = t.Rotation.Y, K = t.Rotation.Z, R = t.Rotation.W } : new() { R = 1 },
-                    Scale = entry.Collision is null ? V3(t.Scale) : V3(Vector3.One), Pivot = V3(t.Position),
-                    // The node streaming bounds describe its reference point. The descriptor
-                    // encloses transformed geometry plus streaming range, including large meshes.
-                    Bounds = new() { Min = V4(t.Position), Max = V4(t.Position) },
-                    MaxStreamingDistance = range, UkFloat1 = range, Uk10 = 1024, Uk11 = 512
-                });
-                sector.Nodes.Add(new(node)); locations.Add(new(entry.Id, path, placementIndex, placementId));
-            }
-            // Shipping sectors keep their references in hash order (looked up by hash).
-            var sorted = sector.NodeRefs.OrderBy(r => (ulong)r).ToArray();
-            sector.NodeRefs.Clear(); foreach (var reference in sorted) sector.NodeRefs.Add(reference);
-            block.Descriptors.Add(new worldStreamingSectorDescriptor {
-                Data = new(path), Level = sector.Level, Category = sector.Category, NumNodeRanges = 1,
-                StreamingBox = new() { Min = V4(min), Max = V4(max) }
-            });
-            resources.Add(new(path, new CR2WFile { RootChunk = sector }));
-        }
-        resources.Add(new(BlockPath(project), new CR2WFile { RootChunk = block }));
-        resources.AddRange(extraResources ?? []);
-        return new(BlockPath(project), resources.ToArray(), locations.ToArray());
-    }
+		public LoggerVerbosity LoggerVerbosity { get; private set; }
 
-    // A node's streaming distance, measured by the game from the node position (its bounds are that
-    // point): the chosen distance, else twice the radius (120 m at least) plus how far the geometry's
-    // centre lies from that point (a mesh whose pivot is off its geometry still streams in around it).
-    public static float StreamingRange(Bounds3 gameBounds, Vector3 position, float? chosen) =>
-        chosen is float distance && distance > 0 ? distance : Math.Max(120, gameBounds.Radius * 2) + Vector3.Distance(position, gameBounds.Center);
+		public void SetLoggerVerbosity(LoggerVerbosity verbosity)
+		{
+			LoggerVerbosity = verbosity;
+		}
 
-    // "$/mod/ncwe_<project>/#<name>_<element>" (shipping form: "$/03_night_city/.../#q001_door_mb_v_floor").
-    public static string NodeReferencePath(Guid project, string elementId, string name)
-    {
-        var slug = new System.Text.StringBuilder();
-        foreach (char ch in name.ToLowerInvariant()) slug.Append(ch is >= 'a' and <= 'z' or >= '0' and <= '9' ? ch : '_');
-        string clean = System.Text.RegularExpressions.Regex.Replace(slug.ToString(), "_+", "_").Trim('_');
-        string id = elementId.StartsWith("e:", StringComparison.Ordinal) ? elementId[2..] : elementId;
-        return $"$/mod/ncwe_{project:N}/#{(clean.Length == 0 ? "entity" : clean[..Math.Min(clean.Length, 40)])}_{id[..Math.Min(id.Length, 12)]}";
-    }
+		public void Info(string s)
+		{
+			Messages.Add(s);
+		}
 
-    // An authored collision as the game cooks one: one actor at the collision transform, shapes in
-    // actor space (simple shapes with their size; copied mesh shapes keep their cooked mesh and
-    // the source group as SectorHash). Header values follow shipping nodes: Lod 1, version 2,
-    // per-type shape counts in categories 0 and 3, half extents around the actor.
-    public static worldCollisionNode CollisionNode(Guid project, AuthoredCollision collision, out float reach)
-    {
-        var c = collision.Validated(); var t = c.Transform;
-        var actor = new CollisionActor { Position = new WorldPosition(), Orientation = new WolvenKit.RED4.Types.Quaternion { I = t.Rotation.X, J = t.Rotation.Y, K = t.Rotation.Z, R = t.Rotation.W }, Scale = V3(t.Scale) };
-        actor.Position.X = t.Position.X; actor.Position.Y = t.Position.Y; actor.Position.Z = t.Position.Z;
-        var counts = new int[6]; var extent = Vector3.Zero;
-        foreach (var shape in c.Shapes)
-        {
-            WolvenKit.RED4.Archive.Buffer.CollisionShape written = shape.IsMesh
-                ? new CollisionShapeMesh { Hash = shape.MeshHash }
-                : new CollisionShapeSimple { Size = V3(shape.Size) };
-            written.ShapeType = shape.Kind switch
-            {
-                CollisionShapeKind.Box => Enums.physicsShapeType.Box, CollisionShapeKind.Sphere => Enums.physicsShapeType.Sphere, CollisionShapeKind.Capsule => Enums.physicsShapeType.Capsule,
-                CollisionShapeKind.ConvexMesh => Enums.physicsShapeType.ConvexMesh, _ => Enums.physicsShapeType.TriangleMesh
-            };
-            written.Position = V3(shape.Position);
-            written.Rotation = new WolvenKit.RED4.Types.Quaternion { I = shape.Rotation.X, J = shape.Rotation.Y, K = shape.Rotation.Z, R = shape.Rotation.W };
-            written.Preset = shape.Preset;
-            written.ProxyType = Enums.physicsProxyType.CharacterObstacle;
-            written.Materials.Add(shape.Material.Length > 0 ? shape.Material : "default_material.physmat");
-            actor.Shapes.Add(written);
-            counts[(int)shape.Kind]++;
-            var half = shape.IsMesh ? new Vector3(1) : shape.HalfExtents;
-            extent = Vector3.Max(extent, (Vector3.Abs(shape.Position) + new Vector3(half.Length())) * Vector3.Abs(t.Scale));
-        }
-        var buffer = new CollisionBuffer(); buffer.Actors.Add(actor);
-        var node = new worldCollisionNode
-        {
-            CompiledData = new DataBuffer { Data = buffer }, DebugName = c.Name, Lod = 1, ResourceVersion = 2,
-            SectorHash = c.CookedSector != 0 ? c.CookedSector : FNV1A64HashAlgorithm.HashString($"ncwe:{project:N}:collision:{c.Id}"),
-            Extents = V4(extent.X, extent.Y, extent.Z, 0), StaticCollisionShapeCategories = new worldStaticCollisionShapeCategories_CollisionNode()
-        };
-        // WolvenKit's collision writer reads the node (its counts) through the buffer's parent.
-        node.CompiledData.Buffer.Parent = node;
-        foreach (int category in new[] { 0, 3 })
-            for (int k = 0; k < counts.Length && k < node.StaticCollisionShapeCategories.Arr[category].Count; k++) node.StaticCollisionShapeCategories.Arr[category][k] = (ushort)counts[k];
-        reach = MathF.Max(2, extent.Length());
-        return node;
-    }
+		public void Warning(string s)
+		{
+			Messages.Add("Warning: " + s);
+		}
 
-    // A road segment as the game stores one: the piece cooked for bending, one deformation
-    // matrix per bone (node space), and the deformed box. Values follow shipping 2.31 nodes.
-    private static worldBendedMeshNode BendedRoad(AuthoredRoadSegment road, CResourceAsyncReference<CMesh> mesh)
-    {
-        var data = new CArray<CMatrix>();
-        foreach (var f in road.Frames)
-            data.Add(new CMatrix { X = V4(f.M11, f.M12, f.M13, f.M14), Y = V4(f.M21, f.M22, f.M23, f.M24), Z = V4(f.M31, f.M32, f.M33, f.M34), W = V4(f.M41, f.M42, f.M43, f.M44) });
-        // A cable as the game stores its own (2,752 of the 3,012 shipping ones carry exactly these
-        // values): one matrix per joint of its tube, its length and its radius in centimetres.
-        if (road.Cable)
-            return new worldCableMeshNode
-            {
-                Mesh = mesh, MeshAppearance = road.Mesh.Appearance, DebugName = road.Name, DeformationData = data,
-                DeformedBox = new() { Min = V4(road.DeformedBox.Min.X, road.DeformedBox.Min.Y, road.DeformedBox.Min.Z, 1), Max = V4(road.DeformedBox.Max.X, road.DeformedBox.Max.Y, road.DeformedBox.Max.Z, 1) },
-                IsBendedRoad = false, CastShadows = Enums.shadowsShadowCastingMode.Always, CastLocalShadows = Enums.shadowsShadowCastingMode.Always,
-                NavigationSetting = new() { NavmeshImpact = Enums.NavGenNavmeshImpact.Blocking }, Version = 1,
-                CableLength = road.Length, CableRadius = CableBending.RadiusOf(road.Mesh.Path)
-            };
-        return new worldBendedMeshNode
-        {
-            Mesh = mesh, MeshAppearance = road.Mesh.Appearance, DebugName = road.Name, DeformationData = data,
-            DeformedBox = new() { Min = V4(road.DeformedBox.Min), Max = V4(road.DeformedBox.Max) },
-            IsBendedRoad = true, CastShadows = Enums.shadowsShadowCastingMode.Always, CastLocalShadows = Enums.shadowsShadowCastingMode.Always,
-            NavigationSetting = new() { NavmeshImpact = Enums.NavGenNavmeshImpact.Road }, Version = 1
-        };
-    }
+		public void Error(string s)
+		{
+			throw new InvalidDataException(s);
+		}
 
-    internal static PackedWorld Pack(string gameDirectory, GeneratedWorld world, string rawDirectory, string archivePath, CancellationToken cancellation,
-        IReadOnlyCollection<CustomMeshes.CookedFile>? extraFiles = null)
-    {
-        OodleBootstrap.LoadFromGame(gameDirectory);
-        var logger = new ExportLogger(); var expected = new Dictionary<ulong, (GeneratedResource Resource, byte[] Bytes)>();
-        // Custom meshes and their textures, already written and checked by their cooker.
-        foreach (var extra in extraFiles ?? [])
-        {
-            cancellation.ThrowIfCancellationRequested();
-            ulong hash = FNV1A64HashAlgorithm.HashString(extra.Path);
-            if (expected.ContainsKey(hash)) continue;
-            using (var check = new MemoryStream(extra.Bytes)) using (var reader = new CR2WReader(check))
-                if (reader.ReadFile(out var parsed) != EFileReadErrorCodes.NoError || parsed?.RootChunk is not (CMesh or CBitmapTexture or CMaterialInstance or worldTrafficPersistentResource
-                    or worldTrafficPersistentLanePolygonResource or worldTrafficPersistentLaneConnectionsResource or worldTrafficPersistentSpatialResource
-                    or worldFoliageCompiledResource))
-                    throw new InvalidDataException("A generated resource is invalid: " + extra.Path);
-                else parsed.Dispose();
-            var target = Path.Combine(rawDirectory, extra.Path); Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllBytes(target, extra.Bytes);
-            expected.Add(hash, (new GeneratedResource(extra.Path, new CR2WFile()), extra.Bytes));
-        }
-        foreach (var resource in world.Resources)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            using var stream = new MemoryStream();
-            using (var writer = new CR2WWriter(stream, System.Text.Encoding.UTF8, true) { LoggerService = logger }) writer.WriteFile(resource.File);
-            byte[] bytes = stream.ToArray();
-            VerifyResource(resource, bytes);
-            var target = Path.Combine(rawDirectory, resource.Path); Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllBytes(target, bytes);
-            expected.Add(FNV1A64HashAlgorithm.HashString(resource.Path), (resource, bytes));
-        }
-        cancellation.ThrowIfCancellationRequested();
-        using (var output = new FileStream(archivePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
-        {
-            if (!new ArchiveWriter(new HashService(false), logger).WriteArchive(new(rawDirectory), output))
-                throw new InvalidDataException("WolvenKit could not pack the generated world archive.");
-            output.Flush(true);
-        }
-        // Read the packed archive, extract every resource, and compare uncompressed bytes.
-        // This proves packaging integrity, not that the game streams the sector correctly.
-        var code = new ArchiveReader().ReadArchive(archivePath, new HashService(false), out var archive);
-        if (code != EFileReadErrorCodes.NoError) { archive?.Dispose(); throw new InvalidDataException($"Generated archive could not be read: {code}"); }
-        using (archive)
-        {
-            if (!archive.Files.Keys.Order().SequenceEqual(expected.Keys.Order())) throw new InvalidDataException("Generated archive contains missing or unexpected resources.");
-            foreach (var (hash, entry) in archive.Files)
-            {
-                cancellation.ThrowIfCancellationRequested(); using var data = new MemoryStream(); entry.Extract(data);
-                if (!data.ToArray().AsSpan().SequenceEqual(expected[hash].Bytes)) throw new InvalidDataException($"Packed resource differs: {expected[hash].Resource.Path}");
-            }
-        }
-        return new(expected.Select(e => new PackedResource(e.Value.Resource.Path, e.Key, Convert.ToHexString(SHA256.HashData(e.Value.Bytes)), e.Value.Bytes.Length)).ToArray(), world.Objects, logger.Messages.ToArray());
-    }
+		public void Error(Exception exception)
+		{
+			throw new InvalidDataException("WolvenKit export failed.", exception);
+		}
 
-    private static void VerifyResource(GeneratedResource original, byte[] bytes)
-    {
-        using var stream = new MemoryStream(bytes); using var reader = new CR2WReader(stream);
-        var code = reader.ReadFile(out var file);
-        if (code != EFileReadErrorCodes.NoError || file is null) throw new InvalidDataException($"Generated CR2W read failed: {code}");
-        using (file)
-        {
-            if (original.File.RootChunk is worldStreamingSector expected)
-            {
-                if (file.RootChunk is not worldStreamingSector actual || actual.Version != expected.Version || actual.Nodes.Count != expected.Nodes.Count ||
-                    actual.NodeData.Buffer.Data is not worldNodeDataBuffer setups || setups.Count != ((worldNodeDataBuffer)expected.NodeData.Buffer.Data!).Count)
-                    throw new InvalidDataException("Generated sector lost node definitions or placement data.");
-                var identity = new ResourceIdentity(1, original.Path, "roundtrip");
-                var before = SectorReader.Convert(expected, identity, _ => null); var after = SectorReader.Convert(actual, identity, _ => null);
-                if (!before.Placements.SequenceEqual(after.Placements)) throw new InvalidDataException("Generated sector placements changed during serialization.");
-                if (before.CollisionActors.Length != after.CollisionActors.Length || before.CollisionActors.Zip(after.CollisionActors).Any(p => p.First.Shapes.Length != p.Second.Shapes.Length || Vector3.Distance(p.First.Transform.Position, p.Second.Transform.Position) > .01f))
-                    throw new InvalidDataException("Generated collision changed during serialization.");
-            }
-            else if (original.File.RootChunk is worldStreamingBlock block)
-            {
-                if (file.RootChunk is not worldStreamingBlock actual || actual.Descriptors.Count != block.Descriptors.Count)
-                    throw new InvalidDataException("Generated block lost its sector descriptors.");
-                for (int i = 0; i < block.Descriptors.Count; i++)
-                {
-                    var a = actual.Descriptors[i]; var b = block.Descriptors[i];
-                    if (!a.Data.Equals(b.Data) || !a.StreamingBox.Equals(b.StreamingBox) || a.NumNodeRanges != b.NumNodeRanges || a.Level != b.Level || !a.Category.Equals(b.Category))
-                        throw new InvalidDataException("Generated streaming descriptor changed during serialization.");
-                }
-            }
-            else if (original.File.RootChunk is gameDeviceResource devices)
-            {
-                // The device graph patch: every entry survives (hash, class, parents, children).
-                if (file.RootChunk is not gameDeviceResource actual || actual.Data.Chunk is not { } read || devices.Data.Chunk is not { } written || read.Unk1.Count != written.Unk1.Count
-                    || read.Unk1.Zip(written.Unk1).Any(p => p.First.Hash != p.Second.Hash || p.First.ClassName != p.Second.ClassName || p.First.Children.Count != p.Second.Children.Count || p.First.Parents.Count != p.Second.Parents.Count))
-                    throw new InvalidDataException("Generated device graph changed during serialization.");
-            }
-            else if (original.File.RootChunk is gamePersistentStateDataResource states)
-            {
-                // The persistent states patch: every state survives under its persistent id.
-                if (file.RootChunk is not gamePersistentStateDataResource actual || actual.Buffer.Data is not RedPackage read || states.Buffer.Data is not RedPackage written
-                    || read.Chunks.Count != written.Chunks.Count || read.Chunks.Zip(written.Chunks).Any(p => p.First.GetType() != p.Second.GetType()))
-                    throw new InvalidDataException("Generated persistent states changed during serialization.");
-            }
-            else if (original.File.RootChunk is JsonResource { Root.Chunk: localizationPersistenceOnScreenEntries texts })
-            {
-                // The elevators' floor names: every entry survives with its key and text.
-                if (file.RootChunk is not JsonResource { Root.Chunk: localizationPersistenceOnScreenEntries read } || read.Entries.Count != texts.Entries.Count
-                    || read.Entries.Zip(texts.Entries).Any(p => p.First.SecondaryKey != p.Second.SecondaryKey || p.First.FemaleVariant != p.Second.FemaleVariant))
-                    throw new InvalidDataException("Generated floor names changed during serialization.");
-            }
-            else throw new NotSupportedException("Only authored sectors, their block and the elevators' device patches may enter this package.");
-        }
-    }
+		public void Success(string s)
+		{
+			Messages.Add(s);
+		}
 
-    private static WolvenKit.RED4.Types.Vector3 V3(Vector3 v) => new() { X = v.X, Y = v.Y, Z = v.Z };
-    private static Vector4 V4(Vector3 v) => new() { X = v.X, Y = v.Y, Z = v.Z, W = 0 };
-    private static Vector4 V4(float x, float y, float z, float w) => new() { X = x, Y = y, Z = z, W = w };
-    private sealed class ExportLogger : ILoggerService
-    {
-        public List<string> Messages { get; } = [];
-        public LoggerVerbosity LoggerVerbosity { get; private set; }
-        public void SetLoggerVerbosity(LoggerVerbosity verbosity) => LoggerVerbosity = verbosity;
-        public void Info(string s) => Messages.Add(s);
-        public void Warning(string s) => Messages.Add("Warning: " + s);
-        public void Error(string s) => throw new InvalidDataException(s);
-        public void Error(Exception exception) => throw new InvalidDataException("WolvenKit export failed.", exception);
-        public void Success(string s) => Messages.Add(s);
-        public void Debug(string s) { }
-    }
-}
+		public void Debug(string s)
+		{
+		}
+	}
 
-public sealed partial class GameArchiveIndex
-{
-    // An archive of already written resources only (custom meshes, traffic), without sectors.
-    public async Task<PackedWorld> PackFilesAsync(IReadOnlyCollection<CustomMeshes.CookedFile> files, string rawDirectory, string archivePath, CancellationToken cancellation = default)
-    {
-        await _worker.WaitAsync(cancellation);
-        try { return await Task.Run(() => WorldResourceWriter.Pack(GameDirectory, new GeneratedWorld("", [], []), rawDirectory, archivePath, cancellation, files), cancellation); }
-        finally { _worker.Release(); }
-    }
+	public static string Namespace(Guid project)
+	{
+		return $"ncwe\\{project:N}";
+	}
 
-    public async Task<PackedWorld> PackAuthoredWorldAsync(Guid project, IReadOnlyCollection<AuthoredPlacement> objects,
-        IReadOnlyDictionary<ulong, ExportMeshInfo> meshes, string rawDirectory, string archivePath, CancellationToken cancellation = default,
-        IReadOnlyCollection<AuthoredRoadSegment>? roads = null, IReadOnlyCollection<(AuthoredElement Element, worldNode? Template, entEntityTemplate? DoorTemplate)>? elements = null,
-        IReadOnlyCollection<AuthoredCollision>? collisions = null, IReadOnlyDictionary<string, worldNode>? objectTemplates = null,
-        IReadOnlyCollection<CustomMeshes.CookedFile>? customFiles = null, IReadOnlyCollection<PreparedNode>? prepared = null, IReadOnlyCollection<GeneratedResource>? extraResources = null)
-    {
-        await _worker.WaitAsync(cancellation);
-        try { return await Task.Run(() => {
-            var world = WorldResourceWriter.Build(project, objects, meshes, roads, elements, collisions, objectTemplates, prepared, extraResources);
-            try { return WorldResourceWriter.Pack(GameDirectory, world, rawDirectory, archivePath, cancellation, customFiles); }
-            finally { foreach (var resource in world.Resources) resource.File.Dispose(); }
-        }, cancellation); }
-        finally { _worker.Release(); }
-    }
+	public static string BlockPath(Guid project)
+	{
+		return Namespace(project) + "\\world.streamingblock";
+	}
+
+	public static GeneratedWorld Build(Guid project, IEnumerable<AuthoredPlacement> objects, IReadOnlyDictionary<ulong, ExportMeshInfo> meshes, IEnumerable<AuthoredRoadSegment>? roads = null, IEnumerable<(AuthoredElement Element, worldNode? Template, entEntityTemplate? DoorTemplate)>? elements = null, IEnumerable<AuthoredCollision>? collisions = null, IReadOnlyDictionary<string, worldNode>? objectTemplates = null, IEnumerable<PreparedNode>? prepared = null, IEnumerable<GeneratedResource>? extraResources = null)
+	{
+		Entry[] array = (from o in objects.OrderBy((AuthoredPlacement o) => o.Id, StringComparer.Ordinal)
+			select new Entry(o.Id, o.Transform.Position, o, null, null, objectTemplates?.GetValueOrDefault(o.Id))).Concat(from c in (collisions ?? Array.Empty<AuthoredCollision>()).OrderBy((AuthoredCollision c) => c.Id, StringComparer.Ordinal)
+			select new Entry(c.Id, c.Transform.Position, null, null, null, null, null, c)).Concat(from r in (roads ?? Array.Empty<AuthoredRoadSegment>()).OrderBy((AuthoredRoadSegment r) => r.Id, StringComparer.Ordinal)
+			select new Entry(r.Id, r.Origin, null, r)).Concat(from e in (elements ?? Array.Empty<(AuthoredElement, worldNode, entEntityTemplate)>()).Where(((AuthoredElement Element, worldNode Template, entEntityTemplate DoorTemplate) e) =>
+			{
+				bool flag2 = e.Element.Properties.Kind != ElementKind.Occluder || !(e.Element.Properties.OccluderType == "None");
+				if (flag2)
+				{
+					ElementKind kind2 = e.Element.Properties.Kind;
+					bool flag3 = (uint)(kind2 - 9) <= 2u;
+					flag2 = !flag3;
+				}
+				return flag2 && !PopulationRules.IsPopulation(e.Element.Properties.Kind);
+			}).OrderBy(((AuthoredElement Element, worldNode Template, entEntityTemplate DoorTemplate) e) => e.Element.Id, StringComparer.Ordinal)
+			select new Entry(e.Element.Id, e.Element.Transform.Position, null, null, e.Element, e.Template, e.DoorTemplate))
+			.Concat(from p in (elements ?? Array.Empty<(AuthoredElement, worldNode, entEntityTemplate)>()).Where(((AuthoredElement Element, worldNode Template, entEntityTemplate DoorTemplate) e) => e.Element.Properties.Kind == ElementKind.Interior).OrderBy(((AuthoredElement Element, worldNode Template, entEntityTemplate DoorTemplate) e) => e.Element.Id, StringComparer.Ordinal).SelectMany(((AuthoredElement Element, worldNode Template, entEntityTemplate DoorTemplate) e) => InteriorNodes.Create(e.Element))
+				select new Entry(p.Id, p.Transform.Position, null, null, null, null, null, null, p))
+			.Concat((prepared ?? Array.Empty<PreparedNode>()).Select((PreparedNode p) => new Entry(p.Id, p.Transform.Position, null, null, null, null, null, null, p)))
+			.ToArray();
+		if (project == Guid.Empty || array.Length == 0)
+		{
+			throw new InvalidDataException("A custom world requires a project identity and added objects.");
+		}
+		List<GeneratedResource> list = new List<GeneratedResource>();
+		List<AuthoredResourceLocation> list2 = new List<AuthoredResourceLocation>();
+		HashSet<ulong> hashSet = new HashSet<ulong>();
+		worldStreamingBlock worldStreamingBlock2 = new worldStreamingBlock();
+		int num = 0;
+		foreach (IGrouping<(bool, bool, double, double), Entry> item2 in array.GroupBy((Entry o) =>
+		{
+			PreparedNode? prepared4 = o.Prepared;
+			return (AlwaysLoaded: ((object)prepared4 != null && prepared4.AlwaysLoaded) || (o.Prepared?.PopulationRegistry ?? false), Registry: o.Prepared?.PopulationRegistry ?? false, X: Math.Floor((double)o.Position.X / 128.0), Y: Math.Floor((double)o.Position.Y / 128.0));
+		}))
+		{
+			foreach (Entry[] item3 in item2.Chunk(65535))
+			{
+				string text = Namespace(project) + $"\\sectors\\added_{num++:D4}.streamingsector";
+				worldStreamingSector worldStreamingSector2 = new worldStreamingSector
+				{
+					Version = 68,
+					Level = (item2.Key.Item1 ? ((byte)1) : ((byte)0)),
+					Category = (item2.Key.Item1 ? Enums.worldStreamingSectorCategory.AlwaysLoaded : Enums.worldStreamingSectorCategory.Exterior)
+				};
+				worldStreamingSector2.VariantIndices.Add(0);
+				worldNodeDataBuffer worldNodeDataBuffer2 = new worldNodeDataBuffer();
+				worldStreamingSector2.NodeData.Buffer.Data = worldNodeDataBuffer2;
+				worldStreamingSector2.NodeData.Buffer.Parent = worldStreamingSector2;
+				worldStreamingSector2.NodeData.Buffer.RootChunk = worldStreamingSector2;
+				worldStreamingSector2.NodeData.Buffer.ParentTypes.Add("worldStreamingSector.transforms");
+				System.Numerics.Vector3 vector = new System.Numerics.Vector3(float.PositiveInfinity);
+				System.Numerics.Vector3 vector2 = new System.Numerics.Vector3(float.NegativeInfinity);
+				Entry[] array2 = item3;
+				foreach (Entry entry in array2)
+				{
+					PreparedNode prepared2 = entry.Prepared;
+					PlacementTransform placementTransform;
+					worldNode worldNode2;
+					Bounds3 gameBounds;
+					if ((object)prepared2 != null)
+					{
+						placementTransform = prepared2.Transform.Validated();
+						worldNode2 = prepared2.Node;
+						gameBounds = prepared2.Bounds;
+					}
+					else
+					{
+						AuthoredCollision collision = entry.Collision;
+						if ((object)collision != null)
+						{
+							placementTransform = collision.Transform.Validated();
+							worldNode2 = CollisionNode(project, collision, out var reach);
+							gameBounds = new Bounds3(placementTransform.Position - new System.Numerics.Vector3(reach), placementTransform.Position + new System.Numerics.Vector3(reach));
+						}
+						else
+						{
+							AuthoredElement element = entry.Element;
+							if ((object)element != null)
+							{
+								placementTransform = element.Transform.Validated();
+								worldNode2 = ElementNodes.Create(element, entry.Template, entry.DoorTemplate);
+								ElementKind kind = element.Properties.Kind;
+								bool flag = ((kind == ElementKind.Light || kind == ElementKind.Sound) ? true : false);
+								float value = (flag ? element.Properties.Radius : (2f * MathF.Max(placementTransform.Scale.X, MathF.Max(placementTransform.Scale.Y, placementTransform.Scale.Z))));
+								gameBounds = new Bounds3(placementTransform.Position - new System.Numerics.Vector3(value), placementTransform.Position + new System.Numerics.Vector3(value));
+							}
+							else
+							{
+								MeshReference meshReference = entry.Object?.Mesh ?? entry.Road.Mesh;
+								if (!meshes.TryGetValue(meshReference.Hash, out ExportMeshInfo mesh))
+								{
+									throw new InvalidDataException("Mesh was not resolved: " + meshReference.Path);
+								}
+								CResourceAsyncReference<CMesh> mesh2 = new CResourceAsyncReference<CMesh>(mesh.Reference.Path);
+								if (mesh2.DepotPath.GetRedHash() != meshReference.Hash)
+								{
+									throw new InvalidDataException("Mesh path does not identify the expected resource: " + meshReference.Path);
+								}
+								AuthoredPlacement authoredPlacement = entry.Object;
+								if ((object)authoredPlacement != null)
+								{
+									placementTransform = authoredPlacement.Transform.Validated();
+									worldNode2 = ((entry.Template is worldMeshNode worldMeshNode2) ? worldMeshNode2 : new worldStaticMeshNode
+									{
+										Mesh = mesh2,
+										MeshAppearance = authoredPlacement.Mesh.Appearance
+									});
+									if (entry.Template is worldMeshNode worldMeshNode3 && (MaterialPaths.IsMaterialPath(authoredPlacement.Mesh.Path) || MeshEdits.IsEditedPath(authoredPlacement.Mesh.Path)))
+									{
+										worldMeshNode3.Mesh = mesh2;
+									}
+									worldNode2.DebugName = authoredPlacement.Name;
+									if (worldNode2 is worldMeshNode worldMeshNode4)
+									{
+										MeshOccluder occluder = authoredPlacement.Occluder;
+										if ((object)occluder != null)
+										{
+											worldMeshNode4.OccluderType = Enum.Parse<Enums.visWorldOccluderType>(occluder.Type);
+											worldMeshNode4.OccluderAutohideDistanceScale = (byte)occluder.AutohideScale;
+										}
+									}
+									PlacementTransform transform = placementTransform;
+									gameBounds = Bounds3.From(Enumerable.Range(0, 8).Select((int i) =>
+									{
+										Bounds3 viewBounds = mesh.ViewBounds;
+										return System.Numerics.Vector3.Transform(Coordinates.ViewToGame(new System.Numerics.Vector3(((i & 1) == 0) ? viewBounds.Min.X : viewBounds.Max.X, ((i & 2) == 0) ? viewBounds.Min.Y : viewBounds.Max.Y, ((i & 4) == 0) ? viewBounds.Min.Z : viewBounds.Max.Z)), transform.GameMatrix);
+									}));
+								}
+								else
+								{
+									AuthoredRoadSegment road = entry.Road;
+									PlacementTransform placementTransform2 = PlacementTransform.Identity with
+									{
+										Position = road.Origin
+									};
+									placementTransform = placementTransform2.Validated();
+									worldNode2 = BendedRoad(road, mesh2);
+									gameBounds = new Bounds3(road.DeformedBox.Min + road.Origin, road.DeformedBox.Max + road.Origin);
+								}
+							}
+						}
+					}
+					float num3 = StreamingRange(gameBounds, placementTransform.Position, entry.Object?.StreamingDistance ?? entry.Road?.StreamingDistance ?? entry.Prepared?.StreamingDistance);
+					vector = System.Numerics.Vector3.Min(vector, gameBounds.Min - new System.Numerics.Vector3(num3));
+					vector2 = System.Numerics.Vector3.Max(vector2, gameBounds.Max + new System.Numerics.Vector3(num3));
+					ulong placementId = FNV1A64HashAlgorithm.HashString($"ncwe:{project:N}:{entry.Id}");
+					int count = worldNodeDataBuffer2.Count;
+					string text2 = entry.Object?.NodeReference ?? entry.Element?.NodeReference;
+					PreparedNode prepared3 = entry.Prepared;
+					string text3;
+					if ((object)prepared3 != null)
+					{
+						text3 = prepared3.GlobalReference;
+					}
+					else if (string.IsNullOrEmpty(text2))
+					{
+						text3 = ((worldNode2 is worldEntityNode) ? NodeReferencePath(project, entry.Id, entry.Element?.Name ?? entry.Id) : null);
+					}
+					else
+					{
+						text3 = NodeReferences.Validate(text2);
+					}
+					NodeRef nodeRef = ((text3 == null) ? default(NodeRef) : PopulationNodes.Ref(text3));
+					if (text3 != null && !hashSet.Add(nodeRef))
+					{
+						throw new InvalidDataException("Duplicate global NodeRef: " + text3);
+					}
+					if (text3 != null)
+					{
+						worldStreamingSector2.NodeRefs.Add(nodeRef);
+					}
+					worldCompiledNodeInstanceSetupInfo worldCompiledNodeInstanceSetupInfo2 = NodeSetups.Authored(worldNode2, placementTransform, placementId, nodeRef, num3, item2.Key.Item2, (object)entry.Collision != null);
+					worldCompiledNodeInstanceSetupInfo2.NodeIdx = checked((ushort)worldStreamingSector2.Nodes.Count);
+					worldNodeDataBuffer2.Add(worldCompiledNodeInstanceSetupInfo2);
+					worldStreamingSector2.Nodes.Add(new CHandle<worldNode>(worldNode2));
+					list2.Add(new AuthoredResourceLocation(entry.Id, text, count, placementId));
+				}
+				NodeRef[] array3 = ((IEnumerable<NodeRef>)worldStreamingSector2.NodeRefs).OrderBy((Func<NodeRef, ulong>)((NodeRef r) => r)).ToArray();
+				worldStreamingSector2.NodeRefs.Clear();
+				NodeRef[] array4 = array3;
+				foreach (NodeRef item in array4)
+				{
+					worldStreamingSector2.NodeRefs.Add(item);
+				}
+				if (item2.Key.Item2)
+				{
+					vector = new System.Numerics.Vector3(-99999f);
+					vector2 = new System.Numerics.Vector3(99999f);
+				}
+				worldStreamingBlock2.Descriptors.Add(new worldStreamingSectorDescriptor
+				{
+					Data = new CResourceAsyncReference<worldStreamingSector>(text),
+					Level = worldStreamingSector2.Level,
+					Category = worldStreamingSector2.Category,
+					NumNodeRanges = 1u,
+					StreamingBox = new Box
+					{
+						Min = V4(vector),
+						Max = V4(vector2)
+					}
+				});
+				list.Add(new GeneratedResource(text, new CR2WFile
+				{
+					RootChunk = worldStreamingSector2
+				}));
+			}
+		}
+		list.Add(new GeneratedResource(BlockPath(project), new CR2WFile
+		{
+			RootChunk = worldStreamingBlock2
+		}));
+		list.AddRange(extraResources ?? Array.Empty<GeneratedResource>());
+		return new GeneratedWorld(BlockPath(project), list.ToArray(), list2.ToArray());
+	}
+
+	public static float StreamingRange(Bounds3 gameBounds, System.Numerics.Vector3 position, float? chosen)
+	{
+		if (chosen.HasValue)
+		{
+			float valueOrDefault = chosen.GetValueOrDefault();
+			if (valueOrDefault > 0f)
+			{
+				return valueOrDefault;
+			}
+		}
+		return Math.Max(120f, gameBounds.Radius * 2f) + System.Numerics.Vector3.Distance(position, gameBounds.Center);
+	}
+
+	public static string NodeReferencePath(Guid project, string elementId, string name)
+	{
+		return NodeReferences.Generated(project, elementId, name);
+	}
+
+	public static worldCollisionNode CollisionNode(Guid project, AuthoredCollision collision, out float reach)
+	{
+		AuthoredCollision authoredCollision = collision.Validated();
+		PlacementTransform transform = authoredCollision.Transform;
+		CollisionActor collisionActor = new CollisionActor
+		{
+			Position = new WorldPosition(),
+			Orientation = new WolvenKit.RED4.Types.Quaternion
+			{
+				I = transform.Rotation.X,
+				J = transform.Rotation.Y,
+				K = transform.Rotation.Z,
+				R = transform.Rotation.W
+			},
+			Scale = V3(transform.Scale)
+		};
+		collisionActor.Position.X = transform.Position.X;
+		collisionActor.Position.Y = transform.Position.Y;
+		collisionActor.Position.Z = transform.Position.Z;
+		int[] array = new int[6];
+		System.Numerics.Vector3 value = System.Numerics.Vector3.Zero;
+		foreach (NCWE.Core.CollisionShape shape in authoredCollision.Shapes)
+		{
+			WolvenKit.RED4.Archive.Buffer.CollisionShape collisionShape = (shape.IsMesh ? ((WolvenKit.RED4.Archive.Buffer.CollisionShape)new CollisionShapeMesh
+			{
+				Hash = shape.MeshHash
+			}) : ((WolvenKit.RED4.Archive.Buffer.CollisionShape)new CollisionShapeSimple
+			{
+				Size = V3(shape.Size)
+			}));
+			WolvenKit.RED4.Archive.Buffer.CollisionShape collisionShape2 = collisionShape;
+			collisionShape2.ShapeType = shape.Kind switch
+			{
+				CollisionShapeKind.Box => Enums.physicsShapeType.Box, 
+				CollisionShapeKind.Sphere => Enums.physicsShapeType.Sphere, 
+				CollisionShapeKind.Capsule => Enums.physicsShapeType.Capsule, 
+				CollisionShapeKind.ConvexMesh => Enums.physicsShapeType.ConvexMesh, 
+				_ => Enums.physicsShapeType.TriangleMesh, 
+			};
+			collisionShape.Position = V3(shape.Position);
+			collisionShape.Rotation = new WolvenKit.RED4.Types.Quaternion
+			{
+				I = shape.Rotation.X,
+				J = shape.Rotation.Y,
+				K = shape.Rotation.Z,
+				R = shape.Rotation.W
+			};
+			collisionShape.Preset = shape.Preset;
+			collisionShape.ProxyType = Enums.physicsProxyType.CharacterObstacle;
+			collisionShape.Materials.Add((shape.Material.Length > 0) ? shape.Material : "default_material.physmat");
+			collisionActor.Shapes.Add(collisionShape);
+			array[(int)shape.Kind]++;
+			System.Numerics.Vector3 vector = (shape.IsMesh ? new System.Numerics.Vector3(1f) : shape.HalfExtents);
+			value = System.Numerics.Vector3.Max(value, (System.Numerics.Vector3.Abs(shape.Position) + new System.Numerics.Vector3(vector.Length())) * System.Numerics.Vector3.Abs(transform.Scale));
+		}
+		CollisionBuffer collisionBuffer = new CollisionBuffer();
+		collisionBuffer.Actors.Add(collisionActor);
+		worldCollisionNode worldCollisionNode2 = new worldCollisionNode
+		{
+			CompiledData = new DataBuffer
+			{
+				Data = collisionBuffer
+			},
+			DebugName = authoredCollision.Name,
+			Lod = (byte)1,
+			ResourceVersion = (byte)2,
+			SectorHash = ((authoredCollision.CookedSector != 0L) ? authoredCollision.CookedSector : FNV1A64HashAlgorithm.HashString($"ncwe:{project:N}:collision:{authoredCollision.Id}")),
+			Extents = V4(value.X, value.Y, value.Z, 0f),
+			StaticCollisionShapeCategories = new worldStaticCollisionShapeCategories_CollisionNode()
+		};
+		worldCollisionNode2.CompiledData.Buffer.Parent = worldCollisionNode2;
+		int[] array2 = new int[2] { 0, 3 };
+		foreach (int index in array2)
+		{
+			for (int j = 0; j < array.Length && j < worldCollisionNode2.StaticCollisionShapeCategories.Arr[index].Count; j++)
+			{
+				worldCollisionNode2.StaticCollisionShapeCategories.Arr[index][j] = (ushort)array[j];
+			}
+		}
+		reach = MathF.Max(2f, value.Length());
+		return worldCollisionNode2;
+	}
+
+	private static worldBendedMeshNode BendedRoad(AuthoredRoadSegment road, CResourceAsyncReference<CMesh> mesh)
+	{
+		CArray<CMatrix> cArray = new CArray<CMatrix>();
+		foreach (Matrix4x4 frame in road.Frames)
+		{
+			cArray.Add(new CMatrix
+			{
+				X = V4(frame.M11, frame.M12, frame.M13, frame.M14),
+				Y = V4(frame.M21, frame.M22, frame.M23, frame.M24),
+				Z = V4(frame.M31, frame.M32, frame.M33, frame.M34),
+				W = V4(frame.M41, frame.M42, frame.M43, frame.M44)
+			});
+		}
+		if (road.Cable)
+		{
+			return new worldCableMeshNode
+			{
+				Mesh = mesh,
+				MeshAppearance = road.Mesh.Appearance,
+				DebugName = road.Name,
+				DeformationData = cArray,
+				DeformedBox = new Box
+				{
+					Min = V4(road.DeformedBox.Min.X, road.DeformedBox.Min.Y, road.DeformedBox.Min.Z, 1f),
+					Max = V4(road.DeformedBox.Max.X, road.DeformedBox.Max.Y, road.DeformedBox.Max.Z, 1f)
+				},
+				IsBendedRoad = false,
+				CastShadows = Enums.shadowsShadowCastingMode.Always,
+				CastLocalShadows = Enums.shadowsShadowCastingMode.Always,
+				NavigationSetting = new NavGenNavigationSetting
+				{
+					NavmeshImpact = Enums.NavGenNavmeshImpact.Blocking
+				},
+				Version = (byte)1,
+				CableLength = road.Length,
+				CableRadius = CableBending.RadiusOf(road.Mesh.Path)
+			};
+		}
+		return new worldBendedMeshNode
+		{
+			Mesh = mesh,
+			MeshAppearance = road.Mesh.Appearance,
+			DebugName = road.Name,
+			DeformationData = cArray,
+			DeformedBox = new Box
+			{
+				Min = V4(road.DeformedBox.Min),
+				Max = V4(road.DeformedBox.Max)
+			},
+			IsBendedRoad = true,
+			CastShadows = Enums.shadowsShadowCastingMode.Always,
+			CastLocalShadows = Enums.shadowsShadowCastingMode.Always,
+			NavigationSetting = new NavGenNavigationSetting
+			{
+				NavmeshImpact = Enums.NavGenNavmeshImpact.Road
+			},
+			Version = (byte)1
+		};
+	}
+
+	internal static PackedWorld Pack(string gameDirectory, GeneratedWorld world, string rawDirectory, string archivePath, CancellationToken cancellation, IReadOnlyCollection<CookedFile>? extraFiles = null)
+	{
+		OodleBootstrap.LoadFromGame(gameDirectory);
+		ExportLogger exportLogger = new ExportLogger();
+		Dictionary<ulong, (GeneratedResource, byte[])> dictionary = new Dictionary<ulong, (GeneratedResource, byte[])>();
+		foreach (CookedFile item in extraFiles ?? Array.Empty<CookedFile>())
+		{
+			cancellation.ThrowIfCancellationRequested();
+			ulong key = FNV1A64HashAlgorithm.HashString(item.Path);
+			if (dictionary.ContainsKey(key))
+			{
+				continue;
+			}
+			using (MemoryStream input = new MemoryStream(item.Bytes))
+			{
+				using CR2WReader cR2WReader = new CR2WReader(input);
+				bool flag = cR2WReader.ReadFile(out CR2WFile file) != WolvenKit.RED4.Archive.IO.EFileReadErrorCodes.NoError;
+				if (!flag)
+				{
+					RedBaseClass redBaseClass = file?.RootChunk;
+					bool flag2 = ((redBaseClass is CMesh || redBaseClass is CBitmapTexture || redBaseClass is CMaterialInstance || redBaseClass is CParticleSystem || redBaseClass is worldEffect || redBaseClass is worldTrafficPersistentResource || redBaseClass is worldTrafficPersistentLanePolygonResource || redBaseClass is worldTrafficPersistentLaneConnectionsResource || redBaseClass is worldTrafficPersistentSpatialResource || redBaseClass is worldFoliageCompiledResource || redBaseClass is worldStreamingSector || redBaseClass is animAnimSet || redBaseClass is animAnimGraph || redBaseClass is entEntityTemplate) ? true : false);
+					flag = !flag2;
+				}
+				if (flag || (file.RootChunk is worldStreamingSector worldStreamingSector2 && !item.Path.StartsWith("base\\worlds\\03_night_city\\_compiled\\default\\navigation_", StringComparison.OrdinalIgnoreCase) && (!item.Path.Equals("base\\worlds\\03_night_city\\_compiled\\default\\always_loaded_1.streamingsector", StringComparison.OrdinalIgnoreCase) || !worldStreamingSector2.Nodes.Any((CHandle<worldNode> n) => n.Chunk is worldCommunityRegistryNode))))
+				{
+					throw new InvalidDataException("A generated resource is invalid: " + item.Path);
+				}
+				file.Dispose();
+			}
+			string path = Path.Combine(rawDirectory, item.Path);
+			Directory.CreateDirectory(Path.GetDirectoryName(path));
+			File.WriteAllBytes(path, item.Bytes);
+			dictionary.Add(key, (new GeneratedResource(item.Path, new CR2WFile()), item.Bytes));
+		}
+		GeneratedResource[] resources = world.Resources;
+		foreach (GeneratedResource generatedResource in resources)
+		{
+			cancellation.ThrowIfCancellationRequested();
+			using MemoryStream memoryStream = new MemoryStream();
+			using (CR2WWriter cR2WWriter = new CR2WWriter(memoryStream, Encoding.UTF8, leaveOpen: true)
+			{
+				LoggerService = exportLogger
+			})
+			{
+				cR2WWriter.WriteFile(generatedResource.File);
+			}
+			byte[] array = memoryStream.ToArray();
+			VerifyResource(generatedResource, array);
+			string path2 = Path.Combine(rawDirectory, generatedResource.Path);
+			Directory.CreateDirectory(Path.GetDirectoryName(path2));
+			File.WriteAllBytes(path2, array);
+			dictionary.Add(FNV1A64HashAlgorithm.HashString(generatedResource.Path), (generatedResource, array));
+		}
+		cancellation.ThrowIfCancellationRequested();
+		using (FileStream fileStream = new FileStream(archivePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+		{
+			if (!new ArchiveWriter(new HashService(autoLoad: false), exportLogger).WriteArchive(new DirectoryInfo(rawDirectory), fileStream))
+			{
+				throw new InvalidDataException("WolvenKit could not pack the generated world archive.");
+			}
+			fileStream.Flush(flushToDisk: true);
+		}
+		WolvenKit.RED4.Archive.IO.EFileReadErrorCodes eFileReadErrorCodes = new ArchiveReader().ReadArchive(archivePath, new HashService(autoLoad: false), out Archive ar);
+		if (eFileReadErrorCodes != WolvenKit.RED4.Archive.IO.EFileReadErrorCodes.NoError)
+		{
+			ar?.Dispose();
+			throw new InvalidDataException($"Generated archive could not be read: {eFileReadErrorCodes}");
+		}
+		using (ar)
+		{
+			if (!ar.Files.Keys.Order().SequenceEqual(dictionary.Keys.Order()))
+			{
+				throw new InvalidDataException("Generated archive contains missing or unexpected resources.");
+			}
+			foreach (var (key2, gameFile2) in ar.Files)
+			{
+				cancellation.ThrowIfCancellationRequested();
+				using MemoryStream memoryStream2 = new MemoryStream();
+				gameFile2.Extract(memoryStream2);
+				if (!((ReadOnlySpan<byte>)memoryStream2.ToArray().AsSpan()).SequenceEqual((ReadOnlySpan<byte>)dictionary[key2].Item2))
+				{
+					throw new InvalidDataException("Packed resource differs: " + dictionary[key2].Item1.Path);
+				}
+			}
+		}
+		return new PackedWorld(dictionary.Select((KeyValuePair<ulong, (GeneratedResource Resource, byte[] Bytes)> e) => new PackedResource(e.Value.Resource.Path, e.Key, Convert.ToHexString(SHA256.HashData(e.Value.Bytes)), e.Value.Bytes.Length)).ToArray(), world.Objects, exportLogger.Messages.ToArray());
+	}
+
+	private static void VerifyResource(GeneratedResource original, byte[] bytes)
+	{
+		using MemoryStream input = new MemoryStream(bytes);
+		using CR2WReader cR2WReader = new CR2WReader(input);
+		cR2WReader.ParsingError += SectorReader.TolerateSectorParsingError;
+		WolvenKit.RED4.Archive.IO.EFileReadErrorCodes eFileReadErrorCodes = cR2WReader.ReadFile(out CR2WFile file);
+		if (eFileReadErrorCodes != WolvenKit.RED4.Archive.IO.EFileReadErrorCodes.NoError || file == null)
+		{
+			throw new InvalidDataException($"Generated CR2W read failed: {eFileReadErrorCodes}");
+		}
+		using (file)
+		{
+			if (original.File.RootChunk is worldStreamingSector worldStreamingSector2)
+			{
+				if (!(file.RootChunk is worldStreamingSector worldStreamingSector3) || (int)worldStreamingSector3.Version != (int)worldStreamingSector2.Version || worldStreamingSector3.Nodes.Count != worldStreamingSector2.Nodes.Count || !(worldStreamingSector3.NodeData.Buffer.Data is worldNodeDataBuffer worldNodeDataBuffer2) || worldNodeDataBuffer2.Count != ((worldNodeDataBuffer)worldStreamingSector2.NodeData.Buffer.Data).Count)
+				{
+					throw new InvalidDataException("Generated sector lost node definitions or placement data.");
+				}
+				ResourceIdentity source = new ResourceIdentity(1uL, original.Path, "roundtrip");
+				SectorSnapshot sectorSnapshot = SectorReader.Convert(worldStreamingSector2, source, (ulong _) => (ArchiveResource?)null);
+				SectorSnapshot sectorSnapshot2 = SectorReader.Convert(worldStreamingSector3, source, (ulong _) => (ArchiveResource?)null);
+				if (!sectorSnapshot.Placements.SequenceEqual(sectorSnapshot2.Placements))
+				{
+					throw new InvalidDataException("Generated sector placements changed during serialization.");
+				}
+				if (sectorSnapshot.CollisionActors.Length != sectorSnapshot2.CollisionActors.Length || sectorSnapshot.CollisionActors.Zip(sectorSnapshot2.CollisionActors).Any(((CollisionActorRecord First, CollisionActorRecord Second) p) => p.First.Shapes.Length != p.Second.Shapes.Length || System.Numerics.Vector3.Distance(p.First.Transform.Position, p.Second.Transform.Position) > 0.01f))
+				{
+					throw new InvalidDataException("Generated collision changed during serialization.");
+				}
+				return;
+			}
+			if (original.File.RootChunk is worldStreamingBlock worldStreamingBlock2)
+			{
+				if (!(file.RootChunk is worldStreamingBlock worldStreamingBlock3) || worldStreamingBlock3.Descriptors.Count != worldStreamingBlock2.Descriptors.Count)
+				{
+					throw new InvalidDataException("Generated block lost its sector descriptors.");
+				}
+				for (int num = 0; num < worldStreamingBlock2.Descriptors.Count; num++)
+				{
+					worldStreamingSectorDescriptor worldStreamingSectorDescriptor2 = worldStreamingBlock3.Descriptors[num];
+					worldStreamingSectorDescriptor worldStreamingSectorDescriptor3 = worldStreamingBlock2.Descriptors[num];
+					if (!worldStreamingSectorDescriptor2.Data.Equals(worldStreamingSectorDescriptor3.Data) || !worldStreamingSectorDescriptor2.StreamingBox.Equals(worldStreamingSectorDescriptor3.StreamingBox) || (uint)worldStreamingSectorDescriptor2.NumNodeRanges != (uint)worldStreamingSectorDescriptor3.NumNodeRanges || (byte)worldStreamingSectorDescriptor2.Level != (byte)worldStreamingSectorDescriptor3.Level || !worldStreamingSectorDescriptor2.Category.Equals(worldStreamingSectorDescriptor3.Category))
+					{
+						throw new InvalidDataException("Generated streaming descriptor changed during serialization.");
+					}
+				}
+				return;
+			}
+			if (original.File.RootChunk is gameDeviceResource gameDeviceResource2)
+			{
+				if (file.RootChunk is gameDeviceResource gameDeviceResource3)
+				{
+					gameDeviceResourceData chunk = gameDeviceResource3.Data.Chunk;
+					if (chunk != null)
+					{
+						gameDeviceResourceData chunk2 = gameDeviceResource2.Data.Chunk;
+						if (chunk2 != null && chunk.Unk1.Count == chunk2.Unk1.Count && !chunk.Unk1.Zip(chunk2.Unk1).Any(((gameDeviceResourceData_Cls1 First, gameDeviceResourceData_Cls1 Second) p) => (ulong)p.First.Hash != (ulong)p.Second.Hash || p.First.ClassName != p.Second.ClassName || p.First.Children.Count != p.Second.Children.Count || p.First.Parents.Count != p.Second.Parents.Count))
+						{
+							return;
+						}
+					}
+				}
+				throw new InvalidDataException("Generated device graph changed during serialization.");
+			}
+			if (original.File.RootChunk is gamePersistentStateDataResource gamePersistentStateDataResource2)
+			{
+				if (!(file.RootChunk is gamePersistentStateDataResource gamePersistentStateDataResource3) || !(gamePersistentStateDataResource3.Buffer.Data is RedPackage redPackage) || !(gamePersistentStateDataResource2.Buffer.Data is RedPackage redPackage2) || redPackage.Chunks.Count != redPackage2.Chunks.Count || redPackage.Chunks.Zip(redPackage2.Chunks).Any(((RedBaseClass First, RedBaseClass Second) p) => p.First.GetType() != p.Second.GetType()))
+				{
+					throw new InvalidDataException("Generated persistent states changed during serialization.");
+				}
+				return;
+			}
+			if (original.File.RootChunk is JsonResource { Root: { Chunk: localizationPersistenceOnScreenEntries chunk3 } })
+			{
+				if (!(file.RootChunk is JsonResource { Root: { Chunk: localizationPersistenceOnScreenEntries chunk4 } }) || chunk4.Entries.Count != chunk3.Entries.Count || chunk4.Entries.Zip(chunk3.Entries).Any(((localizationPersistenceOnScreenEntry First, localizationPersistenceOnScreenEntry Second) p) => p.First.SecondaryKey != p.Second.SecondaryKey || p.First.FemaleVariant != p.Second.FemaleVariant))
+				{
+					throw new InvalidDataException("Generated floor names changed during serialization.");
+				}
+				return;
+			}
+			throw new NotSupportedException("Only authored sectors, their block and the elevators' device patches may enter this package.");
+		}
+	}
+
+	private static WolvenKit.RED4.Types.Vector3 V3(System.Numerics.Vector3 v)
+	{
+		return new WolvenKit.RED4.Types.Vector3
+		{
+			X = v.X,
+			Y = v.Y,
+			Z = v.Z
+		};
+	}
+
+	private static WolvenKit.RED4.Types.Vector4 V4(System.Numerics.Vector3 v)
+	{
+		return new WolvenKit.RED4.Types.Vector4
+		{
+			X = v.X,
+			Y = v.Y,
+			Z = v.Z,
+			W = 0f
+		};
+	}
+
+	private static WolvenKit.RED4.Types.Vector4 V4(float x, float y, float z, float w)
+	{
+		return new WolvenKit.RED4.Types.Vector4
+		{
+			X = x,
+			Y = y,
+			Z = z,
+			W = w
+		};
+	}
 }

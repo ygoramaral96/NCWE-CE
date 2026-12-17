@@ -1,215 +1,330 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Numerics;
 using NCWE.Core;
 using NCWE.Core.MeshEditing;
 using NCWE.Formats.CustomMeshes;
 using SharpGLTF.Schema2;
+using WolvenKit.Common;
 using WolvenKit.Common.Model.Arguments;
 using WolvenKit.Common.Services;
 using WolvenKit.Core.Interfaces;
 using WolvenKit.Modkit.RED4;
+using WolvenKit.Modkit.RED4.GeneralStructs;
 using WolvenKit.Modkit.RED4.Tools;
+using WolvenKit.RED4.Archive.CR2W;
 using WolvenKit.RED4.CR2W;
 using WolvenKit.RED4.Types;
-using WolvenKit.Common;
-using Vector2 = System.Numerics.Vector2;
-using Vector3 = System.Numerics.Vector3;
-using Vector4 = System.Numerics.Vector4;
 
 namespace NCWE.Formats.MeshEditing;
 
-// Writes an edited game mesh: the game's own .mesh (materials, appearances, parameters and flags
-// kept) with its geometry replaced by the edited parts, through WolvenKit's glTF importer, the way
-// modders round-trip meshes through Blender. One LOD: the edited parts draw at every distance.
-// Each part becomes a render chunk wearing the material slot of the chunk it came from.
 public static class EditedMeshCooker
 {
-    // Bumped whenever the cooked output changes for the same edit.
-    public const int Format = 2;   // 2: jambs continue the wall's UVs
+	private sealed class CookLogger : ILoggerService
+	{
+		public List<string> Errors { get; } = new List<string>();
 
-    public static byte[] Cook(GameArchiveIndex index, string sourcePath, EditableMesh edited, string workDirectory, string identity)
-    {
-        var parts = edited.Parts.Where(p => p.TriangleCount > 0).Select(Compact).ToList();
-        if (parts.Count == 0) throw new InvalidDataException("Every face of the mesh was deleted: delete the object instead.");
-        using var file = index.ReadFile(sourcePath) ?? throw new FileNotFoundException("The edited mesh's original is not in the game's archives.", sourcePath);
-        if (file.RootChunk is not CMesh { RenderResourceBlob.Chunk: rendRenderMeshBlob blob } mesh) throw new InvalidDataException("The edited mesh's original has no render data.");
-        int chunks = blob.Header.RenderChunkInfos.Count;
+		public LoggerVerbosity LoggerVerbosity { get; private set; }
 
-        // The original, made ready for new geometry: one LOD, one render chunk per edited part (each
-        // with the render flags of its source chunk), the appearances' slots in that order.
-        var sourceInfos = blob.Header.RenderChunkInfos.ToArray();
-        blob.Header.RenderChunkInfos.Clear();
-        foreach (var part in parts)
-        {
-            var source = part.Chunk >= 0 && part.Chunk < sourceInfos.Length ? sourceInfos[part.Chunk] : null;
-            blob.Header.RenderChunkInfos.Add(new rendChunk
-            {
-                RenderMask = source?.RenderMask ?? (Enums.EMeshChunkFlags.MCF_RenderInScene | Enums.EMeshChunkFlags.MCF_RenderInShadows),
-                LodMask = 1
-            });
-        }
-        foreach (var appearance in mesh.Appearances.Select(a => a.Chunk).OfType<meshMeshAppearance>())
-        {
-            var before = appearance.ChunkMaterials.ToArray();
-            var slots = new CArray<CName>();
-            foreach (var part in parts) slots.Add(before.Length == 0 ? (CName)"default" : before[Math.Clamp(part.Chunk, 0, before.Length - 1)]);
-            appearance.ChunkMaterials = slots;
-        }
-        mesh.LodLevelInfo = new CArray<CFloat> { 0 };
-        blob.Header.RenderLODs = new CArray<CFloat> { 0 };
-        // Data computed from the old triangles.
-        blob.Header.Topology.Clear(); blob.Header.TopologyData.Clear(); blob.Header.TopologyMetadata.Clear(); blob.Header.OpacityMicromaps.Clear();
-        foreach (var parameter in mesh.Parameters.ToArray())
-            if (parameter.Chunk is meshMeshParamGarmentSupport or meshMeshParamCloth or meshMeshParamCloth_Graphical or meshMeshParamTerrain)
-                mesh.Parameters.Remove(parameter);
+		public void SetLoggerVerbosity(LoggerVerbosity verbosity)
+		{
+			LoggerVerbosity = verbosity;
+		}
 
-        Directory.CreateDirectory(workDirectory);
-        string glb = Path.Combine(workDirectory, $"edit-{Guid.NewGuid():N}.glb");
-        try
-        {
-            WriteGlb(parts, glb);
-            using var stream = new MemoryStream();   // expandable: WolvenKit rewrites it in place
-            stream.Write(CustomCr2w.Write(mesh)); stream.Position = 0;
-            var logger = new CookLogger();
-            var hashes = new HashService(false); var hooks = new HookService();
-            var tools = new ModTools(logger, null!, hashes, new Red4ParserService(hashes, logger, hooks), null!, hooks);
-            var args = new GltfImportArgs { ImportMaterials = false, OverrideMeshNameWithNodeName = true, FillEmpty = false, ImportGarmentSupport = false };
-            if (!tools.ImportMesh(new FileInfo(glb), stream, args))
-                throw new InvalidDataException("WolvenKit could not write the edited geometry." + (logger.Errors.Count > 0 ? " " + string.Join(" ", logger.Errors) : ""));
-            using var imported = CustomCr2w.Read(stream.ToArray());
-            if (imported.RootChunk is not CMesh written || written.RenderResourceBlob.Chunk is not rendRenderMeshBlob writtenBlob)
-                throw new InvalidDataException("The edited mesh has no render data.");
-            if (writtenBlob.Header.RenderChunkInfos.Count != parts.Count)
-                throw new InvalidDataException($"The edited mesh has {writtenBlob.Header.RenderChunkInfos.Count} chunks for {parts.Count} parts.");
-            written.SurfaceAreaPerAxis = SurfaceArea(parts);
-            // Its own geometry identity (the original's would make the game take it for that mesh).
-            written.GeometryHash = CustomMeshInfo.Fnv1a64($"{sourcePath}|{identity}|{Format}");
-            var bytes = CustomCr2w.Write(written);
-            Verify(bytes, parts);
-            return bytes;
-        }
-        finally { try { File.Delete(glb); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
-    }
+		public void Info(string s)
+		{
+		}
 
-    // A part without the vertices no triangle uses any more (the cut and delete leave some).
-    private static EditablePart Compact(EditablePart part)
-    {
-        var remap = new int[part.VertexCount]; Array.Fill(remap, -1);
-        var used = new List<int>();
-        foreach (int v in part.Indices) if (remap[v] < 0) { remap[v] = used.Count; used.Add(v); }
-        return new EditablePart
-        {
-            Name = part.Name, Chunk = part.Chunk, LodMask = 1,
-            Positions = [.. used.Select(v => part.Positions[v])], Normals = [.. used.Select(v => part.Normals[v])],
-            Tangents = part.Tangents is null ? null : [.. used.Select(v => part.Tangents[v])],
-            Uv0 = [.. used.Select(v => part.Uv0[v])], Uv1 = part.Uv1 is null ? null : [.. used.Select(v => part.Uv1[v])],
-            Colors = part.Colors is null ? null : [.. used.Select(v => part.Colors[v])],
-            Indices = [.. part.Indices.Select(v => remap[v])]
-        };
-    }
+		public void Warning(string s)
+		{
+		}
 
-    // glTF (Y up, the parts' space): one node and one mesh per part, named in part order.
-    internal static void WriteGlb(IReadOnlyList<EditablePart> parts, string path)
-    {
-        var model = ModelRoot.CreateModel();
-        var scene = model.UseScene("scene");
-        for (int i = 0; i < parts.Count; i++)
-        {
-            var part = parts[i];
-            string name = $"piece_{i:0000}";
-            var primitive = model.CreateMesh(name).CreatePrimitive()
-                .WithVertexAccessor("POSITION", part.Positions.ToArray())
-                .WithVertexAccessor("NORMAL", part.Normals.ToArray())
-                .WithVertexAccessor("TANGENT", (part.Tangents ?? Tangents(part)).ToArray())
-                .WithVertexAccessor("TEXCOORD_0", part.Uv0.ToArray());
-            // The importer turns UV0 over (V = 1 - v) but writes UV1 as it is (read back on the probe).
-            if (part.Uv1 is { } uv1) primitive.WithVertexAccessor("TEXCOORD_1", uv1.Select(u => new Vector2(u.X, 1 - u.Y)).ToArray());
-            if (part.Colors is { } colors) primitive.WithVertexAccessor("COLOR_0", colors.Select(c => Vector4.Clamp(c, Vector4.Zero, Vector4.One)).ToArray());
-            // WolvenKit's importer swaps the first two corners of each glTF triangle (its exporter
-            // does the same): written swapped, the game gets the original winding back.
-            var indices = part.Indices.ToArray();
-            for (int t = 0; t + 2 < indices.Length; t += 3) (indices[t], indices[t + 1]) = (indices[t + 1], indices[t]);
-            primitive.WithIndicesAccessor(PrimitiveType.TRIANGLES, indices);
-            scene.CreateNode(name).Mesh = model.LogicalMeshes[i];
-        }
-        model.SaveGLB(path);
-    }
+		public void Error(string s)
+		{
+			Errors.Add(s);
+		}
 
-    // Tangents along U for a part read without them.
-    private static List<Vector4> Tangents(EditablePart part)
-    {
-        var sums = new Vector3[part.VertexCount];
-        for (int f = 0; f < part.TriangleCount; f++)
-        {
-            var (a, b, c) = part.Triangle(f);
-            var e1 = part.Positions[b] - part.Positions[a]; var e2 = part.Positions[c] - part.Positions[a];
-            var d1 = part.Uv0[b] - part.Uv0[a]; var d2 = part.Uv0[c] - part.Uv0[a];
-            float det = d1.X * d2.Y - d2.X * d1.Y;
-            var t = MathF.Abs(det) > 1e-12f ? (e1 * d2.Y - e2 * d1.Y) / det : e1;
-            sums[a] += t; sums[b] += t; sums[c] += t;
-        }
-        var result = new List<Vector4>(part.VertexCount);
-        for (int v = 0; v < part.VertexCount; v++)
-        {
-            var n = part.Normals[v];
-            var t = sums[v] - n * Vector3.Dot(n, sums[v]);
-            if (t.LengthSquared() < 1e-12f) t = Vector3.Cross(MathF.Abs(n.Y) < .9f ? Vector3.UnitY : Vector3.UnitX, n);
-            result.Add(new(Vector3.Normalize(t), 1));
-        }
-        return result;
-    }
+		public void Error(Exception exception)
+		{
+			Errors.Add(exception.Message);
+		}
 
-    private static WolvenKit.RED4.Types.Vector3 SurfaceArea(IEnumerable<EditablePart> parts)
-    {
-        double x = 0, y = 0, z = 0;
-        foreach (var part in parts)
-            for (int f = 0; f < part.TriangleCount; f++)
-            {
-                var cross = part.FaceCross(f) * .5f;
-                x += MathF.Abs(cross.X); y += MathF.Abs(cross.Z); z += MathF.Abs(cross.Y);   // view (x, y up, -north) -> game
-            }
-        return new WolvenKit.RED4.Types.Vector3 { X = (float)x, Y = (float)y, Z = (float)z };
-    }
+		public void Success(string s)
+		{
+		}
 
-    // Read back: one chunk per part, every vertex, whole triangles, the appearances covering them.
-    private static void Verify(byte[] bytes, IReadOnlyList<EditablePart> parts)
-    {
-        using var file = CustomCr2w.Read(bytes);
-        if (file.RootChunk is not CMesh { RenderResourceBlob.Chunk: rendRenderMeshBlob blob } mesh) throw new InvalidDataException("The edited mesh cannot be read back.");
-        var info = MeshTools.GetMeshesinfo(blob, mesh);
-        using var buffer = new MemoryStream(blob.RenderBuffer.Buffer.GetBytes());
-        var raw = MeshTools.ContainRawMesh(buffer, info, false);
-        if (raw.Count != parts.Count) throw new InvalidDataException($"The edited mesh holds {raw.Count} chunks instead of {parts.Count}.");
-        for (int i = 0; i < raw.Count; i++)
-        {
-            int vertices = raw[i].positions?.Length ?? 0, indices = raw[i].indices?.Length ?? 0;
-            if (!PartIntact(vertices, indices, parts[i].VertexCount, parts[i].Indices.Count))
-                throw new InvalidDataException($"Part {i} of the edited mesh lost geometry ({vertices} vertices and {indices} indices written, {parts[i].VertexCount} and {parts[i].Indices.Count} expected).");
-        }
-        foreach (var appearance in mesh.Appearances.Select(a => a.Chunk).OfType<meshMeshAppearance>())
-            if (appearance.ChunkMaterials.Count != raw.Count) throw new InvalidDataException($"The appearance {appearance.Name} does not cover every chunk of the edited mesh.");
-    }
+		public void Debug(string s)
+		{
+		}
+	}
 
-    // Every vertex and whole triangles. WolvenKit's importer drops a handful of triangles from some
-    // dense meshes (every vertex kept): half a percent of a part is accepted, or a few triangles of
-    // a small one while it keeps 98% of them; more is real geometry loss.
-    internal static bool PartIntact(int vertices, int indices, int expectedVertices, int expectedIndices)
-    {
-        if (vertices != expectedVertices || indices % 3 != 0 || indices > expectedIndices) return false;
-        double dropped = (expectedIndices - indices) / 3.0, triangles = expectedIndices / 3.0;
-        return dropped <= Math.Max(triangles * .005, Math.Min(4, triangles * .02));
-    }
+	public const int Format = 2;
 
-    private sealed class CookLogger : ILoggerService
-    {
-        public List<string> Errors { get; } = [];
-        public LoggerVerbosity LoggerVerbosity { get; private set; }
-        public void SetLoggerVerbosity(LoggerVerbosity verbosity) => LoggerVerbosity = verbosity;
-        public void Info(string s) { }
-        public void Warning(string s) { }
-        public void Error(string s) => Errors.Add(s);
-        public void Error(Exception exception) => Errors.Add(exception.Message);
-        public void Success(string s) { }
-        public void Debug(string s) { }
-    }
+	public static byte[] Cook(GameArchiveIndex index, string sourcePath, EditableMesh edited, string workDirectory, string identity)
+	{
+		List<EditablePart> list = edited.Parts.Where((EditablePart p) => p.TriangleCount > 0).Select(Compact).ToList();
+		if (list.Count == 0)
+		{
+			throw new InvalidDataException("Every face of the mesh was deleted: delete the object instead.");
+		}
+		using CR2WFile cR2WFile = index.ReadMeshFile(sourcePath) ?? throw new FileNotFoundException("The edited mesh's original is neither in the game's archives nor in the custom mesh library.", sourcePath);
+		if (!(cR2WFile.RootChunk is CMesh { RenderResourceBlob: { Chunk: rendRenderMeshBlob chunk } } cMesh))
+		{
+			throw new InvalidDataException("The edited mesh's original has no render data.");
+		}
+		_ = chunk.Header.RenderChunkInfos.Count;
+		rendChunk[] array = chunk.Header.RenderChunkInfos.ToArray();
+		chunk.Header.RenderChunkInfos.Clear();
+		foreach (EditablePart item in list)
+		{
+			rendChunk rendChunk2 = ((item.Chunk >= 0 && item.Chunk < array.Length) ? array[item.Chunk] : null);
+			chunk.Header.RenderChunkInfos.Add(new rendChunk
+			{
+				RenderMask = (rendChunk2?.RenderMask ?? ((CBitField<Enums.EMeshChunkFlags>)(Enums.EMeshChunkFlags.MCF_RenderInScene | Enums.EMeshChunkFlags.MCF_RenderInShadows))),
+				LodMask = (byte)1
+			});
+		}
+		foreach (meshMeshAppearance item2 in cMesh.Appearances.Select((CHandle<meshMeshAppearance> a) => a.Chunk).OfType<meshMeshAppearance>())
+		{
+			CName[] array2 = item2.ChunkMaterials.ToArray();
+			CArray<CName> cArray = new CArray<CName>();
+			foreach (EditablePart item3 in list)
+			{
+				cArray.Add((array2.Length == 0) ? ((CName)"default") : array2[Math.Clamp(item3.Chunk, 0, array2.Length - 1)]);
+			}
+			item2.ChunkMaterials = cArray;
+		}
+		cMesh.LodLevelInfo = new CArray<CFloat> { 0f };
+		chunk.Header.RenderLODs = new CArray<CFloat> { 0f };
+		chunk.Header.Topology.Clear();
+		chunk.Header.TopologyData.Clear();
+		chunk.Header.TopologyMetadata.Clear();
+		chunk.Header.OpacityMicromaps.Clear();
+		CHandle<meshMeshParameter>[] array3 = cMesh.Parameters.ToArray();
+		foreach (CHandle<meshMeshParameter> cHandle in array3)
+		{
+			meshMeshParameter chunk2 = cHandle.Chunk;
+			if ((chunk2 is meshMeshParamGarmentSupport || chunk2 is meshMeshParamCloth || chunk2 is meshMeshParamCloth_Graphical || chunk2 is meshMeshParamTerrain) ? true : false)
+			{
+				cMesh.Parameters.Remove(cHandle);
+			}
+		}
+		Directory.CreateDirectory(workDirectory);
+		string text = Path.Combine(workDirectory, $"edit-{Guid.NewGuid():N}.glb");
+		try
+		{
+			WriteGlb(list, text);
+			using MemoryStream memoryStream = new MemoryStream();
+			memoryStream.Write(CustomCr2w.Write(cMesh));
+			memoryStream.Position = 0L;
+			CookLogger cookLogger = new CookLogger();
+			HashService hashService = new HashService(autoLoad: false);
+			HookService hookService = new HookService();
+			if (!new ModTools(cookLogger, null, hashService, new Red4ParserService(hashService, cookLogger, hookService), null, hookService).ImportMesh(args: new GltfImportArgs
+			{
+				ImportMaterials = false,
+				OverrideMeshNameWithNodeName = true,
+				FillEmpty = false,
+				ImportGarmentSupport = false
+			}, inGltfFile: new FileInfo(text), inMeshStream: memoryStream))
+			{
+				throw new InvalidDataException("WolvenKit could not write the edited geometry." + ((cookLogger.Errors.Count > 0) ? (" " + string.Join(" ", cookLogger.Errors)) : ""));
+			}
+			using CR2WFile cR2WFile2 = CustomCr2w.Read(memoryStream.ToArray());
+			if (!(cR2WFile2.RootChunk is CMesh cMesh2) || !(cMesh2.RenderResourceBlob.Chunk is rendRenderMeshBlob rendRenderMeshBlob2))
+			{
+				throw new InvalidDataException("The edited mesh has no render data.");
+			}
+			if (rendRenderMeshBlob2.Header.RenderChunkInfos.Count != list.Count)
+			{
+				throw new InvalidDataException($"The edited mesh has {rendRenderMeshBlob2.Header.RenderChunkInfos.Count} chunks for {list.Count} parts.");
+			}
+			cMesh2.SurfaceAreaPerAxis = SurfaceArea(list);
+			cMesh2.GeometryHash = CustomMeshInfo.Fnv1a64($"{sourcePath}|{identity}|{2}");
+			byte[] array4 = CustomCr2w.Write(cMesh2);
+			Verify(array4, list);
+			return array4;
+		}
+		finally
+		{
+			try
+			{
+				File.Delete(text);
+			}
+			catch (IOException)
+			{
+			}
+			catch (UnauthorizedAccessException)
+			{
+			}
+		}
+	}
+
+	private static EditablePart Compact(EditablePart part)
+	{
+		int[] remap = new int[part.VertexCount];
+		Array.Fill(remap, -1);
+		List<int> list = new List<int>();
+		foreach (int index in part.Indices)
+		{
+			if (remap[index] < 0)
+			{
+				remap[index] = list.Count;
+				list.Add(index);
+			}
+		}
+		return new EditablePart
+		{
+			Name = part.Name,
+			Chunk = part.Chunk,
+			LodMask = 1u,
+			Positions = list.Select((int v) => part.Positions[v]).ToList(),
+			Normals = list.Select((int v) => part.Normals[v]).ToList(),
+			Tangents = ((part.Tangents == null) ? null : list.Select((int v) => part.Tangents[v]).ToList()),
+			Uv0 = list.Select((int v) => part.Uv0[v]).ToList(),
+			Uv1 = ((part.Uv1 == null) ? null : list.Select((int v) => part.Uv1[v]).ToList()),
+			Colors = ((part.Colors == null) ? null : list.Select((int v) => part.Colors[v]).ToList()),
+			Indices = part.Indices.Select((int v) => remap[v]).ToList()
+		};
+	}
+
+	internal static void WriteGlb(IReadOnlyList<EditablePart> parts, string path)
+	{
+		ModelRoot modelRoot = ModelRoot.CreateModel();
+		Scene scene = modelRoot.UseScene("scene");
+		for (int i = 0; i < parts.Count; i++)
+		{
+			EditablePart editablePart = parts[i];
+			string name = $"piece_{i:0000}";
+			MeshPrimitive primitive = modelRoot.CreateMesh(name).CreatePrimitive().WithVertexAccessor("POSITION", editablePart.Positions.ToArray())
+				.WithVertexAccessor("NORMAL", editablePart.Normals.ToArray())
+				.WithVertexAccessor("TANGENT", (editablePart.Tangents ?? Tangents(editablePart)).ToArray())
+				.WithVertexAccessor("TEXCOORD_0", editablePart.Uv0.ToArray());
+			List<System.Numerics.Vector2> uv = editablePart.Uv1;
+			if (uv != null)
+			{
+				primitive.WithVertexAccessor("TEXCOORD_1", uv.Select((System.Numerics.Vector2 u) => new System.Numerics.Vector2(u.X, 1f - u.Y)).ToArray());
+			}
+			List<System.Numerics.Vector4> colors = editablePart.Colors;
+			if (colors != null)
+			{
+				primitive.WithVertexAccessor("COLOR_0", colors.Select((System.Numerics.Vector4 c) => System.Numerics.Vector4.Clamp(c, System.Numerics.Vector4.Zero, System.Numerics.Vector4.One)).ToArray());
+			}
+			int[] array = editablePart.Indices.ToArray();
+			for (int num = 0; num + 2 < array.Length; num += 3)
+			{
+				ref int reference = ref array[num];
+				ref int reference2 = ref array[num + 1];
+				int num2 = array[num + 1];
+				int num3 = array[num];
+				reference = num2;
+				reference2 = num3;
+			}
+			primitive.WithIndicesAccessor(PrimitiveType.TRIANGLES, array);
+			scene.CreateNode(name).Mesh = modelRoot.LogicalMeshes[i];
+		}
+		modelRoot.SaveGLB(path);
+	}
+
+	private static List<System.Numerics.Vector4> Tangents(EditablePart part)
+	{
+		System.Numerics.Vector3[] array = new System.Numerics.Vector3[part.VertexCount];
+		for (int i = 0; i < part.TriangleCount; i++)
+		{
+			(int A, int B, int C) tuple = part.Triangle(i);
+			int item = tuple.A;
+			int item2 = tuple.B;
+			int item3 = tuple.C;
+			System.Numerics.Vector3 vector = part.Positions[item2] - part.Positions[item];
+			System.Numerics.Vector3 vector2 = part.Positions[item3] - part.Positions[item];
+			System.Numerics.Vector2 vector3 = part.Uv0[item2] - part.Uv0[item];
+			System.Numerics.Vector2 vector4 = part.Uv0[item3] - part.Uv0[item];
+			float num = vector3.X * vector4.Y - vector4.X * vector3.Y;
+			System.Numerics.Vector3 vector5 = ((MathF.Abs(num) > 1E-12f) ? ((vector * vector4.Y - vector2 * vector3.Y) / num) : vector);
+			array[item] += vector5;
+			array[item2] += vector5;
+			array[item3] += vector5;
+		}
+		List<System.Numerics.Vector4> list = new List<System.Numerics.Vector4>(part.VertexCount);
+		for (int j = 0; j < part.VertexCount; j++)
+		{
+			System.Numerics.Vector3 vector6 = part.Normals[j];
+			System.Numerics.Vector3 value = array[j] - vector6 * System.Numerics.Vector3.Dot(vector6, array[j]);
+			if (value.LengthSquared() < 1E-12f)
+			{
+				value = System.Numerics.Vector3.Cross((MathF.Abs(vector6.Y) < 0.9f) ? System.Numerics.Vector3.UnitY : System.Numerics.Vector3.UnitX, vector6);
+			}
+			list.Add(new System.Numerics.Vector4(System.Numerics.Vector3.Normalize(value), 1f));
+		}
+		return list;
+	}
+
+	private static WolvenKit.RED4.Types.Vector3 SurfaceArea(IEnumerable<EditablePart> parts)
+	{
+		double num = 0.0;
+		double num2 = 0.0;
+		double num3 = 0.0;
+		foreach (EditablePart part in parts)
+		{
+			for (int i = 0; i < part.TriangleCount; i++)
+			{
+				System.Numerics.Vector3 vector = part.FaceCross(i) * 0.5f;
+				num += (double)MathF.Abs(vector.X);
+				num2 += (double)MathF.Abs(vector.Z);
+				num3 += (double)MathF.Abs(vector.Y);
+			}
+		}
+		return new WolvenKit.RED4.Types.Vector3
+		{
+			X = (float)num,
+			Y = (float)num2,
+			Z = (float)num3
+		};
+	}
+
+	private static void Verify(byte[] bytes, IReadOnlyList<EditablePart> parts)
+	{
+		using CR2WFile cR2WFile = CustomCr2w.Read(bytes);
+		if (!(cR2WFile.RootChunk is CMesh { RenderResourceBlob: { Chunk: rendRenderMeshBlob chunk } } cMesh))
+		{
+			throw new InvalidDataException("The edited mesh cannot be read back.");
+		}
+		MeshesInfo meshesinfo = MeshTools.GetMeshesinfo(chunk, cMesh);
+		using MemoryStream gfs = new MemoryStream(chunk.RenderBuffer.Buffer.GetBytes());
+		List<RawMeshContainer> list = MeshTools.ContainRawMesh(gfs, meshesinfo, lodFilter: false, ulong.MaxValue);
+		if (list.Count != parts.Count)
+		{
+			throw new InvalidDataException($"The edited mesh holds {list.Count} chunks instead of {parts.Count}.");
+		}
+		for (int i = 0; i < list.Count; i++)
+		{
+			int num = list[i].positions?.Length ?? 0;
+			int num2 = list[i].indices?.Length ?? 0;
+			if (!PartIntact(num, num2, parts[i].VertexCount, parts[i].Indices.Count))
+			{
+				throw new InvalidDataException($"Part {i} of the edited mesh lost geometry ({num} vertices and {num2} indices written, {parts[i].VertexCount} and {parts[i].Indices.Count} expected).");
+			}
+		}
+		foreach (meshMeshAppearance item in cMesh.Appearances.Select((CHandle<meshMeshAppearance> a) => a.Chunk).OfType<meshMeshAppearance>())
+		{
+			if (item.ChunkMaterials.Count != list.Count)
+			{
+				throw new InvalidDataException($"The appearance {item.Name} does not cover every chunk of the edited mesh.");
+			}
+		}
+	}
+
+	internal static bool PartIntact(int vertices, int indices, int expectedVertices, int expectedIndices)
+	{
+		if (vertices != expectedVertices || indices % 3 != 0 || indices > expectedIndices)
+		{
+			return false;
+		}
+		double num = (double)(expectedIndices - indices) / 3.0;
+		double num2 = (double)expectedIndices / 3.0;
+		return num <= Math.Max(num2 * 0.005, Math.Min(4.0, num2 * 0.02));
+	}
 }

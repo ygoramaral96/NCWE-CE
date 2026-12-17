@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NCWE.Core;
@@ -6,153 +12,263 @@ using NCWE.Formats.CustomMeshes;
 
 namespace NCWE.Formats;
 
-// The user's materials, under <state>\Materials:
-// - bank\<id>.json (MaterialAsset) and bank\<id>.png (its sphere): the material bank, made by the
-//   user, imported from game meshes and materials, reused across projects;
-// - textures\<sha256>.<ext>: every texture a bank or project material uses, named by its content
-//   (the same image is kept once; a name never changes what it shows), so a material copied into
-//   a project still finds its textures, and a project package carries exactly those files.
 public sealed class MaterialStore
 {
-    public string Root { get; }
-    public string BankFolder => Path.Combine(Root, "bank");
-    public string TexturesFolder => Path.Combine(Root, "textures");
-    // The bank changed (a material saved or deleted).
-    public event Action? Changed;
+	public string Root { get; }
 
-    public MaterialStore(string root)
-    {
-        Root = Path.GetFullPath(root);
-        Directory.CreateDirectory(BankFolder); Directory.CreateDirectory(TexturesFolder);
-    }
+	public string BankFolder => Path.Combine(Root, "bank");
 
-    // --- Textures -----------------------------------------------------------------------------
+	public string TexturesFolder => Path.Combine(Root, "textures");
 
-    // A texture file kept by its content: its store name ("<sha256>.<ext>").
-    public string AddTexture(string source)
-    {
-        if (!TextureFiles.IsImage(source)) throw new InvalidDataException("Not a supported image: " + Path.GetFileName(source));
-        var info = new FileInfo(source);
-        if (!info.Exists) throw new FileNotFoundException(source);
-        if (info.Length > 256L << 20) throw new InvalidDataException("Images are 256 MiB at most.");
-        _ = TextureFiles.Size(source) ?? throw new InvalidDataException("Unreadable image: " + Path.GetFileName(source));
-        string hash;
-        using (var stream = File.OpenRead(source)) hash = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
-        string name = hash + Path.GetExtension(source).ToLowerInvariant();
-        string target = Path.Combine(TexturesFolder, name);
-        if (!File.Exists(target))
-        {
-            string temporary = target + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
-            File.Copy(source, temporary, true);
-            try { File.Move(temporary, target, false); }
-            catch (IOException) when (File.Exists(target)) { File.Delete(temporary); }
-        }
-        return name;
-    }
+	public event Action? Changed;
 
-    // An image kept as a PNG texture (pixels the editor made, such as a texture read from the game).
-    public string AddTexture(RgbaImage image)
-    {
-        string temporary = Path.Combine(TexturesFolder, "new-" + Guid.NewGuid().ToString("N") + ".png");
-        try { TextureFiles.SavePng(image, temporary); return AddTexture(temporary); }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
-    }
+	public MaterialStore(string root)
+	{
+		Root = Path.GetFullPath(root);
+		Directory.CreateDirectory(BankFolder);
+		Directory.CreateDirectory(TexturesFolder);
+	}
 
-    // A texture received under its store name (a project package): kept when its content matches
-    // the name, which a texture already here always does. Returns whether it was added.
-    public bool InstallTexture(string name, Stream content)
-    {
-        if (!IsTextureName(name) || TexturePath(name) is not null) return false;
-        string target = Path.Combine(TexturesFolder, name), temporary = target + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
-        try
-        {
-            string hash;
-            using (var file = File.Create(temporary))
-            {
-                content.CopyTo(file);
-                file.Position = 0;
-                hash = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
-            }
-            if (hash != name[..64]) return false;
-            try { File.Move(temporary, target, false); }
-            catch (IOException) when (File.Exists(target)) { return false; }
-            return true;
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
-    }
+	public string AddTexture(string source)
+	{
+		if (!TextureFiles.IsImage(source))
+		{
+			throw new InvalidDataException("Not a supported image: " + Path.GetFileName(source));
+		}
+		FileInfo fileInfo = new FileInfo(source);
+		if (!fileInfo.Exists)
+		{
+			throw new FileNotFoundException(source);
+		}
+		if (fileInfo.Length > 268435456)
+		{
+			throw new InvalidDataException("Images are 256 MiB at most.");
+		}
+		_ = TextureFiles.Size(source) ?? throw new InvalidDataException("Unreadable image: " + Path.GetFileName(source));
+		string text;
+		using (FileStream source2 = File.OpenRead(source))
+		{
+			text = Convert.ToHexString(SHA256.HashData(source2)).ToLowerInvariant();
+		}
+		string text2 = text + Path.GetExtension(source).ToLowerInvariant();
+		string text3 = Path.Combine(TexturesFolder, text2);
+		if (!File.Exists(text3))
+		{
+			string text4 = text3 + ".tmp-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+			File.Copy(source, text4, overwrite: true);
+			try
+			{
+				File.Move(text4, text3, overwrite: false);
+			}
+			catch (IOException) when (File.Exists(text3))
+			{
+				File.Delete(text4);
+			}
+		}
+		return text2;
+	}
 
-    public static bool IsTextureName(string? name) => name is { Length: > 64 and < 80 } && name[..64].All(char.IsAsciiHexDigitLower) && name[64] == '.'
-        && TextureFiles.ImageExtensions.Contains(name[64..]);
+	public string AddTexture(RgbaImage image)
+	{
+		string text = Path.Combine(TexturesFolder, "new-" + Guid.NewGuid().ToString("N") + ".png");
+		try
+		{
+			TextureFiles.SavePng(image, text);
+			return AddTexture(text);
+		}
+		finally
+		{
+			if (File.Exists(text))
+			{
+				File.Delete(text);
+			}
+		}
+	}
 
-    // The file of a store texture (null: not a store name, or missing).
-    public string? TexturePath(string? name)
-    {
-        if (!IsTextureName(name)) return null;
-        string path = Path.Combine(TexturesFolder, name!);
-        return File.Exists(path) ? path : null;
-    }
+	public bool InstallTexture(string name, Stream content)
+	{
+		if (!IsTextureName(name) || TexturePath(name) != null)
+		{
+			return false;
+		}
+		string text = Path.Combine(TexturesFolder, name);
+		string text2 = text + ".tmp-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+		try
+		{
+			string text3;
+			using (FileStream fileStream = File.Create(text2))
+			{
+				content.CopyTo(fileStream);
+				fileStream.Position = 0L;
+				text3 = Convert.ToHexString(SHA256.HashData(fileStream)).ToLowerInvariant();
+			}
+			if (text3 != name.Substring(0, 64))
+			{
+				return false;
+			}
+			try
+			{
+				File.Move(text2, text, overwrite: false);
+			}
+			catch (IOException) when (File.Exists(text))
+			{
+				return false;
+			}
+			return true;
+		}
+		finally
+		{
+			if (File.Exists(text2))
+			{
+				File.Delete(text2);
+			}
+		}
+	}
 
-    // --- Bank ------------------------------------------------------------------------------------
+	public static bool IsTextureName(string? name)
+	{
+		if (name != null)
+		{
+			int length = name.Length;
+			if (length > 64 && length < 80 && name.Substring(0, 64).All(char.IsAsciiHexDigitLower) && name[64] == '.')
+			{
+				return TextureFiles.ImageExtensions.Contains(name.Substring(64));
+			}
+		}
+		return false;
+	}
 
-    private string AssetPath(string id) => MaterialAsset.IsValidId(id) ? Path.Combine(BankFolder, id + ".json") : throw new InvalidDataException("Invalid material id: " + id);
-    public string ThumbnailPath(string id) => Path.Combine(BankFolder, id + ".png");
+	public string? TexturePath(string? name)
+	{
+		if (!IsTextureName(name))
+		{
+			return null;
+		}
+		string text = Path.Combine(TexturesFolder, name);
+		if (!File.Exists(text))
+		{
+			return null;
+		}
+		return text;
+	}
 
-    public IReadOnlyList<MaterialAsset> List()
-    {
-        var items = new List<MaterialAsset>();
-        foreach (var file in Directory.EnumerateFiles(BankFolder, "*.json"))
-        {
-            try { if (Read(file) is { } asset) items.Add(asset); }
-            catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException) { }
-        }
-        return [.. items.OrderBy(a => a.Category, StringComparer.CurrentCultureIgnoreCase).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)];
-    }
+	private string AssetPath(string id)
+	{
+		if (!MaterialAsset.IsValidId(id))
+		{
+			throw new InvalidDataException("Invalid material id: " + id);
+		}
+		return Path.Combine(BankFolder, id + ".json");
+	}
 
-    public MaterialAsset? Get(string id)
-    {
-        if (!MaterialAsset.IsValidId(id)) return null;
-        string path = AssetPath(id);
-        return File.Exists(path) ? Read(path) : null;
-    }
+	public string ThumbnailPath(string id)
+	{
+		return Path.Combine(BankFolder, id + ".png");
+	}
 
-    private static MaterialAsset? Read(string path)
-    {
-        var asset = JsonSerializer.Deserialize<MaterialAsset>(File.ReadAllText(path), ProjectStorage.JsonOptions);
-        if (asset is null || !MaterialAsset.IsValidId(asset.Id) || Path.GetFileNameWithoutExtension(path) != asset.Id) return null;
-        return asset with { Material = MaterialDefinitions.Validated(asset.Material), Tags = asset.Tags.IsDefault ? [] : asset.Tags };
-    }
+	public IReadOnlyList<MaterialAsset> List()
+	{
+		List<MaterialAsset> list = new List<MaterialAsset>();
+		foreach (string item in Directory.EnumerateFiles(BankFolder, "*.json"))
+		{
+			try
+			{
+				MaterialAsset materialAsset = Read(item);
+				if ((object)materialAsset != null)
+				{
+					list.Add(materialAsset);
+				}
+			}
+			catch (Exception ex) when ((ex is IOException || ex is JsonException || ex is InvalidDataException || ex is UnauthorizedAccessException) ? true : false)
+			{
+			}
+		}
+		List<MaterialAsset> list2 = new List<MaterialAsset>();
+		list2.AddRange(list.OrderBy((MaterialAsset a) => a.Category, StringComparer.CurrentCultureIgnoreCase).ThenBy((MaterialAsset a) => a.Name, StringComparer.CurrentCultureIgnoreCase));
+		return new _003C_003Ez__ReadOnlyList<MaterialAsset>(list2);
+	}
 
-    // Saves a bank material (new or changed): its version goes up, its sphere is drawn again.
-    public MaterialAsset Save(MaterialAsset asset)
-    {
-        if (!MaterialAsset.IsValidId(asset.Id)) throw new InvalidDataException("Invalid material id: " + asset.Id);
-        if (string.IsNullOrWhiteSpace(asset.Name)) throw new InvalidDataException("A material needs a name.");
-        var existing = Get(asset.Id);
-        var now = DateTimeOffset.UtcNow;
-        var saved = asset with
-        {
-            Name = asset.Name.Trim().Length > 200 ? asset.Name.Trim()[..200] : asset.Name.Trim(),
-            Category = asset.Category.Trim(), Tags = asset.Tags.IsDefault ? [] : [.. asset.Tags.Select(t => t.Trim()).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)],
-            Material = MaterialDefinitions.Validated(asset.Material),
-            Created = existing?.Created ?? (asset.Created == default ? now : asset.Created), Modified = now, Version = (existing?.Version ?? 0) + 1
-        };
-        string path = AssetPath(saved.Id), temporary = path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(saved, ProjectStorage.JsonOptions));
-        File.Move(temporary, path, true);
-        if (File.Exists(ThumbnailPath(saved.Id)) && existing?.Material != saved.Material) File.Delete(ThumbnailPath(saved.Id));
-        Changed?.Invoke();
-        return saved;
-    }
+	public MaterialAsset? Get(string id)
+	{
+		if (!MaterialAsset.IsValidId(id))
+		{
+			return null;
+		}
+		string path = AssetPath(id);
+		if (!File.Exists(path))
+		{
+			return null;
+		}
+		return Read(path);
+	}
 
-    public void Delete(string id)
-    {
-        string path = AssetPath(id);
-        if (File.Exists(path)) File.Delete(path);
-        if (File.Exists(ThumbnailPath(id))) File.Delete(ThumbnailPath(id));
-        Changed?.Invoke();
-    }
+	private static MaterialAsset? Read(string path)
+	{
+		MaterialAsset materialAsset = JsonSerializer.Deserialize<MaterialAsset>(File.ReadAllText(path), ProjectStorage.JsonOptions);
+		if ((object)materialAsset == null || !MaterialAsset.IsValidId(materialAsset.Id) || Path.GetFileNameWithoutExtension(path) != materialAsset.Id)
+		{
+			return null;
+		}
+		return materialAsset with
+		{
+			Material = MaterialDefinitions.Validated(materialAsset.Material),
+			Tags = (materialAsset.Tags.IsDefault ? ImmutableArray<string>.Empty : materialAsset.Tags)
+		};
+	}
 
-    // The store textures a set of materials uses (to carry them with a project).
-    public static IEnumerable<string> TexturesOf(IEnumerable<CustomMaterial> materials) =>
-        materials.SelectMany(m => m.TextureFiles()).Where(IsTextureName).Distinct(StringComparer.Ordinal);
+	public MaterialAsset Save(MaterialAsset asset)
+	{
+		if (!MaterialAsset.IsValidId(asset.Id))
+		{
+			throw new InvalidDataException("Invalid material id: " + asset.Id);
+		}
+		if (string.IsNullOrWhiteSpace(asset.Name))
+		{
+			throw new InvalidDataException("A material needs a name.");
+		}
+		MaterialAsset materialAsset = Get(asset.Id);
+		DateTimeOffset utcNow = DateTimeOffset.UtcNow;
+		MaterialAsset materialAsset2 = asset with
+		{
+			Name = ((asset.Name.Trim().Length > 200) ? asset.Name.Trim().Substring(0, 200) : asset.Name.Trim()),
+			Category = asset.Category.Trim(),
+			Tags = (asset.Tags.IsDefault ? ImmutableArray<string>.Empty : ImmutableCollectionsMarshal.AsImmutableArray((from t in asset.Tags
+				select t.Trim() into t
+				where t.Length > 0
+				select t).Distinct(StringComparer.OrdinalIgnoreCase).ToArray())),
+			Material = MaterialDefinitions.Validated(asset.Material),
+			Created = (materialAsset?.Created ?? ((asset.Created == default(DateTimeOffset)) ? utcNow : asset.Created)),
+			Modified = utcNow,
+			Version = (materialAsset?.Version ?? 0) + 1
+		};
+		string text = AssetPath(materialAsset2.Id);
+		string text2 = text + ".tmp";
+		File.WriteAllText(text2, JsonSerializer.Serialize(materialAsset2, ProjectStorage.JsonOptions));
+		File.Move(text2, text, overwrite: true);
+		if (File.Exists(ThumbnailPath(materialAsset2.Id)) && materialAsset?.Material != materialAsset2.Material)
+		{
+			File.Delete(ThumbnailPath(materialAsset2.Id));
+		}
+		Changed?.Invoke();
+		return materialAsset2;
+	}
+
+	public void Delete(string id)
+	{
+		string path = AssetPath(id);
+		if (File.Exists(path))
+		{
+			File.Delete(path);
+		}
+		if (File.Exists(ThumbnailPath(id)))
+		{
+			File.Delete(ThumbnailPath(id));
+		}
+		Changed?.Invoke();
+	}
+
+	public static IEnumerable<string> TexturesOf(IEnumerable<CustomMaterial> materials)
+	{
+		return materials.SelectMany((CustomMaterial m) => m.TextureFiles()).Where(IsTextureName).Distinct(StringComparer.Ordinal);
+	}
 }

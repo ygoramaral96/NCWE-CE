@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Numerics;
+using System.Threading;
 using NCWE.Core;
 using SharpGLTF.Schema2;
 using WolvenKit.Common;
@@ -7,316 +12,545 @@ using WolvenKit.Common.Model.Arguments;
 using WolvenKit.Common.Services;
 using WolvenKit.Core.Interfaces;
 using WolvenKit.Modkit.RED4;
+using WolvenKit.Modkit.RED4.GeneralStructs;
 using WolvenKit.Modkit.RED4.Tools;
+using WolvenKit.RED4.Archive.CR2W;
 using WolvenKit.RED4.CR2W;
 using WolvenKit.RED4.Types;
-using RedVector4 = WolvenKit.RED4.Types.Vector4;
-using RedVector3 = WolvenKit.RED4.Types.Vector3;
-using Vector3 = System.Numerics.Vector3;
 
 namespace NCWE.Formats.CustomMeshes;
 
-public sealed record CookedFile(string Path, byte[] Bytes);
-
-// Turns a library mesh into game resources: its .mesh (geometry written by WolvenKit's glTF
-// importer into a cleaned static mesh of the game, materials as local instances) and one .xbm
-// per texture its materials use.
 public static class CustomMeshCooker
 {
-    // Bumped whenever the cooked output changes for the same library version (2: textures stored
-    // upside down like the game's; 3: cut-out materials are masked instances), so cached files are
-    // cooked again.
-    public const int Format = 3;
-    public const string StandardTemplate = @"engine\materials\metal_base.remt";
-    public const string GlassTemplate = @"base\materials\glass.mt";
-    public const string MultilayerTemplate = @"engine\materials\multilayered.mt";
-    public const string WhiteTexture = @"engine\textures\editor\white.xbm";
-    // Static meshes of the game whose header and defaults the generated mesh starts from.
-    private static readonly string[] MeshTemplates =
-    [
-        @"base\environment\decoration\lighting\residential\poor_desk_lamp\poor_desk_lamp_f.mesh",
-        @"base\environment\decoration\misc\paper\magazine\magazine_a.mesh"
-    ];
+	private sealed class CookLogger : ILoggerService
+	{
+		public List<string> Errors { get; } = new List<string>();
 
-    public static IReadOnlyList<CookedFile> Cook(CustomMeshInfo info, CustomGeometry geometry, string textureFolder, GameArchiveIndex index,
-        string workDirectory, IProgress<string>? progress = null, CancellationToken cancellation = default)
-    {
-        var files = new List<CookedFile>();
-        // Textures first: their depot paths go into the materials.
-        var textures = new Dictionary<(int Material, char Channel), string>();
-        for (int i = 0; i < info.Materials.Length; i++)
-        {
-            var m = info.Materials[i];
-            if (m.Kind is CustomMaterialKind.Game or CustomMaterialKind.Multilayer) continue;
-            void Add(char channel, string? file, Func<RgbaImage, RgbaImage> prepare, Func<RgbaImage, TextureKind> kind)
-            {
-                if (file is null) return;
-                cancellation.ThrowIfCancellationRequested();
-                string full = Path.Combine(textureFolder, file);
-                if (!File.Exists(full)) return;
-                progress?.Report($"Texture {m.Name} ({channel})…");
-                var image = prepare(TextureFiles.Fit(TextureFiles.Load(full), info.Import.MaxTextureSize));
-                string path = CustomMeshPaths.Texture(info.Id, i, channel);
-                files.Add(new(path, XbmWriter.Write(image, kind(image))));
-                textures[(i, channel)] = path;
-            }
-            Add('d', m.BaseColorTexture, x => x, x => m.AlphaCutout && x.HasAlpha() ? TextureKind.ColorAlpha : TextureKind.Color);
-            Add('n', m.NormalTexture, x => m.FlipNormalGreen ? TextureFiles.FlipGreen(x) : x, _ => TextureKind.Normal);
-            if (m.Kind == CustomMaterialKind.Standard)
-            {
-                Add('r', m.RoughnessTexture, x => TextureFiles.Channel(x, m.RoughnessChannel, m.InvertRoughness), _ => TextureKind.Gray);
-                Add('m', m.MetalnessTexture, x => TextureFiles.Channel(x, m.MetalnessChannel, false), _ => TextureKind.Gray);
-                if (m.EmissiveEV > 0) Add('e', m.EmissiveTexture, x => x, _ => TextureKind.Color);
-            }
-            // An Instance material's own textures (parameters naming a file).
-            if (m.Kind == CustomMaterialKind.Instance)
-                foreach (var p in m.Parameters.Where(p => p.File is not null))
-                    Add(ParameterChannel(m, p.Name), p.File, x => x, x => MaterialInstances.TextureKindFor(p.Name, x));
-        }
-        progress?.Report("Mesh…");
-        files.Insert(0, new(info.MeshPath, BuildMesh(info, geometry, index, workDirectory, textures)));
-        return files;
-    }
+		public LoggerVerbosity LoggerVerbosity { get; private set; }
 
-    // --- Mesh --------------------------------------------------------------------------------------------
+		public void SetLoggerVerbosity(LoggerVerbosity verbosity)
+		{
+			LoggerVerbosity = verbosity;
+		}
 
-    private static byte[] BuildMesh(CustomMeshInfo info, CustomGeometry geometry, GameArchiveIndex index, string work, IReadOnlyDictionary<(int, char), string> textures)
-    {
-        Directory.CreateDirectory(work);
-        string glb = Path.Combine(work, info.Id + ".glb");
-        WriteGlb(geometry, glb);
+		public void Info(string s)
+		{
+		}
 
-        // A cleaned static mesh of the game: valid header and defaults, nothing of its own.
-        var template = Template(index);
-        var blob = (rendRenderMeshBlob)template.RenderResourceBlob.Chunk!;
-        template.Parameters.Clear(); template.MaterialEntries.Clear(); template.ExternalMaterials.Clear();
-        template.LocalMaterialInstances.Clear(); template.LocalMaterialBuffer = new meshMeshMaterialBuffer();
-        template.PreloadExternalMaterials.Clear(); template.PreloadLocalMaterialInstances.Clear(); template.InplaceResources.Clear();
-        template.Appearances.Clear(); template.FloatTrackNames.Clear(); template.BoneNames.Clear(); template.BoneRigMatrices.Clear();
-        template.BoneVertexEpsilons.Clear(); template.LodBoneMask.Clear();
-        template.LodLevelInfo = new CArray<CFloat> { 0 };
-        template.ObjectType = Enums.ERenderObjectType.ROT_Static;
-        blob.Header.BonePositions.Clear(); blob.Header.SpeedTreeWind.Clear(); blob.Header.OpacityMicromaps.Clear(); blob.Header.CustomData.Clear();
-        blob.Header.TopologyData.Clear(); blob.Header.TopologyMetadata.Clear(); blob.Header.Topology.Clear();
-        blob.Header.RenderLODs = new CArray<CFloat> { 0 };
-        // WolvenKit's importer takes each chunk's render flags from these (in submesh order).
-        blob.Header.RenderChunkInfos.Clear();
-        foreach (var submesh in geometry.Submeshes)
-        {
-            var mask = Enums.EMeshChunkFlags.MCF_RenderInScene | Enums.EMeshChunkFlags.MCF_RenderInShadows;
-            if (info.Materials.ElementAtOrDefault(submesh.Material)?.DoubleSided == true) mask |= Enums.EMeshChunkFlags.MCF_IsTwoSided;
-            blob.Header.RenderChunkInfos.Add(new rendChunk { RenderMask = mask, LodMask = 1 });
-        }
-        using var stream = new MemoryStream();   // expandable: WolvenKit rewrites it in place
-        stream.Write(CustomCr2w.Write(template)); stream.Position = 0;
+		public void Warning(string s)
+		{
+		}
 
-        var logger = new CookLogger();
-        var hashes = new HashService(false); var hooks = new HookService();
-        var tools = new ModTools(logger, null!, hashes, new Red4ParserService(hashes, logger, hooks), null!, hooks);
-        var args = new GltfImportArgs { ImportMaterials = false, OverrideMeshNameWithNodeName = true, FillEmpty = false, ImportGarmentSupport = false };
-        if (!tools.ImportMesh(new FileInfo(glb), stream, args))
-            throw new InvalidDataException("WolvenKit could not write the mesh geometry." + (logger.Errors.Count > 0 ? " " + string.Join(" ", logger.Errors) : ""));
+		public void Error(string s)
+		{
+			Errors.Add(s);
+		}
 
-        using var imported = CustomCr2w.Read(stream.ToArray());
-        if (imported.RootChunk is not CMesh mesh || mesh.RenderResourceBlob.Chunk is not rendRenderMeshBlob written)
-            throw new InvalidDataException("The generated mesh has no render data.");
-        if (written.Header.RenderChunkInfos.Count != geometry.Submeshes.Length)
-            throw new InvalidDataException($"The generated mesh has {written.Header.RenderChunkInfos.Count} chunks for {geometry.Submeshes.Length} pieces.");
-        ApplyMaterials(mesh, info, geometry, textures);
-        mesh.SurfaceAreaPerAxis = SurfaceArea(geometry);
-        // Its own geometry identity (the template's would make it pass for that game mesh).
-        mesh.GeometryHash = CustomMeshInfo.Fnv1a64($"{info.MeshPath}:{info.Version}:{geometry.Submeshes.Sum(s => s.Positions.Length)}");
-        var bytes = CustomCr2w.Write(mesh);
-        Verify(bytes, geometry);
-        return bytes;
-    }
+		public void Error(Exception exception)
+		{
+			Errors.Add(exception.Message);
+		}
 
-    private static CMesh Template(GameArchiveIndex index)
-    {
-        foreach (var path in MeshTemplates.Concat(index.PathsWithExtension(".mesh").Where(p => p.Contains(@"\decoration\", StringComparison.OrdinalIgnoreCase)).Take(200)))
-        {
-            var file = index.ReadFile(path);
-            if (file?.RootChunk is CMesh { RenderResourceBlob.Chunk: rendRenderMeshBlob } mesh && mesh.BoneNames.Count == 0
-                && mesh.ObjectType == Enums.ERenderObjectType.ROT_Static) return mesh;
-            file?.Dispose();
-        }
-        throw new InvalidOperationException("No static game mesh found to start the custom mesh from (open the game first).");
-    }
+		public void Success(string s)
+		{
+		}
 
-    // glTF (Y up) as WolvenKit's importer reads it: one node and one mesh per piece, named so
-    // that its alphabetical order is the pieces' order.
-    internal static void WriteGlb(CustomGeometry geometry, string path)
-    {
-        var model = ModelRoot.CreateModel();
-        var scene = model.UseScene("scene");
-        for (int i = 0; i < geometry.Submeshes.Length; i++)
-        {
-            var s = geometry.Submeshes[i];
-            string name = $"piece_{i:0000}";
-            var mesh = model.CreateMesh(name);
-            mesh.CreatePrimitive()
-                .WithVertexAccessor("POSITION", s.Positions)
-                .WithVertexAccessor("NORMAL", s.Normals)
-                .WithVertexAccessor("TANGENT", s.Tangents)
-                .WithVertexAccessor("TEXCOORD_0", s.Uv)
-                .WithIndicesAccessor(PrimitiveType.TRIANGLES, s.Indices.Select(x => (int)x).ToArray());
-            scene.CreateNode(name).Mesh = mesh;
-        }
-        model.SaveGLB(path);
-    }
+		public void Debug(string s)
+		{
+		}
+	}
 
-    // --- Materials -------------------------------------------------------------------------------------
+	public const int Format = 3;
 
-    internal static string SlotName(CustomMaterial m, int index)
-    {
-        var chars = m.Name.ToLowerInvariant().Select(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' ? c : '_').ToArray();
-        string stem = new string(chars).Trim('_');
-        return $"m{index:00}" + (stem.Length > 0 ? "_" + (stem.Length > 32 ? stem[..32] : stem) : "");
-    }
+	public const string StandardTemplate = "engine\\materials\\metal_base.remt";
 
-    private static void ApplyMaterials(CMesh mesh, CustomMeshInfo info, CustomGeometry geometry, IReadOnlyDictionary<(int, char), string> textures)
-    {
-        mesh.MaterialEntries.Clear(); mesh.ExternalMaterials.Clear(); mesh.LocalMaterialInstances.Clear();
-        mesh.LocalMaterialBuffer = new meshMeshMaterialBuffer(); mesh.Appearances.Clear();
-        var names = new string[Math.Max(1, info.Materials.Length)];
-        for (int i = 0; i < names.Length; i++)
-        {
-            var m = i < info.Materials.Length ? info.Materials[i] : new CustomMaterial("Default");
-            names[i] = SlotName(m, i);
-            if (m.Kind == CustomMaterialKind.Game && !string.IsNullOrWhiteSpace(m.GameMaterial))
-            {
-                mesh.MaterialEntries.Add(new CMeshMaterialEntry { Name = names[i], Index = (ushort)mesh.ExternalMaterials.Count, IsLocalInstance = false });
-                mesh.ExternalMaterials.Add(new CResourceAsyncReference<IMaterial>(m.GameMaterial));
-                continue;
-            }
-            mesh.MaterialEntries.Add(new CMeshMaterialEntry { Name = names[i], Index = (ushort)mesh.LocalMaterialBuffer.Materials.Count, IsLocalInstance = true });
-            mesh.LocalMaterialBuffer.Materials.Add(m.Kind switch
-            {
-                CustomMaterialKind.Glass => Glass(m, i, textures),
-                CustomMaterialKind.Multilayer when !string.IsNullOrWhiteSpace(m.MultilayerSetup) && !string.IsNullOrWhiteSpace(m.MultilayerMask) => Multilayer(m),
-                CustomMaterialKind.Instance when !string.IsNullOrWhiteSpace(m.BaseMaterial) => MaterialInstances.FromParameters(m, (parameter, file) => textures.GetValueOrDefault((i, ParameterChannel(m, parameter))) ?? WhiteTexture),
-                _ => Standard(m, i, textures)
-            });
-        }
-        var appearance = new meshMeshAppearance { Name = "default" };
-        foreach (var submesh in geometry.Submeshes) appearance.ChunkMaterials.Add(names[Math.Clamp(submesh.Material, 0, names.Length - 1)]);
-        mesh.Appearances.Add(new CHandle<meshMeshAppearance>(appearance));
-    }
+	public const string GlassTemplate = "base\\materials\\glass.mt";
 
-    // The texture channel of an Instance material's parameter (its index among the material's file textures).
-    internal static char ParameterChannel(CustomMaterial m, string parameter) => (char)('A' + Math.Max(0, m.Parameters.Where(p => p.File is not null).Select(p => p.Name).ToList().IndexOf(parameter)));
+	public const string MultilayerTemplate = "engine\\materials\\multilayered.mt";
 
-    internal static CMaterialInstance Instance(string template) => new()
-    {
-        BaseMaterial = new CResourceReference<IMaterial>(template), Values = new CArray<CKeyValuePair>(), ResourceVersion = 4
-    };
+	public const string WhiteTexture = "engine\\textures\\editor\\white.xbm";
 
-    private static void Set(CMaterialInstance instance, string key, IRedType value) => instance.Values.Add(new CKeyValuePair(key, value));
-    private static CResourceReference<ITexture> Texture(string path) => new(path);
-    private static float Linear(float srgb) => srgb <= .04045f ? srgb / 12.92f : MathF.Pow((srgb + .055f) / 1.055f, 2.4f);
-    private static RedVector4 V4(float x, float y, float z, float w) => new() { X = x, Y = y, Z = z, W = w };
-    private static CColor Color(Vector3 c, float a = 1) => new()
-    {
-        Red = (byte)Math.Clamp(c.X * 255, 0, 255), Green = (byte)Math.Clamp(c.Y * 255, 0, 255), Blue = (byte)Math.Clamp(c.Z * 255, 0, 255), Alpha = (byte)Math.Clamp(a * 255, 0, 255)
-    };
+	private static readonly string[] MeshTemplates = new string[2] { "base\\environment\\decoration\\lighting\\residential\\poor_desk_lamp\\poor_desk_lamp_f.mesh", "base\\environment\\decoration\\misc\\paper\\magazine\\magazine_a.mesh" };
 
-    // engine\materials\metal_base.remt: colour × scale, roughness and metalness = texture × scale + bias.
-    internal static CMaterialInstance Standard(CustomMaterial m, int i, IReadOnlyDictionary<(int, char), string> textures)
-    {
-        var instance = Instance(StandardTemplate);
-        Set(instance, "BaseColor", Texture(textures.TryGetValue((i, 'd'), out var color) ? color : WhiteTexture));
-        Set(instance, "BaseColorScale", V4(Linear(m.BaseColor.X), Linear(m.BaseColor.Y), Linear(m.BaseColor.Z), m.BaseColor.W));
-        if (textures.TryGetValue((i, 'r'), out var roughness)) { Set(instance, "Roughness", Texture(roughness)); Set(instance, "RoughnessScale", (CFloat)1f); Set(instance, "RoughnessBias", (CFloat)0f); }
-        else { Set(instance, "RoughnessScale", (CFloat)0f); Set(instance, "RoughnessBias", (CFloat)Math.Clamp(m.Roughness, 0, 1)); }
-        if (textures.TryGetValue((i, 'm'), out var metalness)) { Set(instance, "Metalness", Texture(metalness)); Set(instance, "MetalnessScale", (CFloat)1f); Set(instance, "MetalnessBias", (CFloat)0f); }
-        else { Set(instance, "MetalnessScale", (CFloat)0f); Set(instance, "MetalnessBias", (CFloat)Math.Clamp(m.Metalness, 0, 1)); }
-        if (textures.TryGetValue((i, 'n'), out var normal)) { Set(instance, "Normal", Texture(normal)); Set(instance, "NormalStrength", (CFloat)m.NormalStrength); }
-        // The game tests alpha on masked instances only: without the flag the threshold is ignored.
-        if (m.AlphaCutout) { instance.EnableMask = true; Set(instance, "AlphaThreshold", (CFloat)Math.Clamp(m.AlphaThreshold, 0, 1)); }
-        if (m.EmissiveEV > 0)
-        {
-            Set(instance, "Emissive", Texture(textures.TryGetValue((i, 'e'), out var emissive) ? emissive : WhiteTexture));
-            Set(instance, "EmissiveColor", Color(m.EmissiveColor.LengthSquared() > 0 ? m.EmissiveColor : Vector3.One));
-            Set(instance, "EmissiveEV", (CFloat)m.EmissiveEV);
-        }
-        return instance;
-    }
+	public const double MaxDroppedTriangles = 0.005;
 
-    // engine\materials\multilayered.mt with a game setup and mask, as the game's road pieces wear them.
-    internal static CMaterialInstance Multilayer(CustomMaterial m)
-    {
-        var instance = Instance(MultilayerTemplate);
-        Set(instance, "MultilayerSetup", new CResourceReference<Multilayer_Setup>(m.MultilayerSetup!));
-        Set(instance, "MultilayerMask", new CResourceReference<Multilayer_Mask>(m.MultilayerMask!));
-        return instance;
-    }
+	public static IReadOnlyList<CookedFile> Cook(CustomMeshInfo info, CustomGeometry geometry, string textureFolder, GameArchiveIndex index, string workDirectory, IProgress<string>? progress = null, CancellationToken cancellation = default(CancellationToken))
+	{
+		List<CookedFile> files = new List<CookedFile>();
+		Dictionary<(int Material, char Channel), string> textures = new Dictionary<(int, char), string>();
+		int i;
+		for (i = 0; i < info.Materials.Length; i++)
+		{
+			CustomMaterial m = info.Materials[i];
+			CustomMaterialKind kind = m.Kind;
+			if ((uint)(kind - 2) <= 1u)
+			{
+				continue;
+			}
+			Add('d', m.BaseColorTexture, (RgbaImage x) => x, (RgbaImage x) => (m.AlphaCutout && x.HasAlpha()) ? TextureKind.ColorAlpha : TextureKind.Color);
+			Add('n', m.NormalTexture, (RgbaImage x) => (!m.FlipNormalGreen) ? x : TextureFiles.FlipGreen(x), (RgbaImage _) => TextureKind.Normal);
+			if (m.Kind == CustomMaterialKind.Standard)
+			{
+				Add('r', m.RoughnessTexture, (RgbaImage x) => TextureFiles.Channel(x, m.RoughnessChannel, m.InvertRoughness), (RgbaImage _) => TextureKind.Gray);
+				Add('m', m.MetalnessTexture, (RgbaImage x) => TextureFiles.Channel(x, m.MetalnessChannel, invert: false), (RgbaImage _) => TextureKind.Gray);
+				if (m.EmissiveEV > 0f)
+				{
+					Add('e', m.EmissiveTexture, (RgbaImage x) => x, (RgbaImage _) => TextureKind.Color);
+				}
+			}
+			if (m.Kind != CustomMaterialKind.Instance)
+			{
+				continue;
+			}
+			foreach (MaterialParameter p in m.Parameters.Where((MaterialParameter materialParameter) => materialParameter.File != null))
+			{
+				Add(ParameterChannel(m, p.Name), p.File, (RgbaImage x) => x, (RgbaImage x) => MaterialInstances.TextureKindFor(p.Name, x));
+			}
+			void Add(char channel, string? file, Func<RgbaImage, RgbaImage> prepare, Func<RgbaImage, TextureKind> func)
+			{
+				if (file != null)
+				{
+					cancellation.ThrowIfCancellationRequested();
+					string path = Path.Combine(textureFolder, file);
+					if (File.Exists(path))
+					{
+						progress?.Report($"Texture {m.Name} ({channel})…");
+						RgbaImage rgbaImage = prepare(TextureFiles.Fit(TextureFiles.Load(path), info.Import.MaxTextureSize));
+						string text = CustomMeshPaths.Texture(info.Id, i, channel);
+						files.Add(new CookedFile(text, XbmWriter.Write(rgbaImage, func(rgbaImage))));
+						textures[(i, channel)] = text;
+					}
+				}
+			}
+		}
+		progress?.Report("Mesh…");
+		files.Insert(0, new CookedFile(info.MeshPath, BuildMesh(info, geometry, index, workDirectory, textures)));
+		return files;
+	}
 
-    internal static CMaterialInstance Glass(CustomMaterial m, int i, IReadOnlyDictionary<(int, char), string> textures)
-    {
-        var instance = Instance(GlassTemplate);
-        Set(instance, "TintColor", Color(new(m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z)));
-        Set(instance, "Opacity", (CFloat)Math.Clamp(m.GlassOpacity, 0, 1));
-        if (textures.TryGetValue((i, 'n'), out var normal)) { Set(instance, "Normal", Texture(normal)); Set(instance, "NormalStrength", (CFloat)m.NormalStrength); }
-        return instance;
-    }
+	private static byte[] BuildMesh(CustomMeshInfo info, CustomGeometry geometry, GameArchiveIndex index, string work, IReadOnlyDictionary<(int, char), string> textures)
+	{
+		Directory.CreateDirectory(work);
+		string text = Path.Combine(work, info.Id + ".glb");
+		WriteGlb(geometry, text);
+		CMesh cMesh = Template(index);
+		rendRenderMeshBlob rendRenderMeshBlob2 = (rendRenderMeshBlob)cMesh.RenderResourceBlob.Chunk;
+		cMesh.Parameters.Clear();
+		cMesh.MaterialEntries.Clear();
+		cMesh.ExternalMaterials.Clear();
+		cMesh.LocalMaterialInstances.Clear();
+		cMesh.LocalMaterialBuffer = new meshMeshMaterialBuffer();
+		cMesh.PreloadExternalMaterials.Clear();
+		cMesh.PreloadLocalMaterialInstances.Clear();
+		cMesh.InplaceResources.Clear();
+		cMesh.Appearances.Clear();
+		cMesh.FloatTrackNames.Clear();
+		cMesh.BoneNames.Clear();
+		cMesh.BoneRigMatrices.Clear();
+		cMesh.BoneVertexEpsilons.Clear();
+		cMesh.LodBoneMask.Clear();
+		cMesh.LodLevelInfo = new CArray<CFloat> { 0f };
+		cMesh.ObjectType = Enums.ERenderObjectType.ROT_Static;
+		rendRenderMeshBlob2.Header.BonePositions.Clear();
+		rendRenderMeshBlob2.Header.SpeedTreeWind.Clear();
+		rendRenderMeshBlob2.Header.OpacityMicromaps.Clear();
+		rendRenderMeshBlob2.Header.CustomData.Clear();
+		rendRenderMeshBlob2.Header.TopologyData.Clear();
+		rendRenderMeshBlob2.Header.TopologyMetadata.Clear();
+		rendRenderMeshBlob2.Header.Topology.Clear();
+		rendRenderMeshBlob2.Header.RenderLODs = new CArray<CFloat> { 0f };
+		rendRenderMeshBlob2.Header.RenderChunkInfos.Clear();
+		foreach (CustomSubmesh submesh in geometry.Submeshes)
+		{
+			Enums.EMeshChunkFlags eMeshChunkFlags = Enums.EMeshChunkFlags.MCF_RenderInScene | Enums.EMeshChunkFlags.MCF_RenderInShadows;
+			CustomMaterial? customMaterial = info.Materials.ElementAtOrDefault(submesh.Material);
+			if ((object)customMaterial != null && customMaterial.DoubleSided)
+			{
+				eMeshChunkFlags |= Enums.EMeshChunkFlags.MCF_IsTwoSided;
+			}
+			rendRenderMeshBlob2.Header.RenderChunkInfos.Add(new rendChunk
+			{
+				RenderMask = eMeshChunkFlags,
+				LodMask = (byte)1
+			});
+		}
+		using MemoryStream memoryStream = new MemoryStream();
+		memoryStream.Write(CustomCr2w.Write(cMesh));
+		memoryStream.Position = 0L;
+		CookLogger cookLogger = new CookLogger();
+		HashService hashService = new HashService(autoLoad: false);
+		HookService hookService = new HookService();
+		if (!new ModTools(cookLogger, null, hashService, new Red4ParserService(hashService, cookLogger, hookService), null, hookService).ImportMesh(args: new GltfImportArgs
+		{
+			ImportMaterials = false,
+			OverrideMeshNameWithNodeName = true,
+			FillEmpty = false,
+			ImportGarmentSupport = false
+		}, inGltfFile: new FileInfo(text), inMeshStream: memoryStream))
+		{
+			throw new InvalidDataException("WolvenKit could not write the mesh geometry." + ((cookLogger.Errors.Count > 0) ? (" " + string.Join(" ", cookLogger.Errors)) : ""));
+		}
+		using CR2WFile cR2WFile = CustomCr2w.Read(memoryStream.ToArray());
+		if (!(cR2WFile.RootChunk is CMesh cMesh2) || !(cMesh2.RenderResourceBlob.Chunk is rendRenderMeshBlob rendRenderMeshBlob3))
+		{
+			throw new InvalidDataException("The generated mesh has no render data.");
+		}
+		if (rendRenderMeshBlob3.Header.RenderChunkInfos.Count != geometry.Submeshes.Length)
+		{
+			throw new InvalidDataException($"The generated mesh has {rendRenderMeshBlob3.Header.RenderChunkInfos.Count} chunks for {geometry.Submeshes.Length} pieces.");
+		}
+		ApplyMaterials(cMesh2, info, geometry, textures);
+		cMesh2.SurfaceAreaPerAxis = SurfaceArea(geometry);
+		cMesh2.GeometryHash = CustomMeshInfo.Fnv1a64($"{info.MeshPath}:{info.Version}:{geometry.Submeshes.Sum((CustomSubmesh s) => s.Positions.Length)}");
+		byte[] array = CustomCr2w.Write(cMesh2);
+		Verify(array, geometry);
+		return array;
+	}
 
-    // Area facing each game axis (Z up), as the game's meshes record it.
-    private static RedVector3 SurfaceArea(CustomGeometry geometry)
-    {
-        double x = 0, y = 0, z = 0;
-        foreach (var s in geometry.Submeshes)
-            for (int i = 0; i + 2 < s.Indices.Length; i += 3)
-            {
-                var a = s.Positions[s.Indices[i]]; var cross = Vector3.Cross(s.Positions[s.Indices[i + 1]] - a, s.Positions[s.Indices[i + 2]] - a) * .5f;
-                x += MathF.Abs(cross.X); y += MathF.Abs(cross.Z); z += MathF.Abs(cross.Y);   // view (x, y up, -north) -> game
-            }
-        return new RedVector3 { X = (float)x, Y = (float)y, Z = (float)z };
-    }
+	private static CMesh Template(GameArchiveIndex index)
+	{
+		foreach (string item in MeshTemplates.Concat((from p in index.PathsWithExtension(".mesh")
+			where p.Contains("\\decoration\\", StringComparison.OrdinalIgnoreCase)
+			select p).Take(200)))
+		{
+			CR2WFile cR2WFile = index.ReadFile(item);
+			if (cR2WFile?.RootChunk is CMesh { RenderResourceBlob: { } renderResourceBlob } cMesh && renderResourceBlob.Chunk is rendRenderMeshBlob && cMesh.BoneNames.Count == 0 && (Enums.ERenderObjectType)cMesh.ObjectType == Enums.ERenderObjectType.ROT_Static)
+			{
+				return cMesh;
+			}
+			cR2WFile?.Dispose();
+		}
+		throw new InvalidOperationException("No static game mesh found to start the custom mesh from (open the game first).");
+	}
 
-    // Read back: same pieces and vertices as the library geometry, and its triangles. WolvenKit's
-    // importer drops a handful of triangles from some dense scanned or decal meshes (seen: 9 of
-    // 21,000 in a piece, every vertex kept, none degenerate in float or on the 16-bit grid); up to
-    // MaxDroppedTriangles of a piece is accepted, more means real geometry loss.
-    public const double MaxDroppedTriangles = 0.005;
+	internal static void WriteGlb(CustomGeometry geometry, string path)
+	{
+		ModelRoot modelRoot = ModelRoot.CreateModel();
+		Scene scene = modelRoot.UseScene("scene");
+		for (int i = 0; i < geometry.Submeshes.Length; i++)
+		{
+			CustomSubmesh customSubmesh = geometry.Submeshes[i];
+			string name = $"piece_{i:0000}";
+			Mesh mesh = modelRoot.CreateMesh(name);
+			mesh.CreatePrimitive().WithVertexAccessor("POSITION", customSubmesh.Positions).WithVertexAccessor("NORMAL", customSubmesh.Normals)
+				.WithVertexAccessor("TANGENT", customSubmesh.Tangents)
+				.WithVertexAccessor("TEXCOORD_0", customSubmesh.Uv)
+				.WithIndicesAccessor(PrimitiveType.TRIANGLES, customSubmesh.Indices.Select((uint x) => (int)x).ToArray());
+			scene.CreateNode(name).Mesh = mesh;
+		}
+		modelRoot.SaveGLB(path);
+	}
 
-    private static void Verify(byte[] bytes, CustomGeometry geometry)
-    {
-        using var file = CustomCr2w.Read(bytes);
-        if (file.RootChunk is not CMesh { RenderResourceBlob.Chunk: rendRenderMeshBlob blob } mesh) throw new InvalidDataException("The generated mesh cannot be read back.");
-        var info = MeshTools.GetMeshesinfo(blob, mesh);
-        using var buffer = new MemoryStream(blob.RenderBuffer.Buffer.GetBytes());
-        var raw = MeshTools.ContainRawMesh(buffer, info, false);
-        if (raw.Count != geometry.Submeshes.Length) throw new InvalidDataException($"The generated mesh holds {raw.Count} pieces instead of {geometry.Submeshes.Length}.");
-        for (int i = 0; i < raw.Count; i++)
-        {
-            int vertices = raw[i].positions?.Length ?? 0, indices = raw[i].indices?.Length ?? 0;
-            int expectedVertices = geometry.Submeshes[i].Positions.Length, expectedIndices = geometry.Submeshes[i].Indices.Length;
-            if (!PieceIntact(vertices, indices, expectedVertices, expectedIndices))
-                throw new InvalidDataException($"Piece {i} of the generated mesh lost geometry ({vertices} vertices and {indices} indices written, {expectedVertices} and {expectedIndices} expected).");
-        }
-        var appearance = mesh.Appearances.FirstOrDefault()?.Chunk as meshMeshAppearance;
-        if (appearance is null || appearance.ChunkMaterials.Count != raw.Count) throw new InvalidDataException("The generated mesh's appearance does not cover every piece.");
-    }
+	internal static string SlotName(CustomMaterial m, int index)
+	{
+		string text = new string(m.Name.ToLowerInvariant().Select((char c) =>
+		{
+			bool flag;
+			switch (c)
+			{
+			case '0':
+			case '1':
+			case '2':
+			case '3':
+			case '4':
+			case '5':
+			case '6':
+			case '7':
+			case '8':
+			case '9':
+			case 'a':
+			case 'b':
+			case 'c':
+			case 'd':
+			case 'e':
+			case 'f':
+			case 'g':
+			case 'h':
+			case 'i':
+			case 'j':
+			case 'k':
+			case 'l':
+			case 'm':
+			case 'n':
+			case 'o':
+			case 'p':
+			case 'q':
+			case 'r':
+			case 's':
+			case 't':
+			case 'u':
+			case 'v':
+			case 'w':
+			case 'x':
+			case 'y':
+			case 'z':
+				flag = true;
+				break;
+			default:
+				flag = false;
+				break;
+			}
+			return (!flag) ? '_' : c;
+		}).ToArray()).Trim('_');
+		return $"m{index:00}" + ((text.Length > 0) ? ("_" + ((text.Length > 32) ? text.Substring(0, 32) : text)) : "");
+	}
 
-    // Every vertex, whole triangles, and at most MaxDroppedTriangles of the triangles gone (or, on
-    // a small piece, a few triangles while it keeps 98% of them).
-    public static bool PieceIntact(int vertices, int indices, int expectedVertices, int expectedIndices)
-    {
-        if (vertices != expectedVertices || indices % 3 != 0 || indices > expectedIndices) return false;
-        double dropped = (expectedIndices - indices) / 3.0, triangles = expectedIndices / 3.0;
-        return dropped <= Math.Max(triangles * MaxDroppedTriangles, Math.Min(4, triangles * .02));
-    }
+	private static void ApplyMaterials(CMesh mesh, CustomMeshInfo info, CustomGeometry geometry, IReadOnlyDictionary<(int, char), string> textures)
+	{
+		mesh.MaterialEntries.Clear();
+		mesh.ExternalMaterials.Clear();
+		mesh.LocalMaterialInstances.Clear();
+		mesh.LocalMaterialBuffer = new meshMeshMaterialBuffer();
+		mesh.Appearances.Clear();
+		string[] array = new string[Math.Max(1, info.Materials.Length)];
+		for (int i = 0; i < array.Length; i++)
+		{
+			CustomMaterial m = ((i < info.Materials.Length) ? info.Materials[i] : new CustomMaterial("Default"));
+			array[i] = SlotName(m, i);
+			if (m.Kind == CustomMaterialKind.Game && !string.IsNullOrWhiteSpace(m.GameMaterial))
+			{
+				mesh.MaterialEntries.Add(new CMeshMaterialEntry
+				{
+					Name = array[i],
+					Index = (ushort)mesh.ExternalMaterials.Count,
+					IsLocalInstance = false
+				});
+				mesh.ExternalMaterials.Add(new CResourceAsyncReference<IMaterial>(m.GameMaterial));
+				continue;
+			}
+			mesh.MaterialEntries.Add(new CMeshMaterialEntry
+			{
+				Name = array[i],
+				Index = (ushort)mesh.LocalMaterialBuffer.Materials.Count,
+				IsLocalInstance = true
+			});
+			CArray<IMaterial> materials = mesh.LocalMaterialBuffer.Materials;
+			CMaterialInstance item;
+			switch (m.Kind)
+			{
+			case CustomMaterialKind.Glass:
+				item = Glass(m, i, textures);
+				break;
+			case CustomMaterialKind.Multilayer:
+				if (!string.IsNullOrWhiteSpace(m.MultilayerSetup) && !string.IsNullOrWhiteSpace(m.MultilayerMask))
+				{
+					item = Multilayer(m);
+					break;
+				}
+				goto default;
+			case CustomMaterialKind.Instance:
+				if (!string.IsNullOrWhiteSpace(m.BaseMaterial))
+				{
+					item = MaterialInstances.FromParameters(m, (string parameter, string file) => textures.GetValueOrDefault((i, ParameterChannel(m, parameter))) ?? "engine\\textures\\editor\\white.xbm");
+					break;
+				}
+				goto default;
+			default:
+				item = Standard(m, i, textures);
+				break;
+			}
+			materials.Add(item);
+		}
+		meshMeshAppearance meshMeshAppearance2 = new meshMeshAppearance
+		{
+			Name = "default"
+		};
+		foreach (CustomSubmesh submesh in geometry.Submeshes)
+		{
+			meshMeshAppearance2.ChunkMaterials.Add(array[Math.Clamp(submesh.Material, 0, array.Length - 1)]);
+		}
+		mesh.Appearances.Add(new CHandle<meshMeshAppearance>(meshMeshAppearance2));
+	}
 
-    private sealed class CookLogger : ILoggerService
-    {
-        public List<string> Errors { get; } = [];
-        public LoggerVerbosity LoggerVerbosity { get; private set; }
-        public void SetLoggerVerbosity(LoggerVerbosity verbosity) => LoggerVerbosity = verbosity;
-        public void Info(string s) { }
-        public void Warning(string s) { }
-        public void Error(string s) => Errors.Add(s);
-        public void Error(Exception exception) => Errors.Add(exception.Message);
-        public void Success(string s) { }
-        public void Debug(string s) { }
-    }
+	internal static char ParameterChannel(CustomMaterial m, string parameter)
+	{
+		return (char)(65 + Math.Max(0, (from p in m.Parameters
+			where p.File != null
+			select p.Name).ToList().IndexOf(parameter)));
+	}
+
+	internal static CMaterialInstance Instance(string template)
+	{
+		return new CMaterialInstance
+		{
+			BaseMaterial = new CResourceReference<IMaterial>(template),
+			Values = new CArray<CKeyValuePair>(),
+			ResourceVersion = (byte)4
+		};
+	}
+
+	private static void Set(CMaterialInstance instance, string key, IRedType value)
+	{
+		instance.Values.Add(new CKeyValuePair(key, value));
+	}
+
+	private static CResourceReference<ITexture> Texture(string path)
+	{
+		return new CResourceReference<ITexture>(path);
+	}
+
+	private static float Linear(float srgb)
+	{
+		if (!(srgb <= 0.04045f))
+		{
+			return MathF.Pow((srgb + 0.055f) / 1.055f, 2.4f);
+		}
+		return srgb / 12.92f;
+	}
+
+	private static WolvenKit.RED4.Types.Vector4 V4(float x, float y, float z, float w)
+	{
+		return new WolvenKit.RED4.Types.Vector4
+		{
+			X = x,
+			Y = y,
+			Z = z,
+			W = w
+		};
+	}
+
+	private static CColor Color(System.Numerics.Vector3 c, float a = 1f)
+	{
+		return new CColor
+		{
+			Red = (byte)Math.Clamp(c.X * 255f, 0f, 255f),
+			Green = (byte)Math.Clamp(c.Y * 255f, 0f, 255f),
+			Blue = (byte)Math.Clamp(c.Z * 255f, 0f, 255f),
+			Alpha = (byte)Math.Clamp(a * 255f, 0f, 255f)
+		};
+	}
+
+	internal static CMaterialInstance Standard(CustomMaterial m, int i, IReadOnlyDictionary<(int, char), string> textures)
+	{
+		CMaterialInstance cMaterialInstance = Instance("engine\\materials\\metal_base.remt");
+		Set(cMaterialInstance, "BaseColor", Texture(textures.TryGetValue((i, 'd'), out string value) ? value : "engine\\textures\\editor\\white.xbm"));
+		Set(cMaterialInstance, "BaseColorScale", V4(Linear(m.BaseColor.X), Linear(m.BaseColor.Y), Linear(m.BaseColor.Z), m.BaseColor.W));
+		if (textures.TryGetValue((i, 'r'), out string value2))
+		{
+			Set(cMaterialInstance, "Roughness", Texture(value2));
+			Set(cMaterialInstance, "RoughnessScale", (CFloat)1f);
+			Set(cMaterialInstance, "RoughnessBias", (CFloat)0f);
+		}
+		else
+		{
+			Set(cMaterialInstance, "RoughnessScale", (CFloat)0f);
+			Set(cMaterialInstance, "RoughnessBias", (CFloat)Math.Clamp(m.Roughness, 0f, 1f));
+		}
+		if (textures.TryGetValue((i, 'm'), out string value3))
+		{
+			Set(cMaterialInstance, "Metalness", Texture(value3));
+			Set(cMaterialInstance, "MetalnessScale", (CFloat)1f);
+			Set(cMaterialInstance, "MetalnessBias", (CFloat)0f);
+		}
+		else
+		{
+			Set(cMaterialInstance, "MetalnessScale", (CFloat)0f);
+			Set(cMaterialInstance, "MetalnessBias", (CFloat)Math.Clamp(m.Metalness, 0f, 1f));
+		}
+		if (textures.TryGetValue((i, 'n'), out string value4))
+		{
+			Set(cMaterialInstance, "Normal", Texture(value4));
+			Set(cMaterialInstance, "NormalStrength", (CFloat)m.NormalStrength);
+		}
+		if (m.AlphaCutout)
+		{
+			cMaterialInstance.EnableMask = true;
+			Set(cMaterialInstance, "AlphaThreshold", (CFloat)Math.Clamp(m.AlphaThreshold, 0f, 1f));
+		}
+		if (m.EmissiveEV > 0f)
+		{
+			Set(cMaterialInstance, "Emissive", Texture(textures.TryGetValue((i, 'e'), out string value5) ? value5 : "engine\\textures\\editor\\white.xbm"));
+			Set(cMaterialInstance, "EmissiveColor", Color((m.EmissiveColor.LengthSquared() > 0f) ? m.EmissiveColor : System.Numerics.Vector3.One));
+			Set(cMaterialInstance, "EmissiveEV", (CFloat)m.EmissiveEV);
+		}
+		return cMaterialInstance;
+	}
+
+	internal static CMaterialInstance Multilayer(CustomMaterial m)
+	{
+		CMaterialInstance cMaterialInstance = Instance("engine\\materials\\multilayered.mt");
+		Set(cMaterialInstance, "MultilayerSetup", new CResourceReference<Multilayer_Setup>(m.MultilayerSetup));
+		Set(cMaterialInstance, "MultilayerMask", new CResourceReference<Multilayer_Mask>(m.MultilayerMask));
+		return cMaterialInstance;
+	}
+
+	internal static CMaterialInstance Glass(CustomMaterial m, int i, IReadOnlyDictionary<(int, char), string> textures)
+	{
+		CMaterialInstance cMaterialInstance = Instance("base\\materials\\glass.mt");
+		Set(cMaterialInstance, "TintColor", Color(new System.Numerics.Vector3(m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z)));
+		Set(cMaterialInstance, "Opacity", (CFloat)Math.Clamp(m.GlassOpacity, 0f, 1f));
+		if (textures.TryGetValue((i, 'n'), out string value))
+		{
+			Set(cMaterialInstance, "Normal", Texture(value));
+			Set(cMaterialInstance, "NormalStrength", (CFloat)m.NormalStrength);
+		}
+		return cMaterialInstance;
+	}
+
+	private static WolvenKit.RED4.Types.Vector3 SurfaceArea(CustomGeometry geometry)
+	{
+		double num = 0.0;
+		double num2 = 0.0;
+		double num3 = 0.0;
+		foreach (CustomSubmesh submesh in geometry.Submeshes)
+		{
+			for (int i = 0; i + 2 < submesh.Indices.Length; i += 3)
+			{
+				System.Numerics.Vector3 vector = submesh.Positions[submesh.Indices[i]];
+				System.Numerics.Vector3 vector2 = System.Numerics.Vector3.Cross(submesh.Positions[submesh.Indices[i + 1]] - vector, submesh.Positions[submesh.Indices[i + 2]] - vector) * 0.5f;
+				num += (double)MathF.Abs(vector2.X);
+				num2 += (double)MathF.Abs(vector2.Z);
+				num3 += (double)MathF.Abs(vector2.Y);
+			}
+		}
+		return new WolvenKit.RED4.Types.Vector3
+		{
+			X = (float)num,
+			Y = (float)num2,
+			Z = (float)num3
+		};
+	}
+
+	private static void Verify(byte[] bytes, CustomGeometry geometry)
+	{
+		using CR2WFile cR2WFile = CustomCr2w.Read(bytes);
+		if (!(cR2WFile.RootChunk is CMesh { RenderResourceBlob: { Chunk: rendRenderMeshBlob chunk } } cMesh))
+		{
+			throw new InvalidDataException("The generated mesh cannot be read back.");
+		}
+		MeshesInfo meshesinfo = MeshTools.GetMeshesinfo(chunk, cMesh);
+		using MemoryStream gfs = new MemoryStream(chunk.RenderBuffer.Buffer.GetBytes());
+		List<RawMeshContainer> list = MeshTools.ContainRawMesh(gfs, meshesinfo, lodFilter: false, ulong.MaxValue);
+		if (list.Count != geometry.Submeshes.Length)
+		{
+			throw new InvalidDataException($"The generated mesh holds {list.Count} pieces instead of {geometry.Submeshes.Length}.");
+		}
+		for (int i = 0; i < list.Count; i++)
+		{
+			int num = list[i].positions?.Length ?? 0;
+			int num2 = list[i].indices?.Length ?? 0;
+			int num3 = geometry.Submeshes[i].Positions.Length;
+			int num4 = geometry.Submeshes[i].Indices.Length;
+			if (!PieceIntact(num, num2, num3, num4))
+			{
+				throw new InvalidDataException($"Piece {i} of the generated mesh lost geometry ({num} vertices and {num2} indices written, {num3} and {num4} expected).");
+			}
+		}
+		meshMeshAppearance meshMeshAppearance2 = cMesh.Appearances.FirstOrDefault()?.Chunk;
+		if (meshMeshAppearance2 == null || meshMeshAppearance2.ChunkMaterials.Count != list.Count)
+		{
+			throw new InvalidDataException("The generated mesh's appearance does not cover every piece.");
+		}
+	}
+
+	public static bool PieceIntact(int vertices, int indices, int expectedVertices, int expectedIndices)
+	{
+		if (vertices != expectedVertices || indices % 3 != 0 || indices > expectedIndices)
+		{
+			return false;
+		}
+		double num = (double)(expectedIndices - indices) / 3.0;
+		double num2 = (double)expectedIndices / 3.0;
+		return num <= Math.Max(num2 * 0.005, Math.Min(4.0, num2 * 0.02));
+	}
 }
