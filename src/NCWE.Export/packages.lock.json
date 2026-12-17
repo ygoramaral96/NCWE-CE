@@ -33,6 +33,19 @@
         "resolved": "2.2.2",
         "contentHash": "2B9YmHPKO+k7YpAAnqmiXwiMJnfjfj1C868RszOll2iZWLnGTAiC1q21L/d7CvTan7T+hyqU8dR0Dcy3cpjVfQ=="
       },
+      "DotRecast.Core": {
+        "type": "Transitive",
+        "resolved": "2026.3.1",
+        "contentHash": "26TjlLSHnTY3qBu0AzuItDqV8Q57TNdSsi1GCnrmCZlwQmUaLScz/FlZUwSJcv9P0PPKiAClfgwCVk8p+Z2ccw=="
+      },
+      "DotRecast.Recast": {
+        "type": "Transitive",
+        "resolved": "2026.3.1",
+        "contentHash": "DHSfwiKJ4T+e/YjGUMVbTabegcyjk/cEhI2edEn9uSAnRmB6mI78LNtP0cvHYiyShx1Csb26bTrmefUVt5kygA==",
+        "dependencies": {
+          "DotRecast.Core": "2026.3.1"
+        }
+      },
       "DynamicData": {
         "type": "Transitive",
         "resolved": "9.1.1",
@@ -484,6 +497,7 @@
           "AssimpNet": "[5.0.0-beta1, )",
           "BCnEncoder.Net": "[2.2.1, )",
           "Concentus": "[2.2.2, )",
+          "DotRecast.Recast": "[2026.3.1, )",
           "NAudio.Core": "[2.2.1, )",
           "NAudio.Vorbis": "[1.5.0, )",
           "NAudio.Wasapi": "[2.2.1, )",
