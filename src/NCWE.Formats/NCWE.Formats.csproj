@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="../NCWE.Core/NCWE.Core.csproj" />
-    <PackageReference Include="WolvenKit.Modkit" Version="9.0.1" ExcludeAssets="contentFiles" />
+    <PackageReference Include="WolvenKit.Modkit" Version="10.0.0-beta.1" ExcludeAssets="contentFiles" />
     <!-- Custom mesh import: Assimp reads FBX, OBJ, DAE, glTF...; ImageSharp decodes textures;
          BCnEncoder compresses them into game textures (managed, no native tools). -->
     <PackageReference Include="AssimpNet" Version="5.0.0-beta1" />

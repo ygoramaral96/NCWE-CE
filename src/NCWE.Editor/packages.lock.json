@@ -489,8 +489,8 @@
       },
       "WolvenKit.Common": {
         "type": "Transitive",
-        "resolved": "9.0.1",
-        "contentHash": "S50+LidSGfapr7isojdo4zp5Da4Ks9WZv4ZpCMLYKijaMEIs/tDIfCqSHZo4nUr5HPTMyptN+tmVy6CvlYrIuA==",
+        "resolved": "10.0.0-beta.1",
+        "contentHash": "u7J1sJpcAUVw4ywadphoUf0KTpxwugOw245BeKAPOMYfPYl9N2vA0kS1V3iLsFYME/I8MB1fawrJ+jPgZJwopA==",
         "dependencies": {
           "DynamicData": "9.1.1",
           "Microsoft.EntityFrameworkCore.Sqlite": "9.0.2",
@@ -498,13 +498,13 @@
           "SharpDX.Direct3D11": "4.2.0",
           "SharpDX.Mathematics": "4.2.0",
           "SharpGLTF.Core": "1.0.3",
-          "WolvenKit.RED4": "9.0.1"
+          "WolvenKit.RED4": "10.0.0-beta.1"
         }
       },
       "WolvenKit.Core": {
         "type": "Transitive",
-        "resolved": "9.0.1",
-        "contentHash": "nUyCboCDeqeQrrmeeUoZnibXGjRUl9VOsubWIx/n/KfBoMrFihDGY5FkXgIAQK0959qMqM29s2MuCWJRi/NVIQ==",
+        "resolved": "10.0.0-beta.1",
+        "contentHash": "YBrTnJcWdFiXf0ZRb+ZAHtdOTr0e4Rhh2A6d//Byeu9E/wveG/Ph8cjqyDXGqBw7Iu0AeGndFzETz1MjPT6wEA==",
         "dependencies": {
           "CommunityToolkit.Mvvm": "8.4.0",
           "Serilog": "4.2.0",
@@ -514,8 +514,8 @@
       },
       "WolvenKit.Modkit": {
         "type": "Transitive",
-        "resolved": "9.0.1",
-        "contentHash": "6wjX/VK5bDPLaunf+i5xNNlKbtJuB4ftnx+zwWGT76370MhXaNnio/qTJ8Kqsw1jmJMBgFVE6NzjmD0Lontf8A==",
+        "resolved": "10.0.0-beta.1",
+        "contentHash": "Qo6QXgt4GgW78d5/jW2unCJXJ4dKKPBN0T9Ymko1sq4xs0WNMjgnst9lezJwvMRxXK4g/nIl8SeT7VbaX063xg==",
         "dependencies": {
           "Microsoft.ClearScript.V8": "7.4.5",
           "Microsoft.ClearScript.V8.Native.win-x64": "7.4.5",
@@ -526,17 +526,17 @@
           "NAudio.Vorbis": "1.5.0",
           "SQLitePCLRaw.lib.e_sqlite3": "2.1.12-pre20260709125052",
           "SharpGLTF.Toolkit": "1.0.3",
-          "WolvenKit.Common": "9.0.1",
+          "WolvenKit.Common": "10.0.0-beta.1",
           "YamlDotNet": "16.3.0"
         }
       },
       "WolvenKit.RED4": {
         "type": "Transitive",
-        "resolved": "9.0.1",
-        "contentHash": "RPLb7pITjRwKp/7ZZ8wuUbTOyZDbHnG6rVI/iB0ScUhQ0TTgWAq5uviMcMeWF4lC9fag6TqKwJ6lBk6ZkxYj3Q==",
+        "resolved": "10.0.0-beta.1",
+        "contentHash": "mNNZEvsVqfizdb8brri0edFqveWjYKJrd64PxZGUgKZR0MVEFPhvwd/jCwTjJJ5Qta2UXF8NpJFJHiI6F35ZVA==",
         "dependencies": {
           "K4os.Compression.LZ4": "1.3.8",
-          "WolvenKit.Core": "9.0.1"
+          "WolvenKit.Core": "10.0.0-beta.1"
         }
       },
       "YamlDotNet": {
@@ -565,7 +565,7 @@
           "NAudio.Wasapi": "[2.2.1, )",
           "NCWE.Core": "[1.0.0, )",
           "SixLabors.ImageSharp": "[3.1.12, )",
-          "WolvenKit.Modkit": "[9.0.1, )"
+          "WolvenKit.Modkit": "[10.0.0-beta.1, )"
         }
       },
       "ncwe.render": {
