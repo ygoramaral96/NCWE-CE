@@ -15,17 +15,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+      # Integration branch porte-1.0: only the projects already ported from 1.0 are built (the others,
+      # Studio/Editor/Mcp, still target the old API until their own step). Extend the list per PR.
       - name: Restore
-        run: dotnet restore NCWE.slnx --locked-mode
+        run: dotnet restore src/NCWE.Core/NCWE.Core.csproj --locked-mode
       - name: Build (Release)
-        run: dotnet build NCWE.slnx -c Release --no-restore
-      - name: Check the native bridge
-        shell: pwsh
-        run: |
-          $dll = 'src/NCWE.Studio/bin/Release/net10.0-windows10.0.22621.0/win-x64/ncwe-gizmo.dll'
-          if (-not (Test-Path $dll)) { throw "ncwe-gizmo.dll missing from the Studio output" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: NCWE-Studio-win-x64
-          path: src/NCWE.Studio/bin/Release/net10.0-windows10.0.22621.0/win-x64/
-          retention-days: 14
+        run: dotnet build src/NCWE.Core/NCWE.Core.csproj -c Release --no-restore

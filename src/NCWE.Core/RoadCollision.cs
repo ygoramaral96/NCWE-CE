@@ -1,137 +1,237 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace NCWE.Core;
 
-// Collision for a bent road piece. The game cooks none for a worldBendedMeshNode (the player sinks
-// through editor roads), so the export adds a worldCollisionNode at the node's origin. Between
-// consecutive frames (one per bone, about 3 m apart), boxes follow the piece's top surface, slope
-// and banking included: across the width, one box per run of equal height (carriageway, raised
-// sidewalks, curbs), its top on the surface and half a metre thick.
 public static class RoadCollision
 {
-    private const float Step = .5f, Thickness = .5f, Tolerance = .05f, Probe = 8, Overlap = .03f;
-    private static readonly float[] Rows = [.15f, .5f, .85f];
+	private readonly record struct Triangle(Vector3 A, Vector3 B, Vector3 C);
 
-    private readonly record struct Triangle(Vector3 A, Vector3 B, Vector3 C);
+	private const float Step = 0.5f;
 
-    // Node-space (game) boxes for a bent piece: its mesh (editor view space, node-local, as
-    // RoadBending.Deform returns it) and the frames it was bent along (node space).
-    public static ImmutableArray<CollisionShape> Shapes(MeshAsset bent, IReadOnlyList<Matrix4x4> frames)
-    {
-        var triangles = Triangles(bent);
-        if (triangles.Length == 0 || frames.Count < 2) return [];
-        var shapes = ImmutableArray.CreateBuilder<CollisionShape>();
-        for (int i = 0; i + 1 < frames.Count; i++)
-        {
-            var p0 = frames[i].Translation; var along = frames[i + 1].Translation - p0;
-            float length = along.Length();
-            if (length < .05f) continue;
-            // The slice's frame: y along the road, x across it (the frames' width axis), z up.
-            var y = along / length;
-            var side = Row(frames[i], 0) + Row(frames[i + 1], 0);
-            side -= y * Vector3.Dot(side, y);
-            if (side.LengthSquared() < 1e-8f) continue;
-            var x = Vector3.Normalize(side); var z = Vector3.Cross(x, y);
-            if (z.Z < 0) { x = -x; z = -z; }
-            // The slice is a trapezoid in curves: it starts and ends along each frame's own width
-            // axis (the outer side longer than the inner one).
-            var x0 = Width(frames[i], x); var x1 = Width(frames[i + 1], x); var p1 = frames[i + 1].Translation;
-            // The triangles near this slice and its width.
-            var near = new List<Triangle>(); float wMin = float.MaxValue, wMax = float.MinValue;
-            foreach (var t in triangles)
-            {
-                float a = Vector3.Dot(t.A - p0, y), b = Vector3.Dot(t.B - p0, y), c = Vector3.Dot(t.C - p0, y);
-                if (MathF.Max(a, MathF.Max(b, c)) < -1 || MathF.Min(a, MathF.Min(b, c)) > length + 1) continue;
-                near.Add(t);
-                // Pieces have few vertices (long triangles across slices): every vertex of a
-                // nearby triangle bounds the width; bins the surface does not reach find no hit.
-                foreach (var v in (ReadOnlySpan<Vector3>)[t.A, t.B, t.C])
-                {
-                    float w = Vector3.Dot(v - p0, x);
-                    wMin = MathF.Min(wMin, w); wMax = MathF.Max(wMax, w);
-                }
-            }
-            if (near.Count == 0 || wMax - wMin < Step) continue;
-            // The top surface across the width (highest hit of three rows along the slice).
-            int bins = (int)MathF.Ceiling((wMax - wMin) / Step);
-            var tops = new float?[bins];
-            for (int b = 0; b < bins; b++)
-            {
-                float w = MathF.Min(wMin + (b + .5f) * Step, wMax - .05f);
-                foreach (float row in Rows)
-                    if (Hit(near, p0 + y * (length * row) + x * w + z * Probe, -z) is { } d && d < 2 * Probe)
-                        tops[b] = MathF.Max(tops[b] ?? float.MinValue, Probe - d);
-            }
-            float lowest = tops.Where(h => h is not null).Select(h => h!.Value).DefaultIfEmpty(0).Min();
-            var rotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(new Matrix4x4(x.X, x.Y, x.Z, 0, y.X, y.Y, y.Z, 0, z.X, z.Y, z.Z, 0, 0, 0, 0, 1)));
-            // A run's box encloses its part of the trapezoid: consecutive boxes leave no gap on the
-            // outer side of a curve (they overlap on the inner side, at the same height).
-            void Box(int first, int last, float top)
-            {
-                float from = wMin + first * Step, to = MathF.Min(wMin + (last + 1) * Step, wMax);
-                float start = MathF.Min(Vector3.Dot(x0 * from, y), Vector3.Dot(x0 * to, y)) - Overlap;
-                float end = MathF.Max(Vector3.Dot(p1 + x1 * from - p0, y), Vector3.Dot(p1 + x1 * to - p0, y)) + Overlap;
-                // A last bin cut to nothing by the edge (a width just over a whole number of bins).
-                if (to - from < .02f || end - start < .02f) return;
-                var center = p0 + y * ((start + end) / 2) + x * ((from + to) / 2) + z * (top - Thickness / 2);
-                shapes.Add(new CollisionShape(CollisionShapeKind.Box, center, rotation, new((to - from) / 2, (end - start) / 2, Thickness / 2))
-                    { Material = top > lowest + .08f ? "concrete.physmat" : "asphalt.physmat" });
-            }
-            // Runs of equal height become one box each.
-            int start = -1; float runTop = 0, runLow = 0;
-            for (int b = 0; b <= bins; b++)
-            {
-                float? h = b < bins ? tops[b] : null;
-                if (start >= 0 && (h is null || MathF.Abs(h.Value - runLow) > Tolerance || MathF.Abs(h.Value - runTop) > Tolerance))
-                { Box(start, b - 1, runTop); start = -1; }
-                if (h is { } height && start < 0) { start = b; runTop = runLow = height; }
-                else if (h is { } more) { runTop = MathF.Max(runTop, more); runLow = MathF.Min(runLow, more); }
-            }
-        }
-        return shapes.ToImmutable();
-    }
+	private const float Thickness = 0.5f;
 
-    // The most detailed LOD's triangles in game space.
-    private static Triangle[] Triangles(MeshAsset mesh)
-    {
-        if (mesh.Parts.Length == 0) return [];
-        uint best = mesh.Parts.Min(p => p.LodMask == 0 ? uint.MaxValue : p.LodMask & (~p.LodMask + 1));
-        var result = new List<Triangle>();
-        foreach (var part in mesh.Parts.Where(p => p.LodMask == 0 || (p.LodMask & best) != 0))
-            for (int i = 0; i + 2 < part.Indices.Length; i += 3)
-                result.Add(new(Coordinates.ViewToGame(part.Vertices[part.Indices[i]].Position), Coordinates.ViewToGame(part.Vertices[part.Indices[i + 1]].Position),
-                    Coordinates.ViewToGame(part.Vertices[part.Indices[i + 2]].Position)));
-        return [.. result];
-    }
+	private const float Tolerance = 0.05f;
 
-    // Distance to the nearest triangle along a ray (Möller–Trumbore, both faces).
-    private static float? Hit(List<Triangle> triangles, Vector3 origin, Vector3 direction)
-    {
-        float? best = null;
-        foreach (var t in triangles)
-        {
-            var e1 = t.B - t.A; var e2 = t.C - t.A;
-            var p = Vector3.Cross(direction, e2); float det = Vector3.Dot(e1, p);
-            if (MathF.Abs(det) < 1e-9f) continue;
-            float inv = 1 / det; var s = origin - t.A;
-            float u = Vector3.Dot(s, p) * inv; if (u < 0 || u > 1) continue;
-            var q = Vector3.Cross(s, e1); float v = Vector3.Dot(direction, q) * inv; if (v < 0 || u + v > 1) continue;
-            float d = Vector3.Dot(e2, q) * inv;
-            if (d > 0 && (best is null || d < best)) best = d;
-        }
-        return best;
-    }
+	private const float Probe = 8f;
 
-    // A frame's width axis, unit length, on the same side as `along`.
-    private static Vector3 Width(Matrix4x4 frame, Vector3 along)
-    {
-        var w = Row(frame, 0);
-        if (w.LengthSquared() < 1e-10f) return along;
-        w = Vector3.Normalize(w);
-        return Vector3.Dot(w, along) < 0 ? -w : w;
-    }
+	private const float Overlap = 0.03f;
 
-    private static Vector3 Row(Matrix4x4 m, int row) => row == 0 ? new(m.M11, m.M12, m.M13) : row == 1 ? new(m.M21, m.M22, m.M23) : new(m.M31, m.M32, m.M33);
+	private static readonly float[] Rows = new float[3] { 0.15f, 0.5f, 0.85f };
+
+	public static ImmutableArray<CollisionShape> Shapes(MeshAsset bent, IReadOnlyList<Matrix4x4> frames)
+	{
+		Triangle[] array = Triangles(bent);
+		if (array.Length == 0 || frames.Count < 2)
+		{
+			return ImmutableArray<CollisionShape>.Empty;
+		}
+		ImmutableArray<CollisionShape>.Builder shapes = ImmutableArray.CreateBuilder<CollisionShape>();
+		for (int i = 0; i + 1 < frames.Count; i++)
+		{
+			Vector3 p0 = frames[i].Translation;
+			Vector3 vector = frames[i + 1].Translation - p0;
+			float num = vector.Length();
+			if (num < 0.05f)
+			{
+				continue;
+			}
+			Vector3 y = vector / num;
+			Vector3 vector2 = Row(frames[i], 0) + Row(frames[i + 1], 0);
+			vector2 -= y * Vector3.Dot(vector2, y);
+			if (vector2.LengthSquared() < 1E-08f)
+			{
+				continue;
+			}
+			Vector3 x = Vector3.Normalize(vector2);
+			Vector3 z = Vector3.Cross(x, y);
+			if (z.Z < 0f)
+			{
+				x = -x;
+				z = -z;
+			}
+			Vector3 x2 = Width(frames[i], x);
+			Vector3 x3 = Width(frames[i + 1], x);
+			Vector3 p1 = frames[i + 1].Translation;
+			List<Triangle> list = new List<Triangle>();
+			float wMin = float.MaxValue;
+			float wMax = float.MinValue;
+			Triangle[] array2 = array;
+			for (int j = 0; j < array2.Length; j++)
+			{
+				Triangle item = array2[j];
+				float x4 = Vector3.Dot(item.A - p0, y);
+				float x5 = Vector3.Dot(item.B - p0, y);
+				float y2 = Vector3.Dot(item.C - p0, y);
+				if (!(MathF.Max(x4, MathF.Max(x5, y2)) < -1f) && !(MathF.Min(x4, MathF.Min(x5, y2)) > num + 1f))
+				{
+					list.Add(item);
+					InlineArray3<Vector3> buffer = default;
+					buffer[0] = item.A;
+					buffer[1] = item.B;
+					buffer[2] = item.C;
+					ReadOnlySpan<Vector3> readOnlySpan = buffer;
+					for (int k = 0; k < readOnlySpan.Length; k++)
+					{
+						float y3 = Vector3.Dot(readOnlySpan[k] - p0, x);
+						wMin = MathF.Min(wMin, y3);
+						wMax = MathF.Max(wMax, y3);
+					}
+				}
+			}
+			if (list.Count == 0 || wMax - wMin < 0.5f)
+			{
+				continue;
+			}
+			int num2 = (int)MathF.Ceiling((wMax - wMin) / 0.5f);
+			float?[] array3 = new float?[num2];
+			for (int l = 0; l < num2; l++)
+			{
+				float num3 = MathF.Min(wMin + ((float)l + 0.5f) * 0.5f, wMax - 0.05f);
+				float[] rows = Rows;
+				foreach (float num4 in rows)
+				{
+					float? num5 = Hit(list, p0 + y * (num * num4) + x * num3 + z * 8f, -z);
+					if (num5.HasValue)
+					{
+						float valueOrDefault = num5.GetValueOrDefault();
+						if (valueOrDefault < 16f)
+						{
+							array3[l] = MathF.Max(array3[l] ?? float.MinValue, 8f - valueOrDefault);
+						}
+					}
+				}
+			}
+			float lowest = (from h in array3
+				where h.HasValue
+				select h.Value).DefaultIfEmpty(0f).Min();
+			Quaternion rotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(new Matrix4x4(x.X, x.Y, x.Z, 0f, y.X, y.Y, y.Z, 0f, z.X, z.Y, z.Z, 0f, 0f, 0f, 0f, 1f)));
+			int num6 = -1;
+			float num7 = 0f;
+			float num8 = 0f;
+			for (int num9 = 0; num9 <= num2; num9++)
+			{
+				float? num10 = ((num9 < num2) ? array3[num9] : ((float?)null));
+				if (num6 >= 0 && (!num10.HasValue || MathF.Abs(num10.Value - num8) > 0.05f || MathF.Abs(num10.Value - num7) > 0.05f))
+				{
+					Box(num6, num9 - 1, num7);
+					num6 = -1;
+				}
+				if (num10.HasValue)
+				{
+					float valueOrDefault2 = num10.GetValueOrDefault();
+					if (num6 < 0)
+					{
+						num6 = num9;
+						num7 = (num8 = valueOrDefault2);
+						continue;
+					}
+				}
+				if (num10.HasValue)
+				{
+					float valueOrDefault3 = num10.GetValueOrDefault();
+					num7 = MathF.Max(num7, valueOrDefault3);
+					num8 = MathF.Min(num8, valueOrDefault3);
+				}
+			}
+			void Box(int first, int last, float top)
+			{
+				float num11 = wMin + (float)first * 0.5f;
+				float num12 = MathF.Min(wMin + (float)(last + 1) * 0.5f, wMax);
+				float num13 = MathF.Min(Vector3.Dot(x2 * num11, y), Vector3.Dot(x2 * num12, y)) - 0.03f;
+				float num14 = MathF.Max(Vector3.Dot(p1 + x3 * num11 - p0, y), Vector3.Dot(p1 + x3 * num12 - p0, y)) + 0.03f;
+				if (!(num12 - num11 < 0.02f) && !(num14 - num13 < 0.02f))
+				{
+					Vector3 position = p0 + y * ((num13 + num14) / 2f) + x * ((num11 + num12) / 2f) + z * (top - 0.25f);
+					shapes.Add(new CollisionShape(CollisionShapeKind.Box, position, rotation, new Vector3((num12 - num11) / 2f, (num14 - num13) / 2f, 0.25f))
+					{
+						Material = ((top > lowest + 0.08f) ? "concrete.physmat" : "asphalt.physmat")
+					});
+				}
+			}
+		}
+		return shapes.ToImmutable();
+	}
+
+	private static Triangle[] Triangles(MeshAsset mesh)
+	{
+		if (mesh.Parts.Length == 0)
+		{
+			return Array.Empty<Triangle>();
+		}
+		uint best = mesh.Parts.Min((MeshPart p) => (p.LodMask != 0) ? (p.LodMask & (~p.LodMask + 1)) : uint.MaxValue);
+		List<Triangle> list = new List<Triangle>();
+		foreach (MeshPart item in mesh.Parts.Where((MeshPart p) => p.LodMask == 0 || (p.LodMask & best) != 0))
+		{
+			for (int num = 0; num + 2 < item.Indices.Length; num += 3)
+			{
+				list.Add(new Triangle(Coordinates.ViewToGame(item.Vertices[item.Indices[num]].Position), Coordinates.ViewToGame(item.Vertices[item.Indices[num + 1]].Position), Coordinates.ViewToGame(item.Vertices[item.Indices[num + 2]].Position)));
+			}
+		}
+		return list.ToArray();
+	}
+
+	private static float? Hit(List<Triangle> triangles, Vector3 origin, Vector3 direction)
+	{
+		float? num = null;
+		foreach (Triangle triangle in triangles)
+		{
+			Vector3 vector = triangle.B - triangle.A;
+			Vector3 vector2 = triangle.C - triangle.A;
+			Vector3 vector3 = Vector3.Cross(direction, vector2);
+			float num2 = Vector3.Dot(vector, vector3);
+			if (MathF.Abs(num2) < 1E-09f)
+			{
+				continue;
+			}
+			float num3 = 1f / num2;
+			Vector3 vector4 = origin - triangle.A;
+			float num4 = Vector3.Dot(vector4, vector3) * num3;
+			if (num4 < 0f || num4 > 1f)
+			{
+				continue;
+			}
+			Vector3 vector5 = Vector3.Cross(vector4, vector);
+			float num5 = Vector3.Dot(direction, vector5) * num3;
+			if (!(num5 < 0f) && !(num4 + num5 > 1f))
+			{
+				float num6 = Vector3.Dot(vector2, vector5) * num3;
+				if (num6 > 0f && (!num.HasValue || num6 < num))
+				{
+					num = num6;
+				}
+			}
+		}
+		return num;
+	}
+
+	private static Vector3 Width(Matrix4x4 frame, Vector3 along)
+	{
+		Vector3 value = Row(frame, 0);
+		if (value.LengthSquared() < 1E-10f)
+		{
+			return along;
+		}
+		value = Vector3.Normalize(value);
+		if (!(Vector3.Dot(value, along) < 0f))
+		{
+			return value;
+		}
+		return -value;
+	}
+
+	private static Vector3 Row(Matrix4x4 m, int row)
+	{
+		return row switch
+		{
+			1 => new Vector3(m.M21, m.M22, m.M23), 
+			0 => new Vector3(m.M11, m.M12, m.M13), 
+			_ => new Vector3(m.M31, m.M32, m.M33), 
+		};
+	}
 }

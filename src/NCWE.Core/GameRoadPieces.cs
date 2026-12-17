@@ -1,91 +1,154 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace NCWE.Core;
 
-// The game's own roads where project roads meet them: its bended road pieces (RoadBending:
-// road types only), chained where one follows another into one road. They take part in
-// junctions without being cut (JunctionRoad.Trimmed false): the junction is laid on top of them.
 public static class GameRoadPieces
 {
-    // A piece's centre line: its deformation frames in world space, and their up vectors.
-    public static ImmutableArray<Vector3> Line(SourcePlacement piece)
-    {
-        var m = piece.Transform.GameMatrix;
-        return [.. piece.Deformation.Select(f => Vector3.Transform(f.Translation, m))];
-    }
+	public static ImmutableArray<Vector3> Line(SourcePlacement piece)
+	{
+		Matrix4x4 m = piece.Transform.GameMatrix;
+		return ImmutableCollectionsMarshal.AsImmutableArray(piece.Deformation.Select((Matrix4x4 f) => Vector3.Transform(f.Translation, m)).ToArray());
+	}
 
-    public static ImmutableArray<Vector3> Ups(SourcePlacement piece)
-    {
-        var m = piece.Transform.GameMatrix;
-        return [.. piece.Deformation.Select(f =>
-        {
-            var up = Vector3.TransformNormal(new(f.M31, f.M32, f.M33), m);
-            return up.LengthSquared() < 1e-8f || up.Z <= 0 ? Vector3.UnitZ : Vector3.Normalize(up);
-        })];
-    }
+	public static ImmutableArray<Vector3> Ups(SourcePlacement piece)
+	{
+		Matrix4x4 m = piece.Transform.GameMatrix;
+		return ImmutableCollectionsMarshal.AsImmutableArray(piece.Deformation.Select((Matrix4x4 f) =>
+		{
+			Vector3 value = Vector3.TransformNormal(new Vector3(f.M31, f.M32, f.M33), m);
+			return (!(value.LengthSquared() < 1E-08f) && !(value.Z <= 0f)) ? Vector3.Normalize(value) : Vector3.UnitZ;
+		}).ToArray());
+	}
 
-    // The road pieces of these placements within `reach` metres of the roads (seen from above),
-    // `excluded` aside (deleted, moved or replaced by the project), chained, with their
-    // cross-sections (pieces whose type has none yet are left out).
-    public static List<JunctionRoad> Near(IEnumerable<SourcePlacement> placements, IReadOnlyCollection<RoadDefinition> roads, IReadOnlySet<string> excluded,
-        Func<MeshReference, RoadProfile?> profileOf, float reach = 40)
-    {
-        if (roads.Count == 0) return [];
-        // The project roads' points every few metres and their box.
-        var near = roads.SelectMany(r => RoadSpline.Sample(r.Points, 4)).Select(p => new Vector2(p.X, p.Y)).ToArray();
-        Vector2 min = new(float.MaxValue), max = new(float.MinValue);
-        foreach (var p in near) { min = Vector2.Min(min, p); max = Vector2.Max(max, p); }
-        min -= new Vector2(reach); max += new Vector2(reach);
-        var pieces = new List<(string Id, Vector3[] Points, Vector3[] Ups, RoadProfile Profile)>();
-        foreach (var piece in placements)
-        {
-            if (piece.Deformation.IsDefaultOrEmpty || piece.Deformation.Length < 2 || piece.Mesh is not { } mesh || !RoadBending.IsRoadPiece(mesh.Path) || excluded.Contains(piece.Id)) continue;
-            var line = Line(piece);
-            if (!line.Any(p => p.X >= min.X && p.X <= max.X && p.Y >= min.Y && p.Y <= max.Y)) continue;
-            if (!line.Any(p => near.Any(q => Vector2.DistanceSquared(q, new(p.X, p.Y)) < reach * reach))) continue;
-            if (profileOf(mesh) is not { } profile) continue;
-            pieces.Add((piece.Id, [.. line], [.. Ups(piece)], profile));
-        }
-        return Chain(pieces);
-    }
+	public static List<JunctionRoad> Near(IEnumerable<SourcePlacement> placements, IReadOnlyCollection<RoadDefinition> roads, IReadOnlySet<string> excluded, Func<MeshReference, RoadProfile?> profileOf, float reach = 40f)
+	{
+		if (roads.Count == 0)
+		{
+			return new List<JunctionRoad>();
+		}
+		Vector2[] near = (from p in roads.SelectMany((RoadDefinition r) => RoadSpline.Sample(r.Points, 4f))
+			select new Vector2(p.X, p.Y)).ToArray();
+		Vector2 min = new Vector2(float.MaxValue);
+		Vector2 max = new Vector2(float.MinValue);
+		Vector2[] array = near;
+		foreach (Vector2 value in array)
+		{
+			min = Vector2.Min(min, value);
+			max = Vector2.Max(max, value);
+		}
+		min -= new Vector2(reach);
+		max += new Vector2(reach);
+		List<(string, Vector3[], Vector3[], RoadProfile)> list = new List<(string, Vector3[], Vector3[], RoadProfile)>();
+		foreach (SourcePlacement placement in placements)
+		{
+			if (placement.Deformation.IsDefaultOrEmpty || placement.Deformation.Length < 2)
+			{
+				continue;
+			}
+			MeshReference mesh = placement.Mesh;
+			if ((object)mesh == null || !RoadBending.IsRoadPiece(mesh.Path) || excluded.Contains(placement.Id))
+			{
+				continue;
+			}
+			ImmutableArray<Vector3> immutableArray = Line(placement);
+			if (immutableArray.Any((Vector3 p) => p.X >= min.X && p.X <= max.X && p.Y >= min.Y && p.Y <= max.Y) && immutableArray.Any((Vector3 p) => near.Any((Vector2 q) => Vector2.DistanceSquared(q, new Vector2(p.X, p.Y)) < reach * reach)))
+			{
+				RoadProfile? roadProfile = profileOf(mesh);
+				if (roadProfile.HasValue)
+				{
+					RoadProfile valueOrDefault = roadProfile.GetValueOrDefault();
+					list.Add((placement.Id, immutableArray.AsSpan().ToArray(), Ups(placement).AsSpan().ToArray(), valueOrDefault));
+				}
+			}
+		}
+		return Chain(list);
+	}
 
-    // Pieces joined end to end (within 0.6 m, going on the same way, whichever way each piece
-    // runs: the game's pieces of one road are not all in the same direction) become one road.
-    public static List<JunctionRoad> Chain(IReadOnlyList<(string Id, Vector3[] Points, Vector3[] Ups, RoadProfile Profile)> pieces)
-    {
-        int n = pieces.Count;
-        static Vector2 Flat(Vector3 v) => new(v.X, v.Y);
-        static Vector2 Direction(Vector3 from, Vector3 to) { var d = Flat(to) - Flat(from); return d.LengthSquared() < 1e-8f ? Vector2.Zero : Vector2.Normalize(d); }
-        var used = new bool[n];
-        // The unused piece going on from a tip (leaving it along `outward`), turned to start there.
-        (Vector3[] Points, Vector3[] Ups)? Following(Vector3 tip, Vector2 outward)
-        {
-            for (int j = 0; j < n; j++)
-            {
-                if (used[j]) continue;
-                var (_, b, ups, _) = pieces[j];
-                bool forward = Vector3.Distance(tip, b[0]) <= .6f, backward = !forward && Vector3.Distance(tip, b[^1]) <= .6f;
-                if (!forward && !backward) continue;
-                Vector3[] points = forward ? b : [.. b.Reverse()], turned = forward ? ups : [.. ups.Reverse()];
-                if (Vector2.Dot(outward, Direction(points[0], points[1])) < .7f) continue;
-                used[j] = true;
-                return (points, turned);
-            }
-            return null;
-        }
-        var roads = new List<JunctionRoad>();
-        for (int i = 0; i < n; i++)
-        {
-            if (used[i]) continue;
-            used[i] = true;
-            var points = new List<Vector3>(pieces[i].Points); var ups = new List<Vector3>(pieces[i].Ups);
-            while (Following(points[^1], Direction(points[^2], points[^1])) is { } after) { points.AddRange(after.Points.Skip(1)); ups.AddRange(after.Ups.Skip(1)); }
-            while (Following(points[0], Direction(points[1], points[0])) is { } before)
-            { points.InsertRange(0, before.Points.Skip(1).Reverse()); ups.InsertRange(0, before.Ups.Skip(1).Reverse()); }
-            roads.Add(new("game:" + pieces[i].Id, [.. points], pieces[i].Profile, Trimmed: false) { Ups = ups.Count == points.Count ? [.. ups] : [] });
-        }
-        return roads;
-    }
+	public static List<JunctionRoad> Chain(IReadOnlyList<(string Id, Vector3[] Points, Vector3[] Ups, RoadProfile Profile)> pieces)
+	{
+		int n = pieces.Count;
+		bool[] used = new bool[n];
+		List<JunctionRoad> list = new List<JunctionRoad>();
+		for (int i = 0; i < n; i++)
+		{
+			if (used[i])
+			{
+				continue;
+			}
+			used[i] = true;
+			List<Vector3> list2 = new List<Vector3>(pieces[i].Points);
+			List<Vector3> list3 = new List<Vector3>(pieces[i].Ups);
+			while (true)
+			{
+				(Vector3[], Vector3[])? tuple = Following(list2[list2.Count - 1], Direction(list2[list2.Count - 2], list2[list2.Count - 1]));
+				if (!tuple.HasValue)
+				{
+					break;
+				}
+				(Vector3[], Vector3[]) valueOrDefault = tuple.GetValueOrDefault();
+				list2.AddRange(valueOrDefault.Item1.Skip(1));
+				list3.AddRange(valueOrDefault.Item2.Skip(1));
+			}
+			while (true)
+			{
+				(Vector3[], Vector3[])? tuple = Following(list2[0], Direction(list2[1], list2[0]));
+				if (!tuple.HasValue)
+				{
+					break;
+				}
+				(Vector3[], Vector3[]) valueOrDefault2 = tuple.GetValueOrDefault();
+				list2.InsertRange(0, valueOrDefault2.Item1.Skip(1).Reverse());
+				list3.InsertRange(0, valueOrDefault2.Item2.Skip(1).Reverse());
+			}
+			list.Add(new JunctionRoad("game:" + pieces[i].Id, ImmutableCollectionsMarshal.AsImmutableArray(list2.ToArray()), pieces[i].Profile, Trimmed: false)
+			{
+				Ups = ((list3.Count == list2.Count) ? ImmutableCollectionsMarshal.AsImmutableArray(list3.ToArray()) : ImmutableArray<Vector3>.Empty)
+			});
+		}
+		return list;
+		static Vector2 Direction(Vector3 from, Vector3 to)
+		{
+			Vector2 value = Flat(to) - Flat(from);
+			if (!(value.LengthSquared() < 1E-08f))
+			{
+				return Vector2.Normalize(value);
+			}
+			return Vector2.Zero;
+		}
+		static Vector2 Flat(Vector3 v)
+		{
+			return new Vector2(v.X, v.Y);
+		}
+		(Vector3[] Points, Vector3[] Ups)? Following(Vector3 tip, Vector2 outward)
+		{
+			for (int j = 0; j < n; j++)
+			{
+				if (!used[j])
+				{
+					(string Id, Vector3[] Points, Vector3[] Ups, RoadProfile Profile) tuple2 = pieces[j];
+					Vector3[] item = tuple2.Points;
+					Vector3[] item2 = tuple2.Ups;
+					bool flag = Vector3.Distance(tip, item[0]) <= 0.6f;
+					bool flag2 = !flag && Vector3.Distance(tip, item[^1]) <= 0.6f;
+					if (flag || flag2)
+					{
+						Vector3[] array = (flag ? item : item.Reverse().ToArray());
+						Vector3[] item3 = (flag ? item2 : item2.Reverse().ToArray());
+						if (!(Vector2.Dot(outward, Direction(array[0], array[1])) < 0.7f))
+						{
+							used[j] = true;
+							return (array, item3);
+						}
+					}
+				}
+			}
+			return null;
+		}
+	}
 }

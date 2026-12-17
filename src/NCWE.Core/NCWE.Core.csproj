@@ -1,1 +1,6 @@
-<Project Sdk="Microsoft.NET.Sdk" />
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <EmbeddedResource Include="Animation/Rigs/man_base.rig.json" LogicalName="NCWE.Core.Animation.Rigs.man_base.rig.json" />
+    <EmbeddedResource Include="Animation/Rigs/woman_base.rig.json" LogicalName="NCWE.Core.Animation.Rigs.woman_base.rig.json" />
+  </ItemGroup>
+</Project>

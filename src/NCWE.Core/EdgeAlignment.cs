@@ -1,138 +1,246 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace NCWE.Core;
 
-// An object placed next to another lines up with it: turned parallel to it (by the smallest turn,
-// about the vertical), then slid until their boxes meet edge to edge, side by side or one on the
-// other, with their other faces level. Floor tiles and wall panels dropped roughly beside the last
-// one come out joined. Everything is in view space (Y up), relative to any common origin.
 public static class EdgeAlignment
 {
-    // Rank: 0 the same mesh as the object placed, 1 another object of the project, 2 the game's.
-    public readonly record struct Neighbour(Bounds3 Local, Matrix4x4 Model, int Rank = 2);
-    // Shift: how the object slides; Turn: radians about the vertical through its origin,
-    // counter-clockwise seen from above; Edges: how many of the three directions lined up.
-    public readonly record struct Result(Vector3 Shift, float Turn, int Neighbour, int Edges);
+	public readonly record struct Neighbour(Bounds3 Local, Matrix4x4 Model, int Rank = 2);
 
-    private const float Contact = .01f;
+	public readonly record struct Result(Vector3 Shift, float Turn, int Neighbour, int Edges);
 
-    // The object's transform (game space) once turned and slid as a result says.
-    public static PlacementTransform Apply(PlacementTransform transform, Result result) => transform with
-    {
-        Position = transform.Position + Coordinates.ViewToGame(result.Shift),
-        Rotation = result.Turn == 0 ? transform.Rotation
-            : Quaternion.Normalize(Quaternion.Concatenate(transform.Rotation, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, result.Turn)))
-    };
+	private const float Contact = 0.01f;
 
-    public static Result? Align(Bounds3 local, Matrix4x4 model, IReadOnlyList<Neighbour> neighbours, bool turn = true)
-    {
-        Result? best = null; float bestScore = float.PositiveInfinity;
-        for (int index = 0; index < neighbours.Count; index++)
-        {
-            var neighbour = neighbours[index];
-            // A leaning neighbour (a ramp, a fallen crate) has no level edges to follow.
-            if (HorizontalAxis(neighbour.Model) is not { } u) continue;
-            var v = Vector3.Cross(Vector3.UnitY, u);
-            var placed = model; float angle = 0;
-            if (turn && HorizontalAxis(model) is { } own)
-            {
-                // From the object's side to the neighbour's, to the nearest quarter turn.
-                angle = MathF.Atan2(Vector3.Dot(Vector3.Cross(own, u), Vector3.UnitY), Vector3.Dot(own, u));
-                angle -= MathF.Round(angle / (MathF.PI / 2)) * (MathF.PI / 2);
-                if (MathF.Abs(angle) < 2e-4f) angle = 0;
-                else placed = model * Matrix4x4.CreateTranslation(-model.Translation) * Matrix4x4.CreateFromAxisAngle(Vector3.UnitY, angle) * Matrix4x4.CreateTranslation(model.Translation);
-            }
-            var (lo, hi) = Extents(local, placed, u, v);
-            var (nLo, nHi) = Extents(neighbour.Local, neighbour.Model, u, v);
-            // Inside the neighbour's box (a prop in a room's shell): it is around the object, not beside it.
-            if (lo.X >= nLo.X + Contact && lo.Y >= nLo.Y + Contact && lo.Z >= nLo.Z + Contact && hi.X <= nHi.X - Contact && hi.Y <= nHi.Y - Contact && hi.Z <= nHi.Z - Contact) continue;
-            var size = hi - lo;
-            // How far a face is pulled level with the neighbour's: a share of the object's own size (a click is a rough place).
-            float level = Math.Clamp(.35f * MathF.Max(size.X, size.Z), .25f, 1.5f), upright = Math.Clamp(.5f * size.Y, .25f, 1f);
-            // Standing on the neighbour: it may line up with its edges, never be pushed off it.
-            bool resting = MathF.Abs(nHi.Y - lo.Y) <= .05f && Overlap(lo, hi, nLo, nHi, 0) > Contact && Overlap(lo, hi, nLo, nHi, 2) > Contact;
-            // One direction keeps the two boxes apart (they touch across it); along the others their
-            // faces come level. Side by side, a piece that cannot be level along the shared side
-            // goes to its end instead (the tile across a corner).
-            for (int apart = resting ? 1 : 0; apart < (resting ? 2 : 3); apart++)
-            {
-                float touch = Touch(lo, hi, nLo, nHi, apart, apart == 1 ? upright : level);
-                if (float.IsNaN(touch)) continue;
-                var shift = Set(Vector3.Zero, apart, touch); int edges = 1, sideways = apart == 1 ? 0 : 1; bool corner = false;
-                for (int axis = 0; axis < 3; axis++)
-                {
-                    if (axis == apart) continue;
-                    float flush = Nearest(Get(nLo, axis) - Get(lo, axis), Get(nHi, axis) - Get(hi, axis), axis == 1 ? upright : level);
-                    if (float.IsNaN(flush) && axis != 1 && apart != 1) { flush = Touch(lo, hi, nLo, nHi, axis, level); corner = !float.IsNaN(flush); }
-                    if (float.IsNaN(flush)) continue;
-                    shift = Set(shift, axis, flush); edges++;
-                    if (axis != 1) sideways++;
-                }
-                // Something must line up sideways: standing on the neighbour alone is not joining it.
-                if (sideways == 0) continue;
-                // They must meet once moved: a neighbour, not something further along the same line.
-                Vector3 movedLo = lo + shift, movedHi = hi + shift;
-                if (Gap(movedLo, movedHi, nLo, nHi, 0) > Contact || Gap(movedLo, movedHi, nLo, nHi, 1) > Contact || Gap(movedLo, movedHi, nLo, nHi, 2) > Contact) continue;
-                // The same mesh first, then the most edges joined, faces before corners, then the shortest way there.
-                float score = neighbour.Rank * 1000 + (2 - sideways) * 100 + (corner ? 50 : 0) + shift.Length() + MathF.Abs(angle);
-                if (score >= bestScore) continue;
-                bestScore = score;
-                best = new(u * shift.X + Vector3.UnitY * shift.Y + v * shift.Z, angle, index, edges);
-            }
-        }
-        // Already where it lines up: nothing to do.
-        return best is { } r && (r.Shift.Length() > 1e-4f || r.Turn != 0) ? r : null;
-    }
+	public static PlacementTransform Apply(PlacementTransform transform, Result result)
+	{
+		return transform with
+		{
+			Position = transform.Position + Coordinates.ViewToGame(result.Shift),
+			Rotation = ((result.Turn == 0f) ? transform.Rotation : Quaternion.Normalize(Quaternion.Concatenate(transform.Rotation, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, result.Turn))))
+		};
+	}
 
-    // A level direction along one side of an upright box (one of its axes is vertical); null when it leans.
-    private static Vector3? HorizontalAxis(Matrix4x4 model)
-    {
-        ReadOnlySpan<Vector3> axes = [Vector3.TransformNormal(Vector3.UnitX, model), Vector3.TransformNormal(Vector3.UnitY, model), Vector3.TransformNormal(Vector3.UnitZ, model)];
-        int vertical = -1; float most = .996f;   // within 5 degrees of the vertical
-        for (int i = 0; i < 3; i++)
-        {
-            float length = axes[i].Length();
-            if (length < 1e-6f) return null;
-            float up = MathF.Abs(axes[i].Y) / length;
-            if (up > most) { most = up; vertical = i; }
-        }
-        if (vertical < 0) return null;
-        var side = axes[(vertical + 1) % 3] with { Y = 0 };
-        return side.LengthSquared() < 1e-10f ? null : Vector3.Normalize(side);
-    }
+	public static Result? Align(Bounds3 local, Matrix4x4 model, IReadOnlyList<Neighbour> neighbours, bool turn = true)
+	{
+		Result? result = null;
+		float num = float.PositiveInfinity;
+		for (int i = 0; i < neighbours.Count; i++)
+		{
+			Neighbour neighbour = neighbours[i];
+			Vector3? vector = HorizontalAxis(neighbour.Model);
+			if (!vector.HasValue)
+			{
+				continue;
+			}
+			Vector3 valueOrDefault = vector.GetValueOrDefault();
+			Vector3 vector2 = Vector3.Cross(Vector3.UnitY, valueOrDefault);
+			Matrix4x4 model2 = model;
+			float num2 = 0f;
+			if (turn)
+			{
+				vector = HorizontalAxis(model);
+				if (vector.HasValue)
+				{
+					Vector3 valueOrDefault2 = vector.GetValueOrDefault();
+					num2 = MathF.Atan2(Vector3.Dot(Vector3.Cross(valueOrDefault2, valueOrDefault), Vector3.UnitY), Vector3.Dot(valueOrDefault2, valueOrDefault));
+					num2 -= MathF.Round(num2 / ((float)Math.PI / 2f)) * ((float)Math.PI / 2f);
+					if (MathF.Abs(num2) < 0.0002f)
+					{
+						num2 = 0f;
+					}
+					else
+					{
+						model2 = model * Matrix4x4.CreateTranslation(-model.Translation) * Matrix4x4.CreateFromAxisAngle(Vector3.UnitY, num2) * Matrix4x4.CreateTranslation(model.Translation);
+					}
+				}
+			}
+			var (vector3, vector4) = Extents(local, model2, valueOrDefault, vector2);
+			var (vector5, vector6) = Extents(neighbour.Local, neighbour.Model, valueOrDefault, vector2);
+			if (vector3.X >= vector5.X + 0.01f && vector3.Y >= vector5.Y + 0.01f && vector3.Z >= vector5.Z + 0.01f && vector4.X <= vector6.X - 0.01f && vector4.Y <= vector6.Y - 0.01f && vector4.Z <= vector6.Z - 0.01f)
+			{
+				continue;
+			}
+			Vector3 vector7 = vector4 - vector3;
+			float num3 = Math.Clamp(0.35f * MathF.Max(vector7.X, vector7.Z), 0.25f, 1.5f);
+			float num4 = Math.Clamp(0.5f * vector7.Y, 0.25f, 1f);
+			bool flag = MathF.Abs(vector6.Y - vector3.Y) <= 0.05f && Overlap(vector3, vector4, vector5, vector6, 0) > 0.01f && Overlap(vector3, vector4, vector5, vector6, 2) > 0.01f;
+			for (int j = (flag ? 1 : 0); j < (flag ? 2 : 3); j++)
+			{
+				float num5 = Touch(vector3, vector4, vector5, vector6, j, (j == 1) ? num4 : num3);
+				if (float.IsNaN(num5))
+				{
+					continue;
+				}
+				Vector3 vector8 = Set(Vector3.Zero, j, num5);
+				int num6 = 1;
+				int num7 = ((j != 1) ? 1 : 0);
+				bool flag2 = false;
+				for (int k = 0; k < 3; k++)
+				{
+					if (k == j)
+					{
+						continue;
+					}
+					float num8 = Nearest(Get(vector5, k) - Get(vector3, k), Get(vector6, k) - Get(vector4, k), (k == 1) ? num4 : num3);
+					if (float.IsNaN(num8) && k != 1 && j != 1)
+					{
+						num8 = Touch(vector3, vector4, vector5, vector6, k, num3);
+						flag2 = !float.IsNaN(num8);
+					}
+					if (!float.IsNaN(num8))
+					{
+						vector8 = Set(vector8, k, num8);
+						num6++;
+						if (k != 1)
+						{
+							num7++;
+						}
+					}
+				}
+				if (num7 == 0)
+				{
+					continue;
+				}
+				Vector3 lo = vector3 + vector8;
+				Vector3 hi = vector4 + vector8;
+				if (!(Gap(lo, hi, vector5, vector6, 0) > 0.01f) && !(Gap(lo, hi, vector5, vector6, 1) > 0.01f) && !(Gap(lo, hi, vector5, vector6, 2) > 0.01f))
+				{
+					float num9 = (float)(neighbour.Rank * 1000 + (2 - num7) * 100 + (flag2 ? 50 : 0)) + vector8.Length() + MathF.Abs(num2);
+					if (!(num9 >= num))
+					{
+						num = num9;
+						result = new Result(valueOrDefault * vector8.X + Vector3.UnitY * vector8.Y + vector2 * vector8.Z, num2, i, num6);
+					}
+				}
+			}
+		}
+		if (result.HasValue)
+		{
+			Result valueOrDefault3 = result.GetValueOrDefault();
+			if (valueOrDefault3.Shift.Length() > 0.0001f || valueOrDefault3.Turn != 0f)
+			{
+				return valueOrDefault3;
+			}
+		}
+		return null;
+	}
 
-    // The box's reach along u, the vertical and v.
-    private static (Vector3 Lo, Vector3 Hi) Extents(Bounds3 local, Matrix4x4 model, Vector3 u, Vector3 v)
-    {
-        Vector3 lo = new(float.PositiveInfinity), hi = new(float.NegativeInfinity);
-        for (int i = 0; i < 8; i++)
-        {
-            var corner = Vector3.Transform(new Vector3((i & 1) == 0 ? local.Min.X : local.Max.X, (i & 2) == 0 ? local.Min.Y : local.Max.Y, (i & 4) == 0 ? local.Min.Z : local.Max.Z), model);
-            var p = new Vector3(Vector3.Dot(corner, u), corner.Y, Vector3.Dot(corner, v));
-            lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
-        }
-        return (lo, hi);
-    }
+	private static Vector3? HorizontalAxis(Matrix4x4 model)
+	{
+		InlineArray3<Vector3> buffer = default;
+		buffer[0] = Vector3.TransformNormal(Vector3.UnitX, model);
+		buffer[1] = Vector3.TransformNormal(Vector3.UnitY, model);
+		buffer[2] = Vector3.TransformNormal(Vector3.UnitZ, model);
+		ReadOnlySpan<Vector3> readOnlySpan = buffer;
+		int num = -1;
+		float num2 = 0.996f;
+		for (int i = 0; i < 3; i++)
+		{
+			float num3 = readOnlySpan[i].Length();
+			if (num3 < 1E-06f)
+			{
+				return null;
+			}
+			float num4 = MathF.Abs(readOnlySpan[i].Y) / num3;
+			if (num4 > num2)
+			{
+				num2 = num4;
+				num = i;
+			}
+		}
+		if (num < 0)
+		{
+			return null;
+		}
+		Vector3 vector = readOnlySpan[(num + 1) % 3];
+		vector.Y = 0f;
+		Vector3 value = vector;
+		if (!(value.LengthSquared() < 1E-10f))
+		{
+			return Vector3.Normalize(value);
+		}
+		return null;
+	}
 
-    // How far to slide along an axis so the boxes touch across it (NaN: too far). Into each other:
-    // out by the nearer side, whatever that takes up to half the object; apart: over a short gap only.
-    private static float Touch(Vector3 lo, Vector3 hi, Vector3 nLo, Vector3 nHi, int axis, float pull)
-    {
-        float a = Get(lo, axis), b = Get(hi, axis), na = Get(nLo, axis), nb = Get(nHi, axis);
-        bool into = a < nb - Contact && b > na + Contact;
-        return Nearest(nb - a, na - b, into ? Math.Clamp(.5f * (b - a) + .1f, .25f, axis == 1 ? 1f : 3f) : pull);
-    }
+	private static (Vector3 Lo, Vector3 Hi) Extents(Bounds3 local, Matrix4x4 model, Vector3 u, Vector3 v)
+	{
+		Vector3 vector = new Vector3(float.PositiveInfinity);
+		Vector3 vector2 = new Vector3(float.NegativeInfinity);
+		for (int i = 0; i < 8; i++)
+		{
+			Vector3 vector3 = Vector3.Transform(new Vector3(((i & 1) == 0) ? local.Min.X : local.Max.X, ((i & 2) == 0) ? local.Min.Y : local.Max.Y, ((i & 4) == 0) ? local.Min.Z : local.Max.Z), model);
+			Vector3 value = new Vector3(Vector3.Dot(vector3, u), vector3.Y, Vector3.Dot(vector3, v));
+			vector = Vector3.Min(vector, value);
+			vector2 = Vector3.Max(vector2, value);
+		}
+		return (Lo: vector, Hi: vector2);
+	}
 
-    // The smaller of two corrections within reach (NaN: neither).
-    private static float Nearest(float first, float second, float reach)
-    {
-        float found = MathF.Abs(first) <= MathF.Abs(second) ? first : second;
-        return MathF.Abs(found) <= reach ? found : float.NaN;
-    }
+	private static float Touch(Vector3 lo, Vector3 hi, Vector3 nLo, Vector3 nHi, int axis, float pull)
+	{
+		float num = Get(lo, axis);
+		float num2 = Get(hi, axis);
+		float num3 = Get(nLo, axis);
+		float num4 = Get(nHi, axis);
+		bool flag = num < num4 - 0.01f && num2 > num3 + 0.01f;
+		return Nearest(num4 - num, num3 - num2, flag ? Math.Clamp(0.5f * (num2 - num) + 0.1f, 0.25f, (axis == 1) ? 1f : 3f) : pull);
+	}
 
-    private static float Overlap(Vector3 lo, Vector3 hi, Vector3 nLo, Vector3 nHi, int axis) => MathF.Min(Get(hi, axis), Get(nHi, axis)) - MathF.Max(Get(lo, axis), Get(nLo, axis));
-    private static float Gap(Vector3 lo, Vector3 hi, Vector3 nLo, Vector3 nHi, int axis) => -Overlap(lo, hi, nLo, nHi, axis);
-    private static float Get(Vector3 v, int axis) => axis switch { 0 => v.X, 1 => v.Y, _ => v.Z };
-    private static Vector3 Set(Vector3 v, int axis, float value) => axis switch { 0 => v with { X = value }, 1 => v with { Y = value }, _ => v with { Z = value } };
+	private static float Nearest(float first, float second, float reach)
+	{
+		float num = ((MathF.Abs(first) <= MathF.Abs(second)) ? first : second);
+		if (!(MathF.Abs(num) <= reach))
+		{
+			return float.NaN;
+		}
+		return num;
+	}
+
+	private static float Overlap(Vector3 lo, Vector3 hi, Vector3 nLo, Vector3 nHi, int axis)
+	{
+		return MathF.Min(Get(hi, axis), Get(nHi, axis)) - MathF.Max(Get(lo, axis), Get(nLo, axis));
+	}
+
+	private static float Gap(Vector3 lo, Vector3 hi, Vector3 nLo, Vector3 nHi, int axis)
+	{
+		return 0f - Overlap(lo, hi, nLo, nHi, axis);
+	}
+
+	private static float Get(Vector3 v, int axis)
+	{
+		return axis switch
+		{
+			0 => v.X, 
+			1 => v.Y, 
+			_ => v.Z, 
+		};
+	}
+
+	private static Vector3 Set(Vector3 v, int axis, float value)
+	{
+		switch (axis)
+		{
+		case 0:
+		{
+			Vector3 result = v;
+			result.X = value;
+			return result;
+		}
+		case 1:
+		{
+			Vector3 result = v;
+			result.Y = value;
+			return result;
+		}
+		default:
+		{
+			Vector3 result = v;
+			result.Z = value;
+			return result;
+		}
+		}
+	}
 }

@@ -1,36 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+
 namespace NCWE.Core.Terrain;
 
-// Textures the editor makes for terrain cells in Material shading (normals, masks), as the
-// renderer takes them.
 public static class TerrainTextures
 {
-    // RGBA8 with a box-filtered mip chain.
-    public static TextureData Rgba8(int width, int height, byte[] rgba, bool srgb = false)
-    {
-        var mips = new List<byte[]> { rgba }; var pitches = new List<int> { width * 4 };
-        int w = width, h = height;
-        while (w > 1 || h > 1)
-        {
-            int nw = Math.Max(1, w / 2), nh = Math.Max(1, h / 2);
-            var source = mips[^1]; var down = new byte[nw * nh * 4];
-            for (int y = 0; y < nh; y++)
-                for (int x = 0; x < nw; x++)
-                {
-                    int x0 = Math.Min(x * 2, w - 1), x1 = Math.Min(x * 2 + 1, w - 1), y0 = Math.Min(y * 2, h - 1), y1 = Math.Min(y * 2 + 1, h - 1);
-                    for (int c = 0; c < 4; c++)
-                        down[(y * nw + x) * 4 + c] = (byte)((source[(y0 * w + x0) * 4 + c] + source[(y0 * w + x1) * 4 + c] + source[(y1 * w + x0) * 4 + c] + source[(y1 * w + x1) * 4 + c] + 2) / 4);
-                }
-            mips.Add(down); pitches.Add(nw * 4); w = nw; h = nh;
-        }
-        return new TextureData(width, height, TextureEncoding.Rgba8, srgb, mips.ToArray(), pitches.ToArray());
-    }
+	public static TextureData Rgba8(int width, int height, byte[] rgba, bool srgb = false)
+	{
+		List<byte[]> list = new List<byte[]> { rgba };
+		List<int> list2 = new List<int> { width * 4 };
+		int num = width;
+		int num2 = height;
+		while (num > 1 || num2 > 1)
+		{
+			int num3 = Math.Max(1, num / 2);
+			int num4 = Math.Max(1, num2 / 2);
+			byte[] array = list[list.Count - 1];
+			byte[] array2 = new byte[num3 * num4 * 4];
+			for (int i = 0; i < num4; i++)
+			{
+				for (int j = 0; j < num3; j++)
+				{
+					int num5 = Math.Min(j * 2, num - 1);
+					int num6 = Math.Min(j * 2 + 1, num - 1);
+					int num7 = Math.Min(i * 2, num2 - 1);
+					int num8 = Math.Min(i * 2 + 1, num2 - 1);
+					for (int k = 0; k < 4; k++)
+					{
+						array2[(i * num3 + j) * 4 + k] = (byte)((array[(num7 * num + num5) * 4 + k] + array[(num7 * num + num6) * 4 + k] + array[(num8 * num + num5) * 4 + k] + array[(num8 * num + num6) * 4 + k] + 2) / 4);
+					}
+				}
+			}
+			list.Add(array2);
+			list2.Add(num3 * 4);
+			num = num3;
+			num2 = num4;
+		}
+		return new TextureData(width, height, TextureEncoding.Rgba8, srgb, list.ToArray(), list2.ToArray());
+	}
 
-    // A cell's paint as the renderer's mask array (one image per layer, layer after layer).
-    public static MaskData Mask(TerrainPaintLayers layers)
-    {
-        var pixels = new byte[layers.Width * layers.Height * layers.Count];
-        for (int l = 0; l < layers.Count; l++) layers.Layers[l].CopyTo(pixels, l * layers.Width * layers.Height);
-        return new MaskData(layers.Width, layers.Height, layers.Count, pixels);
-    }
+	public static MaskData Mask(TerrainPaintLayers layers)
+	{
+		byte[] array = new byte[layers.Width * layers.Height * layers.Count];
+		for (int i = 0; i < layers.Count; i++)
+		{
+			layers.Layers[i].CopyTo(array, i * layers.Width * layers.Height);
+		}
+		return new MaskData(layers.Width, layers.Height, layers.Count, array);
+	}
 }

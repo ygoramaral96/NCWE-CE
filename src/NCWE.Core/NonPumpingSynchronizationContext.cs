@@ -1,47 +1,85 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.CodeDom.Compiler;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
+using System.Threading;
 
 namespace NCWE.Core;
 
-// The XAML UI thread is STA, where a WaitHandle wait (Process.HasExited, WaitForExit, WaitOne,
-// a Mutex) pumps window messages. A mouse move dispatched that way inside a XAML callback
-// (rendering, layout, an event) re-enters XAML, which fails fast: 0xC000027B from
-// CXcpDispatcher::CheckReentrancy (a tester's crash dump of 0.1.0-beta.1, Process.HasExited read
-// every frame). Installed on that thread, this context keeps the dispatcher's posting and makes
-// those waits plain kernel waits, as WPF's dispatcher context does. Monitor (lock) waits do not
-// come here: they must stay uncontended on the UI thread.
-public sealed partial class NonPumpingSynchronizationContext : SynchronizationContext
+public sealed class NonPumpingSynchronizationContext : SynchronizationContext
 {
-    private readonly SynchronizationContext _inner;
+	private readonly SynchronizationContext _inner;
 
-    public NonPumpingSynchronizationContext(SynchronizationContext inner)
-    {
-        _inner = inner;
-        SetWaitNotificationRequired();
-    }
+	public static int Waits { get; private set; }
 
-    public static void InstallOnCurrentThread()
-    {
-        if (Current is NonPumpingSynchronizationContext) return;
-        if (Current is { } inner) SetSynchronizationContext(new NonPumpingSynchronizationContext(inner));
-    }
+	public NonPumpingSynchronizationContext(SynchronizationContext inner)
+	{
+		_inner = inner;
+		SetWaitNotificationRequired();
+	}
 
-    public override void Post(SendOrPostCallback d, object? state) => _inner.Post(d, state);
-    public override void Send(SendOrPostCallback d, object? state) => _inner.Send(d, state);
-    public override void OperationStarted() => _inner.OperationStarted();
-    public override void OperationCompleted() => _inner.OperationCompleted();
-    public override SynchronizationContext CreateCopy() => new NonPumpingSynchronizationContext(_inner.CreateCopy());
+	public static void InstallOnCurrentThread()
+	{
+		if (!(SynchronizationContext.Current is NonPumpingSynchronizationContext))
+		{
+			SynchronizationContext current = SynchronizationContext.Current;
+			if (current != null)
+			{
+				SynchronizationContext.SetSynchronizationContext(new NonPumpingSynchronizationContext(current));
+			}
+		}
+	}
 
-    // Same contract as the default (WAIT_OBJECT_0 + index, WAIT_TIMEOUT...), without pumping.
-    public override int Wait(IntPtr[] waitHandles, bool waitAll, int millisecondsTimeout)
-    {
-        Waits++;
-        return (int)WaitForMultipleObjectsEx((uint)waitHandles.Length, waitHandles, waitAll, unchecked((uint)millisecondsTimeout), false);
-    }
+	public override void Post(SendOrPostCallback d, object? state)
+	{
+		_inner.Post(d, state);
+	}
 
-    // Diagnostics and tests: how many waits went through this context.
-    public static int Waits { get; private set; }
+	public override void Send(SendOrPostCallback d, object? state)
+	{
+		_inner.Send(d, state);
+	}
 
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    private static partial uint WaitForMultipleObjectsEx(uint count, IntPtr[] handles, [MarshalAs(UnmanagedType.Bool)] bool waitAll, uint milliseconds, [MarshalAs(UnmanagedType.Bool)] bool alertable);
+	public override void OperationStarted()
+	{
+		_inner.OperationStarted();
+	}
+
+	public override void OperationCompleted()
+	{
+		_inner.OperationCompleted();
+	}
+
+	public override SynchronizationContext CreateCopy()
+	{
+		return new NonPumpingSynchronizationContext(_inner.CreateCopy());
+	}
+
+	public override int Wait(nint[] waitHandles, bool waitAll, int millisecondsTimeout)
+	{
+		Waits++;
+		return (int)WaitForMultipleObjectsEx((uint)waitHandles.Length, waitHandles, waitAll, (uint)millisecondsTimeout, alertable: false);
+	}
+
+	[GeneratedCode("Microsoft.Interop.LibraryImportGenerator", "10.0.14.32716")]
+	[SkipLocalsInit]
+	private unsafe static uint WaitForMultipleObjectsEx(uint count, nint[] handles, [MarshalAs(UnmanagedType.Bool)] bool waitAll, uint milliseconds, [MarshalAs(UnmanagedType.Bool)] bool alertable)
+	{
+		int _alertable_native = (alertable ? 1 : 0);
+		int _waitAll_native = (waitAll ? 1 : 0);
+		uint result;
+		int lastSystemError;
+		fixed (nint* ptr = &ArrayMarshaller<nint, nint>.ManagedToUnmanagedIn.GetPinnableReference(handles))
+		{
+			void* _handles_native = ptr;
+			Marshal.SetLastSystemError(0);
+			result = __PInvoke(count, (nint*)_handles_native, _waitAll_native, milliseconds, _alertable_native);
+			lastSystemError = Marshal.GetLastSystemError();
+		}
+		Marshal.SetLastPInvokeError(lastSystemError);
+		return result;
+		[DllImport("kernel32.dll", EntryPoint = "WaitForMultipleObjectsEx", ExactSpelling = true)]
+		unsafe static extern uint __PInvoke(uint __count_native, nint* __handles_native, int __waitAll_native, uint __milliseconds_native, int __alertable_native);
+	}
 }

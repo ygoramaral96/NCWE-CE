@@ -1,123 +1,184 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Numerics;
 
 namespace NCWE.Core;
 
-// worldBendedMeshNode reproduction. Shipping data references generated meshes
-// (road_meshes\bended\br_<id>_<template>.mesh) that are not in the archives; the
-// template lies along its game X axis (length), Y (width) and Z (up). The node's
-// DeformationData are row-vector frames along the curve in node space: X = width
-// direction, Y = tangent, Z = up, translation = curve point. Verified on 2.31 data:
-// mapping width to -X keeps handedness and reproduces the stored deformed boxes.
 public static class RoadBending
 {
-    // Frames are game space (Z up). Template and result use the editor's Y-up mesh
-    // space; the result is in node-local mesh space (place it with the node setup).
-    // Road-tool proxy templates (street\tool\...\base_proxy) lie along game X; meshes cooked for
-    // bending (road_meshes\bended\br_*) and the engine's own convention lie along game Y.
-    public enum Axis { X, Y }
-    public static Axis AxisOf(string path) => Path.GetFileName(path).StartsWith("br_", StringComparison.OrdinalIgnoreCase) ? Axis.Y : Axis.X;
-    // A bended mesh that is a road piece: the street tool's road types (street\tool\rt_*, lone
-    // sidewalks aside) or a piece cooked for bending (br_*). Bended nodes also carry railtracks,
-    // sidewalks, passages and cables, whose ends a road does not meet.
-    public static bool IsRoadPiece(string meshPath)
-    {
-        string file = Path.GetFileName(meshPath);
-        if (file.Contains("rt_sidewalk", StringComparison.OrdinalIgnoreCase) || file.Contains("railtrack", StringComparison.OrdinalIgnoreCase)) return false;
-        return file.StartsWith("br_", StringComparison.OrdinalIgnoreCase) || meshPath.Contains(@"street\tool\rt_", StringComparison.OrdinalIgnoreCase);
-    }
-    // Length along the travel axis, in metres (game space).
-    public static float Length(MeshAsset template, Axis axis) => axis == Axis.X ? template.Bounds.Size.X : template.Bounds.Size.Z;
-    // How far the piece reaches on either side of its curve (game width axis): a turn tighter than
-    // this folds its inner side over itself, in the game too.
-    public static float HalfWidth(MeshAsset template, Axis axis) => axis == Axis.X
-        ? MathF.Max(MathF.Abs(template.Bounds.Min.Z), MathF.Abs(template.Bounds.Max.Z))
-        : MathF.Max(MathF.Abs(template.Bounds.Min.X), MathF.Abs(template.Bounds.Max.X));
+	public enum Axis
+	{
+		X,
+		Y
+	}
 
-    public static MeshAsset Deform(MeshAsset template, IReadOnlyList<Matrix4x4> frames, string resourcePath, Axis axis)
-    {
-        if (axis == Axis.X) return Deform(template, frames, resourcePath);
-        if (frames.Count == 0) throw new ArgumentException("A bended node needs deformation frames.", nameof(frames));
-        // View space (x, up, -gameY): gameY = -z runs from -Max.Z to -Min.Z.
-        float min = -template.Bounds.Max.Z, length = Math.Max(1e-4f, template.Bounds.Size.Z);
-        var parts = new MeshPart[template.Parts.Length];
-        for (int p = 0; p < parts.Length; p++)
-        {
-            var source = template.Parts[p];
-            var vertices = GeometryArrays.Allocate<MeshVertex>(source.Vertices.Length);
-            for (int i = 0; i < vertices.Length; i++)
-            {
-                var v = source.Vertices[i];
-                var g = Coordinates.ViewToGame(v.Position); var n = Coordinates.ViewToGame(v.Normal);
-                var frame = FrameAt(frames, (g.Y - min) / length);
-                var game = Row(frame, 0) * g.X + Row(frame, 2) * g.Z + frame.Translation;
-                var normalGame = Row(frame, 0) * n.X + Row(frame, 1) * n.Y + Row(frame, 2) * n.Z;
-                vertices[i] = new(Coordinates.GameToView(game), SafeNormalize(Coordinates.GameToView(normalGame)));
-            }
-            parts[p] = source with { Vertices = vertices };
-        }
-        return new MeshAsset(resourcePath, template.SourceHash + "+bended", parts,
-            Bounds3.From(parts.SelectMany(part => part.Vertices.Select(v => v.Position))), template.SourceArchive, 0)
-            { AppearanceColors = Asphalt(template), PartTextures = template.PartTextures };
-    }
+	private static readonly Vector4 AsphaltColor = new Vector4(0.11f, 0.11f, 0.12f, 1f);
 
-    public static MeshAsset Deform(MeshAsset template, IReadOnlyList<Matrix4x4> frames, string resourcePath)
-    {
-        if (frames.Count == 0) throw new ArgumentException("A bended node needs deformation frames.", nameof(frames));
-        float min = template.Bounds.Min.X, length = Math.Max(1e-4f, template.Bounds.Max.X - min);
-        var parts = new MeshPart[template.Parts.Length];
-        for (int p = 0; p < parts.Length; p++)
-        {
-            var source = template.Parts[p];
-            var vertices = GeometryArrays.Allocate<MeshVertex>(source.Vertices.Length);
-            for (int i = 0; i < vertices.Length; i++)
-            {
-                var v = source.Vertices[i];
-                var frame = FrameAt(frames, (v.Position.X - min) / length);
-                // Mesh Y-up (x, up, -gameY) -> template game axes: length x, width gameY = -z, up y.
-                float width = -v.Position.Z, up = v.Position.Y;
-                var game = Row(frame, 0) * -width + Row(frame, 2) * up + frame.Translation;
-                var normalGame = Row(frame, 1) * v.Normal.X + Row(frame, 0) * v.Normal.Z + Row(frame, 2) * v.Normal.Y;
-                vertices[i] = new(Coordinates.GameToView(game), SafeNormalize(Coordinates.GameToView(normalGame)));
-            }
-            parts[p] = source with { Vertices = vertices };
-        }
-        return new MeshAsset(resourcePath, template.SourceHash + "+bended", parts,
-            Bounds3.From(parts.SelectMany(part => part.Vertices.Select(v => v.Position))), template.SourceArchive, 0)
-            { AppearanceColors = Asphalt(template), PartTextures = template.PartTextures };
-    }
+	public static Axis AxisOf(string path)
+	{
+		if (!Path.GetFileName(path).StartsWith("br_", StringComparison.OrdinalIgnoreCase))
+		{
+			return Axis.X;
+		}
+		return Axis.Y;
+	}
 
-    // Road templates carry a placeholder "default" material; the engine applies the road
-    // tool's materials. Unknown parts are shown as asphalt.
-    private static readonly Vector4 AsphaltColor = new(.11f, .11f, .12f, 1);
-    private static IReadOnlyDictionary<string, Vector4[]> Asphalt(MeshAsset template)
-    {
-        var source = template.AppearanceColors;
-        if (source is null || source.Count == 0) return new Dictionary<string, Vector4[]> { ["default"] = Enumerable.Repeat(AsphaltColor, template.Parts.Length).ToArray() };
-        return source.ToDictionary(e => e.Key, e => e.Value.Select(c => c.W > 0 ? c : AsphaltColor).ToArray());
-    }
+	public static bool IsRoadPiece(string meshPath)
+	{
+		string fileName = Path.GetFileName(meshPath);
+		if (fileName.Contains("rt_sidewalk", StringComparison.OrdinalIgnoreCase) || fileName.Contains("railtrack", StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+		if (!fileName.StartsWith("br_", StringComparison.OrdinalIgnoreCase))
+		{
+			return meshPath.Contains("street\\tool\\rt_", StringComparison.OrdinalIgnoreCase);
+		}
+		return true;
+	}
 
-    private static Matrix4x4 FrameAt(IReadOnlyList<Matrix4x4> frames, float t)
-    {
-        if (frames.Count == 1) return frames[0];
-        float s = Math.Clamp(t, 0, 1) * (frames.Count - 1);
-        int i = Math.Min((int)s, frames.Count - 2);
-        return Matrix4x4.Lerp(frames[i], frames[i + 1], s - i);
-    }
+	public static float Length(MeshAsset template, Axis axis)
+	{
+		if (axis != Axis.X)
+		{
+			return template.Bounds.Size.Z;
+		}
+		return template.Bounds.Size.X;
+	}
 
-    private static Vector3 Row(Matrix4x4 m, int row) => row switch
-    {
-        0 => new(m.M11, m.M12, m.M13),
-        1 => new(m.M21, m.M22, m.M23),
-        _ => new(m.M31, m.M32, m.M33)
-    };
+	public static float HalfWidth(MeshAsset template, Axis axis)
+	{
+		if (axis != Axis.X)
+		{
+			return MathF.Max(MathF.Abs(template.Bounds.Min.X), MathF.Abs(template.Bounds.Max.X));
+		}
+		return MathF.Max(MathF.Abs(template.Bounds.Min.Z), MathF.Abs(template.Bounds.Max.Z));
+	}
 
-    private static Vector3 SafeNormalize(Vector3 v) => v.LengthSquared() > 1e-12f ? Vector3.Normalize(v) : Vector3.UnitY;
+	public static MeshAsset Deform(MeshAsset template, IReadOnlyList<Matrix4x4> frames, string resourcePath, Axis axis)
+	{
+		if (axis == Axis.X)
+		{
+			return Deform(template, frames, resourcePath);
+		}
+		if (frames.Count == 0)
+		{
+			throw new ArgumentException("A bended node needs deformation frames.", "frames");
+		}
+		float num = 0f - template.Bounds.Max.Z;
+		float num2 = Math.Max(0.0001f, template.Bounds.Size.Z);
+		MeshPart[] array = new MeshPart[template.Parts.Length];
+		for (int i = 0; i < array.Length; i++)
+		{
+			MeshPart meshPart = template.Parts[i];
+			MeshVertex[] array2 = GeometryArrays.Allocate<MeshVertex>(meshPart.Vertices.Length);
+			for (int j = 0; j < array2.Length; j++)
+			{
+				MeshVertex meshVertex = meshPart.Vertices[j];
+				Vector3 vector = Coordinates.ViewToGame(meshVertex.Position);
+				Vector3 vector2 = Coordinates.ViewToGame(meshVertex.Normal);
+				Matrix4x4 m = FrameAt(frames, (vector.Y - num) / num2);
+				Vector3 p = Row(m, 0) * vector.X + Row(m, 2) * vector.Z + m.Translation;
+				Vector3 p2 = Row(m, 0) * vector2.X + Row(m, 1) * vector2.Y + Row(m, 2) * vector2.Z;
+				array2[j] = new MeshVertex(Coordinates.GameToView(p), SafeNormalize(Coordinates.GameToView(p2)));
+			}
+			array[i] = meshPart with
+			{
+				Vertices = array2
+			};
+		}
+		return new MeshAsset(resourcePath, template.SourceHash + "+bended", array, Bounds3.From(array.SelectMany((MeshPart part) => part.Vertices.Select((MeshVertex v) => v.Position))), template.SourceArchive, 0.0)
+		{
+			AppearanceColors = Asphalt(template),
+			PartTextures = template.PartTextures
+		};
+	}
 
-    // "br_<8 hex>_<template>.mesh" -> "<template>.mesh".
-    public static string? TemplateFileName(string generatedPath)
-    {
-        var file = Path.GetFileName(generatedPath);
-        return file.Length > 12 && file.StartsWith("br_", StringComparison.OrdinalIgnoreCase) && file[11] == '_' ? file[12..] : null;
-    }
+	public static MeshAsset Deform(MeshAsset template, IReadOnlyList<Matrix4x4> frames, string resourcePath)
+	{
+		if (frames.Count == 0)
+		{
+			throw new ArgumentException("A bended node needs deformation frames.", "frames");
+		}
+		float x = template.Bounds.Min.X;
+		float num = Math.Max(0.0001f, template.Bounds.Max.X - x);
+		MeshPart[] array = new MeshPart[template.Parts.Length];
+		for (int i = 0; i < array.Length; i++)
+		{
+			MeshPart meshPart = template.Parts[i];
+			MeshVertex[] array2 = GeometryArrays.Allocate<MeshVertex>(meshPart.Vertices.Length);
+			for (int j = 0; j < array2.Length; j++)
+			{
+				MeshVertex meshVertex = meshPart.Vertices[j];
+				Matrix4x4 m = FrameAt(frames, (meshVertex.Position.X - x) / num);
+				float num2 = 0f - meshVertex.Position.Z;
+				float y = meshVertex.Position.Y;
+				Vector3 p = Row(m, 0) * (0f - num2) + Row(m, 2) * y + m.Translation;
+				Vector3 p2 = Row(m, 1) * meshVertex.Normal.X + Row(m, 0) * meshVertex.Normal.Z + Row(m, 2) * meshVertex.Normal.Y;
+				array2[j] = new MeshVertex(Coordinates.GameToView(p), SafeNormalize(Coordinates.GameToView(p2)));
+			}
+			array[i] = meshPart with
+			{
+				Vertices = array2
+			};
+		}
+		return new MeshAsset(resourcePath, template.SourceHash + "+bended", array, Bounds3.From(array.SelectMany((MeshPart part) => part.Vertices.Select((MeshVertex v) => v.Position))), template.SourceArchive, 0.0)
+		{
+			AppearanceColors = Asphalt(template),
+			PartTextures = template.PartTextures
+		};
+	}
+
+	private static IReadOnlyDictionary<string, Vector4[]> Asphalt(MeshAsset template)
+	{
+		IReadOnlyDictionary<string, Vector4[]> appearanceColors = template.AppearanceColors;
+		if (appearanceColors == null || appearanceColors.Count == 0)
+		{
+			return new Dictionary<string, Vector4[]> { ["default"] = Enumerable.Repeat(AsphaltColor, template.Parts.Length).ToArray() };
+		}
+		return appearanceColors.ToDictionary((KeyValuePair<string, Vector4[]> e) => e.Key, (KeyValuePair<string, Vector4[]> e) => e.Value.Select((Vector4 c) => (!(c.W > 0f)) ? AsphaltColor : c).ToArray());
+	}
+
+	private static Matrix4x4 FrameAt(IReadOnlyList<Matrix4x4> frames, float t)
+	{
+		if (frames.Count == 1)
+		{
+			return frames[0];
+		}
+		float num = Math.Clamp(t, 0f, 1f) * (float)(frames.Count - 1);
+		int num2 = Math.Min((int)num, frames.Count - 2);
+		return Matrix4x4.Lerp(frames[num2], frames[num2 + 1], num - (float)num2);
+	}
+
+	private static Vector3 Row(Matrix4x4 m, int row)
+	{
+		return row switch
+		{
+			0 => new Vector3(m.M11, m.M12, m.M13), 
+			1 => new Vector3(m.M21, m.M22, m.M23), 
+			_ => new Vector3(m.M31, m.M32, m.M33), 
+		};
+	}
+
+	private static Vector3 SafeNormalize(Vector3 v)
+	{
+		if (!(v.LengthSquared() > 1E-12f))
+		{
+			return Vector3.UnitY;
+		}
+		return Vector3.Normalize(v);
+	}
+
+	public static string? TemplateFileName(string generatedPath)
+	{
+		string fileName = Path.GetFileName(generatedPath);
+		if (fileName.Length <= 12 || !fileName.StartsWith("br_", StringComparison.OrdinalIgnoreCase) || fileName[11] != '_')
+		{
+			return null;
+		}
+		return fileName.Substring(12);
+	}
 }

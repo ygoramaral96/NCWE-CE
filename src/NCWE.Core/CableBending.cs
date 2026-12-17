@@ -1,92 +1,115 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.IO;
+using System.Linq;
 using System.Numerics;
 
 namespace NCWE.Core;
 
-// worldCableMeshNode reproduction (power lines, hanging wires). Verified on the 3,012 cables of
-// 2.31 with Phantom Liberty (probe --cable-survey):
-// - every cable draws one of the tube templates of ...\cables\bended_cables\ (along game -X from
-//   x = 0, 20 to 260 m long, its radius in its name), skinned to 21 evenly spaced joints; a node
-//   stores one DeformationData matrix per joint, in node space, and stretches or squeezes the tube
-//   over its whole length;
-// - a matrix's rows: X = against the direction of travel, Z = to the left of it (level), Y = Z
-//   crossed with the travel (down, for a level cable), W = the point on the curve; the last
-//   column is 0, 0, 0, 1. The basis is left-handed: so is the template's rig, and the tube comes
-//   out the right way round;
-// - a ring of the tube hangs on its joint alone: only the Y and Z rows and the point place its
-//   vertices (ring y along Z, ring z along Y), the rig scaling both by a few percent (RoadRig).
 public static class CableBending
 {
-    public const string NodeType = "worldCableMeshNode";
+	public const string NodeType = "worldCableMeshNode";
 
-    public static bool IsCable(string meshPath) => meshPath.Contains(@"\cables\bended_cables\", StringComparison.OrdinalIgnoreCase);
+	public static bool IsCable(string meshPath)
+	{
+		return meshPath.Contains("\\cables\\bended_cables\\", StringComparison.OrdinalIgnoreCase);
+	}
 
-    // The radius a template is named after ("..._r7_sub_20_triangle": 7 cm), in centimetres as
-    // the node stores it; 0 when its name does not say.
-    public static float RadiusOf(string meshPath)
-    {
-        string name = Path.GetFileNameWithoutExtension(meshPath);
-        foreach (var part in name.Split('_'))
-            if (part.Length > 1 && part[0] is 'r' or 'R' && int.TryParse(part.AsSpan(1), out int radius)) return radius;
-        return 0;
-    }
+	public static float RadiusOf(string meshPath)
+	{
+		string[] array = Path.GetFileNameWithoutExtension(meshPath).Split('_');
+		foreach (string text in array)
+		{
+			bool flag = text.Length > 1;
+			if (flag)
+			{
+				char c = text[0];
+				bool flag2 = ((c == 'R' || c == 'r') ? true : false);
+				flag = flag2;
+			}
+			if (flag && int.TryParse(text.AsSpan(1), out var result))
+			{
+				return result;
+			}
+		}
+		return 0f;
+	}
 
-    // Frames along a curve as RoadBuilder makes them (rows: right, travel, up, point) turned into a
-    // cable's (rows: against travel, down, left, point).
-    public static ImmutableArray<Matrix4x4> Frames(IReadOnlyList<Matrix4x4> along)
-    {
-        var frames = ImmutableArray.CreateBuilder<Matrix4x4>(along.Count);
-        foreach (var f in along)
-            frames.Add(new Matrix4x4(-f.M21, -f.M22, -f.M23, 0, -f.M31, -f.M32, -f.M33, 0, -f.M11, -f.M12, -f.M13, 0, f.M41, f.M42, f.M43, 1));
-        return frames.MoveToImmutable();
-    }
+	public static ImmutableArray<Matrix4x4> Frames(IReadOnlyList<Matrix4x4> along)
+	{
+		ImmutableArray<Matrix4x4>.Builder builder = ImmutableArray.CreateBuilder<Matrix4x4>(along.Count);
+		foreach (Matrix4x4 item in along)
+		{
+			builder.Add(new Matrix4x4(0f - item.M21, 0f - item.M22, 0f - item.M23, 0f, 0f - item.M31, 0f - item.M32, 0f - item.M33, 0f, 0f - item.M11, 0f - item.M12, 0f - item.M13, 0f, item.M41, item.M42, item.M43, 1f));
+		}
+		return builder.MoveToImmutable();
+	}
 
-    // The template drawn along a cable's frames as the game skins it; `thickness` is its rig's scale
-    // of the section (1.02 to 1.06 in the game's templates: left at 1 where the rig is not at hand).
-    // Template and result are in the editor's Y-up mesh space (x, up, -gameY); the result is
-    // node-local (place it with the node's setup).
-    public static MeshAsset Deform(MeshAsset template, IReadOnlyList<Matrix4x4> frames, string resourcePath, float thickness = 1)
-    {
-        if (frames.Count == 0) throw new ArgumentException("A cable needs deformation frames.", nameof(frames));
-        // The tube runs from x = 0 (first joint) towards -x (last joint).
-        float start = template.Bounds.Max.X, length = Math.Max(1e-4f, template.Bounds.Size.X);
-        var parts = new MeshPart[template.Parts.Length];
-        for (int p = 0; p < parts.Length; p++)
-        {
-            var source = template.Parts[p];
-            var vertices = GeometryArrays.Allocate<MeshVertex>(source.Vertices.Length);
-            for (int i = 0; i < vertices.Length; i++)
-            {
-                var v = source.Vertices[i];
-                var frame = FrameAt(frames, (start - v.Position.X) / length);
-                Vector3 against = Row(frame, 0), down = Row(frame, 1), left = Row(frame, 2);
-                // Ring axes in game space: y = -view z, z = view y.
-                var game = frame.Translation + (down * v.Position.Y - left * v.Position.Z) * thickness;
-                var normal = down * v.Normal.Y - left * v.Normal.Z - against * v.Normal.X;
-                vertices[i] = new(Coordinates.GameToView(game), SafeNormalize(Coordinates.GameToView(normal)));
-            }
-            parts[p] = source with { Vertices = vertices };
-        }
-        return new MeshAsset(resourcePath, template.SourceHash + "+cable", parts,
-            Bounds3.From(parts.SelectMany(part => part.Vertices.Select(v => v.Position))), template.SourceArchive, 0)
-            { AppearanceColors = template.AppearanceColors, PartTextures = template.PartTextures };
-    }
+	public static MeshAsset Deform(MeshAsset template, IReadOnlyList<Matrix4x4> frames, string resourcePath, float thickness = 1f)
+	{
+		if (frames.Count == 0)
+		{
+			throw new ArgumentException("A cable needs deformation frames.", "frames");
+		}
+		float x = template.Bounds.Max.X;
+		float num = Math.Max(0.0001f, template.Bounds.Size.X);
+		MeshPart[] array = new MeshPart[template.Parts.Length];
+		for (int i = 0; i < array.Length; i++)
+		{
+			MeshPart meshPart = template.Parts[i];
+			MeshVertex[] array2 = GeometryArrays.Allocate<MeshVertex>(meshPart.Vertices.Length);
+			for (int j = 0; j < array2.Length; j++)
+			{
+				MeshVertex meshVertex = meshPart.Vertices[j];
+				Matrix4x4 m = FrameAt(frames, (x - meshVertex.Position.X) / num);
+				Vector3 vector = Row(m, 0);
+				Vector3 vector2 = Row(m, 1);
+				Vector3 vector3 = Row(m, 2);
+				Vector3 p = m.Translation + (vector2 * meshVertex.Position.Y - vector3 * meshVertex.Position.Z) * thickness;
+				Vector3 p2 = vector2 * meshVertex.Normal.Y - vector3 * meshVertex.Normal.Z - vector * meshVertex.Normal.X;
+				array2[j] = new MeshVertex(Coordinates.GameToView(p), SafeNormalize(Coordinates.GameToView(p2)));
+			}
+			array[i] = meshPart with
+			{
+				Vertices = array2
+			};
+		}
+		return new MeshAsset(resourcePath, template.SourceHash + "+cable", array, Bounds3.From(array.SelectMany((MeshPart part) => part.Vertices.Select((MeshVertex v) => v.Position))), template.SourceArchive, 0.0)
+		{
+			AppearanceColors = template.AppearanceColors,
+			PartTextures = template.PartTextures
+		};
+	}
 
-    private static Matrix4x4 FrameAt(IReadOnlyList<Matrix4x4> frames, float t)
-    {
-        if (frames.Count == 1) return frames[0];
-        float s = Math.Clamp(t, 0, 1) * (frames.Count - 1);
-        int i = Math.Min((int)s, frames.Count - 2);
-        return Matrix4x4.Lerp(frames[i], frames[i + 1], s - i);
-    }
+	private static Matrix4x4 FrameAt(IReadOnlyList<Matrix4x4> frames, float t)
+	{
+		if (frames.Count == 1)
+		{
+			return frames[0];
+		}
+		float num = Math.Clamp(t, 0f, 1f) * (float)(frames.Count - 1);
+		int num2 = Math.Min((int)num, frames.Count - 2);
+		return Matrix4x4.Lerp(frames[num2], frames[num2 + 1], num - (float)num2);
+	}
 
-    private static Vector3 Row(Matrix4x4 m, int row) => row switch
-    {
-        0 => new(m.M11, m.M12, m.M13),
-        1 => new(m.M21, m.M22, m.M23),
-        _ => new(m.M31, m.M32, m.M33)
-    };
+	private static Vector3 Row(Matrix4x4 m, int row)
+	{
+		return row switch
+		{
+			0 => new Vector3(m.M11, m.M12, m.M13), 
+			1 => new Vector3(m.M21, m.M22, m.M23), 
+			_ => new Vector3(m.M31, m.M32, m.M33), 
+		};
+	}
 
-    private static Vector3 SafeNormalize(Vector3 v) => v.LengthSquared() > 1e-12f ? Vector3.Normalize(v) : Vector3.UnitY;
+	private static Vector3 SafeNormalize(Vector3 v)
+	{
+		if (!(v.LengthSquared() > 1E-12f))
+		{
+			return Vector3.UnitY;
+		}
+		return Vector3.Normalize(v);
+	}
 }

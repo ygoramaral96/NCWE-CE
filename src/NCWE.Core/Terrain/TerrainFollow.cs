@@ -1,50 +1,73 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
 using System.Numerics;
 
 namespace NCWE.Core.Terrain;
 
-// What stands on the game's ground goes up and down with it: plants (worldFoliageNode stances) and
-// objects resting on the terrain where the project sculpted it. "Resting" is judged against the
-// game's own ground (the heights before the edits), so an object follows only edits under it,
-// never twice, and anything built above the ground (on a rock, a roof) stays where it is.
 public static class TerrainFollow
 {
-    // Plants: their pivot at the ground or a little in it (roots, sunk trunks).
-    public const float FoliageBelow = 2.5f, FoliageAbove = 1f;
-    // Objects (rocks, props, decals): their pivot near the ground; larger ones are left alone.
-    public const float ObjectBelow = 1.5f, ObjectAbove = .75f;
+	public readonly record struct Follow(float Delta, bool Gone);
 
-    // Delta: how far the ground moved; Gone: the plant is in a hole or where plants were removed.
-    public readonly record struct Follow(float Delta, bool Gone);
+	public const float FoliageBelow = 2.5f;
 
-    // How the ground under a plant moved, when the plant rests on the game's ground there (between
-    // `below` under it and `above` over it); null otherwise or where nothing changed. Plants
-    // removed with the ClearPlants brush go wherever they stand.
-    public static Follow? OnEditedGround(this TerrainSculptor sculptor, Vector3 position, float below, float above)
-    {
-        var xy = new Vector2(position.X, position.Y);
-        if (sculptor.Effective(TerrainCell.At(xy)) is not { } edit) return null;
-        if (edit.NoPlants is not null && sculptor.PlantsCleared(xy)) return new Follow(0, true);
-        if (sculptor.HeightAt(xy) is not { } now) return null;
-        float delta = sculptor.DeltaAt(xy);
-        float ground = now - delta;
-        if (position.Z < ground - below || position.Z > ground + above) return null;
-        bool hole = edit.Holes is not null && sculptor.IsHole(xy);
-        return delta != 0 || hole ? new Follow(delta, hole) : null;
-    }
+	public const float FoliageAbove = 1f;
 
-    // The same between two states of the edits (a stroke: before and after), for objects the
-    // project moves explicitly: how far the ground under them moved from `before` to now.
-    public static float? GroundMoved(TerrainSculptor sculptor, Func<Vector2, float> deltaBefore, Vector3 position, float below, float above)
-    {
-        var xy = new Vector2(position.X, position.Y);
-        if (sculptor.HeightAt(xy) is not { } now) return null;
-        float after = sculptor.DeltaAt(xy), before = deltaBefore(xy);
-        if (MathF.Abs(after - before) < .005f) return null;
-        // Where the ground was before the stroke (an object already moved by earlier strokes
-        // rests on that ground, not the game's).
-        float ground = now - after + before;
-        if (position.Z < ground - below || position.Z > ground + above) return null;
-        return after - before;
-    }
+	public const float ObjectBelow = 1.5f;
+
+	public const float ObjectAbove = 0.75f;
+
+	public static Follow? OnEditedGround(this TerrainSculptor sculptor, Vector3 position, float below, float above)
+	{
+		Vector2 position2 = new Vector2(position.X, position.Y);
+		TerrainCellEdit terrainCellEdit = sculptor.Effective(TerrainCell.At(position2));
+		if (terrainCellEdit == null)
+		{
+			return null;
+		}
+		if (terrainCellEdit.NoPlants != null && sculptor.PlantsCleared(position2))
+		{
+			return new Follow(0f, Gone: true);
+		}
+		float? num = sculptor.HeightAt(position2);
+		if (num.HasValue)
+		{
+			float valueOrDefault = num.GetValueOrDefault();
+			float num2 = sculptor.DeltaAt(position2);
+			float num3 = valueOrDefault - num2;
+			if (position.Z < num3 - below || position.Z > num3 + above)
+			{
+				return null;
+			}
+			bool flag = terrainCellEdit.Holes != null && sculptor.IsHole(position2);
+			if (!((num2 != 0f) | flag))
+			{
+				return null;
+			}
+			return new Follow(num2, flag);
+		}
+		return null;
+	}
+
+	public static float? GroundMoved(TerrainSculptor sculptor, Func<Vector2, float> deltaBefore, Vector3 position, float below, float above)
+	{
+		Vector2 vector = new Vector2(position.X, position.Y);
+		float? num = sculptor.HeightAt(vector);
+		if (num.HasValue)
+		{
+			float valueOrDefault = num.GetValueOrDefault();
+			float num2 = sculptor.DeltaAt(vector);
+			float num3 = deltaBefore(vector);
+			if (MathF.Abs(num2 - num3) < 0.005f)
+			{
+				return null;
+			}
+			float num4 = valueOrDefault - num2 + num3;
+			if (position.Z < num4 - below || position.Z > num4 + above)
+			{
+				return null;
+			}
+			return num2 - num3;
+		}
+		return null;
+	}
 }

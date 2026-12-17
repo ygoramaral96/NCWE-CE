@@ -1,197 +1,303 @@
 // SPDX-License-Identifier: GPL-3.0-only
-using System.Buffers.Binary;
+using System;
+using System.Collections.Generic;
+using System.IO;
 using System.IO.Compression;
-using System.Security.Cryptography;
+using System.Linq;
+using System.Text;
 
 namespace NCWE.Core.Terrain;
 
-// A project's changes to one terrain cell, as stored in the project (ChangeSet.Terrain, keyed by
-// "x_y"): the compressed TerrainCellEdit. Immutable: every brush stroke makes new data, so undo
-// snapshots share it.
-public sealed record TerrainCellData(byte[] Data)
-{
-    [System.Text.Json.Serialization.JsonIgnore] public string Hash => _hash ??= Convert.ToHexString(SHA256.HashData(Data))[..16];
-    private string? _hash;
-    public TerrainCellEdit Read() => TerrainCellEdit.Deserialize(Data);
-    // Same bytes, same data (copies arrive from saved projects and collaboration).
-    public bool Equals(TerrainCellData? other) => other is not null && (ReferenceEquals(Data, other.Data) || Data.AsSpan().SequenceEqual(other.Data));
-    public override int GetHashCode() => Hash.GetHashCode(StringComparison.Ordinal);
-}
-
-// The edits of one cell over the game's terrain (TerrainBase):
-// - Height: added to the game's heights, on the base's 0.5 m lattice (null: none);
-// - Holes: 1 m quads cut out of the ground, mesh and collision (null: none);
-// - Paint: the cell's multilayer mask layers, at 0.5 m over the material's texture span; a null
-//   layer is the game's own (null: the game's mask unchanged);
-// - NoPlants: 1 m quads whose game plants are removed (null: none).
 public sealed class TerrainCellEdit
 {
-    public required TerrainCell Cell { get; init; }
-    public float[]? Height { get; set; }
-    public bool[]? Holes { get; set; }
-    public TerrainPaintEdit? Paint { get; set; }
-    public bool[]? NoPlants { get; set; }
+	private const uint Magic = 1163150158u;
 
-    public bool IsEmpty => Height is null && Holes is null && Paint is null && NoPlants is null;
+	private const int Version = 1;
 
-    public TerrainCellEdit Clone() => new()
-    {
-        Cell = Cell, Height = (float[]?)Height?.Clone(), Holes = (bool[]?)Holes?.Clone(), NoPlants = (bool[]?)NoPlants?.Clone(),
-        Paint = Paint is null ? null : new() { Width = Paint.Width, Height = Paint.Height, Span = Paint.Span, Layers = Paint.Layers.Select(l => (byte[]?)l?.Clone()).ToArray() }
-    };
+	private const int PlantsVersion = 2;
 
-    // Drops parts that no longer change anything (a stroke that undid itself, restored areas).
-    public void Normalize(TerrainBase? @base)
-    {
-        if (Height is { } h && Array.TrueForAll(h, v => MathF.Abs(v) < 5e-4f)) Height = null;
-        if (Holes is { } holes && !Array.Exists(holes, x => x)) Holes = null;
-        if (NoPlants is { } noPlants && !Array.Exists(noPlants, x => x)) NoPlants = null;
-        if (Paint is { } paint)
-        {
-            if (@base is not null)
-            {
-                var original = @base.Paint.Resample(paint.Width, paint.Height);
-                for (int l = 0; l < paint.Layers.Length; l++)
-                    if (paint.Layers[l] is { } layer && (l < original.Count ? layer.AsSpan().SequenceEqual(original.Layers[l]) : !Array.Exists(layer, v => v != 0)))
-                        paint.Layers[l] = null;
-            }
-            if (Array.TrueForAll(paint.Layers, l => l is null)) Paint = null;
-        }
-    }
+	public required TerrainCell Cell { get; init; }
 
-    private const uint Magic = 0x4554434E; // "NCTE"
-    // Version 2 adds NoPlants; data without it stays version 1 (read by earlier NCWE Studios).
-    private const int Version = 1, PlantsVersion = 2;
+	public float[]? Height { get; set; }
 
-    public TerrainCellData ToData() => new(Serialize());
+	public bool[]? Holes { get; set; }
 
-    public byte[] Serialize()
-    {
-        using var raw = new MemoryStream();
-        using (var w = new BinaryWriter(raw, System.Text.Encoding.UTF8, true))
-        {
-            w.Write(Magic); w.Write(NoPlants is null ? Version : PlantsVersion); w.Write(Cell.X); w.Write(Cell.Y);
-            w.Write((byte)((Height is not null ? 1 : 0) | (Holes is not null ? 2 : 0) | (Paint is not null ? 4 : 0) | (NoPlants is not null ? 8 : 0)));
-            if (Height is { } height)
-            {
-                if (height.Length != TerrainBase.Samples * TerrainBase.Samples) throw new InvalidDataException("Terrain height edits hold 257 × 257 samples.");
-                // 16-bit steps of the largest change, predicted from the previous sample (smooth
-                // fields compress well).
-                float largest = height.Max(MathF.Abs);
-                float scale = Math.Max(largest / 32000f, 1e-4f);
-                w.Write(scale);
-                short previous = 0;
-                for (int i = 0; i < height.Length; i++)
-                {
-                    short q = (short)Math.Clamp(MathF.Round(height[i] / scale), -32767, 32767);
-                    w.Write((short)(q - previous)); previous = q;
-                }
-            }
-            if (Holes is { } holes)
-            {
-                if (holes.Length != TerrainBase.Quads * TerrainBase.Quads) throw new InvalidDataException("Terrain holes cover 128 × 128 quads.");
-                w.Write(Bits(holes));
-            }
-            if (Paint is { } paint)
-            {
-                w.Write(paint.Width); w.Write(paint.Height); w.Write(paint.Span); w.Write(paint.Layers.Length);
-                foreach (var layer in paint.Layers)
-                {
-                    w.Write(layer is not null);
-                    if (layer is null) continue;
-                    if (layer.Length != paint.Width * paint.Height) throw new InvalidDataException("A paint layer does not match its size.");
-                    var coded = new byte[layer.Length];
-                    for (int i = 0; i < layer.Length; i++) coded[i] = (byte)(layer[i] - (i % paint.Width == 0 ? (i >= paint.Width ? layer[i - paint.Width] : 0) : layer[i - 1]));
-                    w.Write(coded);
-                }
-            }
-            if (NoPlants is { } noPlants) w.Write(Bits(noPlants));
-        }
-        using var packed = new MemoryStream();
-        using (var z = new ZLibStream(packed, CompressionLevel.Optimal, true)) { raw.Position = 0; raw.CopyTo(z); }
-        return packed.ToArray();
-    }
+	public TerrainPaintEdit? Paint { get; set; }
 
-    public static TerrainCellEdit Deserialize(byte[] data)
-    {
-        using var unpacked = new MemoryStream();
-        using (var z = new ZLibStream(new MemoryStream(data), CompressionMode.Decompress)) z.CopyTo(unpacked);
-        unpacked.Position = 0;
-        using var r = new BinaryReader(unpacked);
-        if (r.ReadUInt32() != Magic) throw new InvalidDataException("Not NCWE terrain data.");
-        int version = r.ReadInt32();
-        if (version is not (Version or PlantsVersion)) throw new InvalidDataException($"Terrain data version {version} is newer than this NCWE Studio.");
-        var edit = new TerrainCellEdit { Cell = new(r.ReadInt32(), r.ReadInt32()) };
-        byte flags = r.ReadByte();
-        if ((flags & 1) != 0)
-        {
-            float scale = r.ReadSingle();
-            var height = new float[TerrainBase.Samples * TerrainBase.Samples];
-            short previous = 0;
-            for (int i = 0; i < height.Length; i++) { previous = (short)(previous + r.ReadInt16()); height[i] = previous * scale; }
-            edit.Height = height;
-        }
-        if ((flags & 2) != 0)
-        {
-            edit.Holes = Quads(r);
-        }
-        if ((flags & 4) != 0)
-        {
-            int width = r.ReadInt32(), height = r.ReadInt32(); float span = r.ReadSingle(); int count = r.ReadInt32();
-            if (width is < 1 or > 4096 || height is < 1 or > 4096 || count is < 1 or > 32) throw new InvalidDataException("Invalid terrain paint size.");
-            var layers = new byte[]?[count];
-            for (int l = 0; l < count; l++)
-            {
-                if (!r.ReadBoolean()) continue;
-                var coded = r.ReadBytes(width * height);
-                var layer = new byte[coded.Length];
-                for (int i = 0; i < layer.Length; i++) layer[i] = (byte)(coded[i] + (i % width == 0 ? (i >= width ? layer[i - width] : 0) : layer[i - 1]));
-                layers[l] = layer;
-            }
-            edit.Paint = new() { Width = width, Height = height, Span = span, Layers = layers };
-        }
-        if ((flags & 8) != 0) edit.NoPlants = Quads(r);
-        return edit;
-    }
+	public bool[]? NoPlants { get; set; }
 
-    // 128 × 128 quad flags as bits.
-    private static byte[] Bits(bool[] quads)
-    {
-        if (quads.Length != TerrainBase.Quads * TerrainBase.Quads) throw new InvalidDataException("Terrain quad masks cover 128 × 128 quads.");
-        var bits = new byte[quads.Length / 8];
-        for (int i = 0; i < quads.Length; i++) if (quads[i]) bits[i >> 3] |= (byte)(1 << (i & 7));
-        return bits;
-    }
+	public bool IsEmpty
+	{
+		get
+		{
+			if (Height == null && Holes == null && Paint == null)
+			{
+				return NoPlants == null;
+			}
+			return false;
+		}
+	}
 
-    private static bool[] Quads(BinaryReader r)
-    {
-        var bits = r.ReadBytes(TerrainBase.Quads * TerrainBase.Quads / 8);
-        if (bits.Length != TerrainBase.Quads * TerrainBase.Quads / 8) throw new InvalidDataException("Truncated terrain data.");
-        var quads = new bool[TerrainBase.Quads * TerrainBase.Quads];
-        for (int i = 0; i < quads.Length; i++) quads[i] = (bits[i >> 3] & (1 << (i & 7))) != 0;
-        return quads;
-    }
-}
+	public TerrainCellEdit Clone()
+	{
+		return new TerrainCellEdit
+		{
+			Cell = Cell,
+			Height = (float[])Height?.Clone(),
+			Holes = (bool[])Holes?.Clone(),
+			NoPlants = (bool[])NoPlants?.Clone(),
+			Paint = ((Paint == null) ? null : new TerrainPaintEdit
+			{
+				Width = Paint.Width,
+				Height = Paint.Height,
+				Span = Paint.Span,
+				Layers = Paint.Layers.Select((byte[] l) => (byte[])l?.Clone()).ToArray()
+			})
+		};
+	}
 
-// Painted multilayer mask layers of a cell (null layer: the game's).
-public sealed class TerrainPaintEdit
-{
-    public required int Width { get; init; }
-    public required int Height { get; init; }
-    public required float Span { get; init; }
-    public required byte[]?[] Layers { get; set; }
+	public void Normalize(TerrainBase? @base)
+	{
+		float[] height = Height;
+		if (height != null && Array.TrueForAll(height, (float v) => MathF.Abs(v) < 0.0005f))
+		{
+			Height = null;
+		}
+		bool[] holes = Holes;
+		if (holes != null && !Array.Exists(holes, (bool x) => x))
+		{
+			Holes = null;
+		}
+		bool[] noPlants = NoPlants;
+		if (noPlants != null && !Array.Exists(noPlants, (bool x) => x))
+		{
+			NoPlants = null;
+		}
+		TerrainPaintEdit paint = Paint;
+		if (paint == null)
+		{
+			return;
+		}
+		if (@base != null)
+		{
+			TerrainPaintLayers terrainPaintLayers = @base.Paint.Resample(paint.Width, paint.Height);
+			for (int num = 0; num < paint.Layers.Length; num++)
+			{
+				byte[] array = paint.Layers[num];
+				if (array != null && ((num < terrainPaintLayers.Count) ? ((ReadOnlySpan<byte>)array.AsSpan()).SequenceEqual((ReadOnlySpan<byte>)terrainPaintLayers.Layers[num]) : (!Array.Exists(array, (byte v) => v != 0))))
+				{
+					paint.Layers[num] = null;
+				}
+			}
+		}
+		if (Array.TrueForAll(paint.Layers, (byte[] l) => l == null))
+		{
+			Paint = null;
+		}
+	}
 
-    // Every layer, the game's filling the gaps (resampled to this resolution).
-    public TerrainPaintLayers Resolve(TerrainBase @base)
-    {
-        // Resampling the game's mask is only needed for the layers this edit does not hold.
-        bool complete = Layers.Length >= @base.Paint.Count && Array.TrueForAll(Layers, l => l is not null);
-        var original = complete ? null : @base.Paint.Resample(Width, Height);
-        if (original is null) return new() { Width = Width, Height = Height, Span = Span, Layers = Layers.Select(l => l!).ToArray() };
-        int count = Math.Max(Layers.Length, original.Count);
-        var layers = new byte[count][];
-        for (int l = 0; l < count; l++)
-            layers[l] = l < Layers.Length && Layers[l] is { } own ? own : l < original.Count ? original.Layers[l] : new byte[Width * Height];
-        return new() { Width = Width, Height = Height, Span = Span, Layers = layers };
-    }
+	public TerrainCellData ToData()
+	{
+		return new TerrainCellData(Serialize());
+	}
+
+	public byte[] Serialize()
+	{
+		using MemoryStream memoryStream = new MemoryStream();
+		using (BinaryWriter binaryWriter = new BinaryWriter(memoryStream, Encoding.UTF8, leaveOpen: true))
+		{
+			binaryWriter.Write(1163150158u);
+			binaryWriter.Write((NoPlants == null) ? 1 : 2);
+			binaryWriter.Write(Cell.X);
+			binaryWriter.Write(Cell.Y);
+			binaryWriter.Write((byte)(((Height != null) ? 1u : 0u) | (uint)((Holes != null) ? 2 : 0) | (uint)((Paint != null) ? 4 : 0) | (uint)((NoPlants != null) ? 8 : 0)));
+			float[] height = Height;
+			if (height != null)
+			{
+				if (height.Length != 66049)
+				{
+					throw new InvalidDataException("Terrain height edits hold 257 × 257 samples.");
+				}
+				float num = Math.Max(((IEnumerable<float>)height).Max((Func<float, float>)MathF.Abs) / 32000f, 0.0001f);
+				binaryWriter.Write(num);
+				short num2 = 0;
+				for (int i = 0; i < height.Length; i++)
+				{
+					short num3 = (short)Math.Clamp(MathF.Round(height[i] / num), -32767f, 32767f);
+					binaryWriter.Write((short)(num3 - num2));
+					num2 = num3;
+				}
+			}
+			bool[] holes = Holes;
+			if (holes != null)
+			{
+				if (holes.Length != 16384)
+				{
+					throw new InvalidDataException("Terrain holes cover 128 × 128 quads.");
+				}
+				binaryWriter.Write(Bits(holes));
+			}
+			TerrainPaintEdit paint = Paint;
+			if (paint != null)
+			{
+				binaryWriter.Write(paint.Width);
+				binaryWriter.Write(paint.Height);
+				binaryWriter.Write(paint.Span);
+				binaryWriter.Write(paint.Layers.Length);
+				byte[][] layers = paint.Layers;
+				foreach (byte[] array in layers)
+				{
+					binaryWriter.Write(array != null);
+					if (array != null)
+					{
+						if (array.Length != paint.Width * paint.Height)
+						{
+							throw new InvalidDataException("A paint layer does not match its size.");
+						}
+						byte[] array2 = new byte[array.Length];
+						for (int k = 0; k < array.Length; k++)
+						{
+							array2[k] = (byte)(array[k] - ((k % paint.Width == 0) ? ((k >= paint.Width) ? array[k - paint.Width] : 0) : array[k - 1]));
+						}
+						binaryWriter.Write(array2);
+					}
+				}
+			}
+			bool[] noPlants = NoPlants;
+			if (noPlants != null)
+			{
+				binaryWriter.Write(Bits(noPlants));
+			}
+		}
+		using MemoryStream memoryStream2 = new MemoryStream();
+		using (ZLibStream destination = new ZLibStream(memoryStream2, CompressionLevel.Optimal, leaveOpen: true))
+		{
+			memoryStream.Position = 0L;
+			memoryStream.CopyTo(destination);
+		}
+		return memoryStream2.ToArray();
+	}
+
+	public static TerrainCellEdit Deserialize(byte[] data)
+	{
+		using MemoryStream memoryStream = new MemoryStream();
+		using (ZLibStream zLibStream = new ZLibStream(new MemoryStream(data), CompressionMode.Decompress))
+		{
+			zLibStream.CopyTo(memoryStream);
+		}
+		memoryStream.Position = 0L;
+		using BinaryReader binaryReader = new BinaryReader(memoryStream);
+		if (binaryReader.ReadUInt32() != 1163150158)
+		{
+			throw new InvalidDataException("Not NCWE terrain data.");
+		}
+		int num = binaryReader.ReadInt32();
+		if ((uint)(num - 1) > 1u)
+		{
+			throw new InvalidDataException($"Terrain data version {num} is newer than this NCWE Studio.");
+		}
+		TerrainCellEdit terrainCellEdit = new TerrainCellEdit
+		{
+			Cell = new TerrainCell(binaryReader.ReadInt32(), binaryReader.ReadInt32())
+		};
+		byte b = binaryReader.ReadByte();
+		if ((b & 1) != 0)
+		{
+			float num2 = binaryReader.ReadSingle();
+			float[] array = new float[66049];
+			short num3 = 0;
+			for (int i = 0; i < array.Length; i++)
+			{
+				num3 += binaryReader.ReadInt16();
+				array[i] = (float)num3 * num2;
+			}
+			terrainCellEdit.Height = array;
+		}
+		if ((b & 2) != 0)
+		{
+			terrainCellEdit.Holes = Quads(binaryReader);
+		}
+		if ((b & 4) != 0)
+		{
+			int num4 = binaryReader.ReadInt32();
+			int num5 = binaryReader.ReadInt32();
+			float span = binaryReader.ReadSingle();
+			int num6 = binaryReader.ReadInt32();
+			bool flag = ((num4 < 1 || num4 > 4096) ? true : false);
+			bool flag2 = flag;
+			if (!flag2)
+			{
+				bool flag3 = ((num5 < 1 || num5 > 4096) ? true : false);
+				flag2 = flag3;
+			}
+			bool flag4 = flag2;
+			if (!flag4)
+			{
+				bool flag3 = ((num6 < 1 || num6 > 32) ? true : false);
+				flag4 = flag3;
+			}
+			if (flag4)
+			{
+				throw new InvalidDataException("Invalid terrain paint size.");
+			}
+			byte[][] array2 = new byte[num6][];
+			for (int j = 0; j < num6; j++)
+			{
+				if (binaryReader.ReadBoolean())
+				{
+					byte[] array3 = binaryReader.ReadBytes(num4 * num5);
+					byte[] array4 = new byte[array3.Length];
+					for (int k = 0; k < array4.Length; k++)
+					{
+						array4[k] = (byte)(array3[k] + ((k % num4 == 0) ? ((k >= num4) ? array4[k - num4] : 0) : array4[k - 1]));
+					}
+					array2[j] = array4;
+				}
+			}
+			terrainCellEdit.Paint = new TerrainPaintEdit
+			{
+				Width = num4,
+				Height = num5,
+				Span = span,
+				Layers = array2
+			};
+		}
+		if ((b & 8) != 0)
+		{
+			terrainCellEdit.NoPlants = Quads(binaryReader);
+		}
+		return terrainCellEdit;
+	}
+
+	private static byte[] Bits(bool[] quads)
+	{
+		if (quads.Length != 16384)
+		{
+			throw new InvalidDataException("Terrain quad masks cover 128 × 128 quads.");
+		}
+		byte[] array = new byte[quads.Length / 8];
+		for (int i = 0; i < quads.Length; i++)
+		{
+			if (quads[i])
+			{
+				array[i >> 3] |= (byte)(1 << (i & 7));
+			}
+		}
+		return array;
+	}
+
+	private static bool[] Quads(BinaryReader r)
+	{
+		byte[] array = r.ReadBytes(2048);
+		if (array.Length != 2048)
+		{
+			throw new InvalidDataException("Truncated terrain data.");
+		}
+		bool[] array2 = new bool[16384];
+		for (int i = 0; i < array2.Length; i++)
+		{
+			array2[i] = (array[i >> 3] & (1 << (i & 7))) != 0;
+		}
+		return array2;
+	}
 }

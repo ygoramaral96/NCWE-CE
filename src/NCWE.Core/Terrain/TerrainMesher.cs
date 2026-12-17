@@ -1,143 +1,209 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 
 namespace NCWE.Core.Terrain;
 
-// The ground of an edited cell as triangles: a 1 m grid (129 × 129 vertices) over the cell, its
-// heights the game's plus the edits, holes and the parts the game's mesh does not cover left out,
-// in 2 × 2 chunks of 64 m (at most 4,225 vertices each, 16-bit indices). Triangles wind like the
-// game's (clockwise seen from above).
 public static class TerrainMesher
 {
-    public const int Grid = TerrainBase.Quads + 1;   // 129 vertices per side
-    public const int ChunkQuads = 64;
+	public sealed record Chunk(Vector3[] Positions, ushort[] Indices);
 
-    public sealed record Chunk(Vector3[] Positions, ushort[] Indices);
+	public const int Grid = 129;
 
-    // Heights of the 1 m grid (cell-local, row-major from the south-west corner).
-    public static float[] Heights(TerrainBase @base, TerrainCellEdit? edit)
-    {
-        var heights = new float[Grid * Grid];
-        for (int j = 0; j < Grid; j++)
-            for (int i = 0; i < Grid; i++)
-            {
-                int x = i * TerrainBase.QuadSamples, y = j * TerrainBase.QuadSamples;
-                float h = @base.VisualAt(x, y);
-                if (float.IsNaN(h)) h = Nearest(@base, x, y);
-                if (edit?.Height is { } delta) h += delta[TerrainBase.Index(x, y)];
-                heights[j * Grid + i] = h;
-            }
-        return heights;
-    }
+	public const int ChunkQuads = 64;
 
-    // A height for a lattice sample the game's mesh does not cover (only corners of the quads
-    // it covers can land here): the nearest covered sample's.
-    private static float Nearest(TerrainBase @base, int x, int y)
-    {
-        for (int r = 1; r < 16; r++)
-            for (int dy = -r; dy <= r; dy++)
-                for (int dx = -r; dx <= r; dx++)
-                {
-                    int sx = x + dx, sy = y + dy;
-                    if (sx < 0 || sy < 0 || sx >= TerrainBase.Samples || sy >= TerrainBase.Samples) continue;
-                    float v = @base.VisualAt(sx, sy);
-                    if (!float.IsNaN(v)) return v;
-                }
-        return 0;
-    }
+	public static float[] Heights(TerrainBase @base, TerrainCellEdit? edit)
+	{
+		float[] array = new float[16641];
+		for (int i = 0; i < 129; i++)
+		{
+			for (int j = 0; j < 129; j++)
+			{
+				int x = j * 2;
+				int y = i * 2;
+				float num = @base.VisualAt(x, y);
+				if (float.IsNaN(num))
+				{
+					num = Nearest(@base, x, y);
+				}
+				float[] array2 = edit?.Height;
+				if (array2 != null)
+				{
+					num += array2[TerrainBase.Index(x, y)];
+				}
+				array[i * 129 + j] = num;
+			}
+		}
+		return array;
+	}
 
-    public static bool Drawn(TerrainBase @base, TerrainCellEdit? edit, int qx, int qy)
-    {
-        int at = qy * TerrainBase.Quads + qx;
-        return @base.Covered[at] && edit?.Holes?[at] != true;
-    }
+	private static float Nearest(TerrainBase @base, int x, int y)
+	{
+		for (int i = 1; i < 16; i++)
+		{
+			for (int j = -i; j <= i; j++)
+			{
+				for (int k = -i; k <= i; k++)
+				{
+					int num = x + k;
+					int num2 = y + j;
+					if (num >= 0 && num2 >= 0 && num < 257 && num2 < 257)
+					{
+						float num3 = @base.VisualAt(num, num2);
+						if (!float.IsNaN(num3))
+						{
+							return num3;
+						}
+					}
+				}
+			}
+		}
+		return 0f;
+	}
 
-    // The cell's chunks in cell-local game space (x east, y north, z absolute height).
-    // keepVertices: every vertex of a chunk the game's mesh covers stays, whatever is cut out (the
-    // editor updates the drawn mesh in place, which needs the same vertices); otherwise only the
-    // vertices of drawn quads.
-    public static IReadOnlyList<Chunk> Build(TerrainBase @base, TerrainCellEdit? edit, bool keepVertices = false)
-    {
-        var heights = Heights(@base, edit);
-        var chunks = new List<Chunk>();
-        for (int cy = 0; cy < TerrainBase.Quads; cy += ChunkQuads)
-            for (int cx = 0; cx < TerrainBase.Quads; cx += ChunkQuads)
-            {
-                var remap = new int[(ChunkQuads + 1) * (ChunkQuads + 1)];
-                Array.Fill(remap, -1);
-                var positions = new List<Vector3>(); var indices = new List<ushort>();
-                if (keepVertices)
-                {
-                    bool covered = false;
-                    for (int qy = cy; qy < cy + ChunkQuads && !covered; qy++)
-                        for (int qx = cx; qx < cx + ChunkQuads && !covered; qx++) covered = @base.Covered[qy * TerrainBase.Quads + qx];
-                    if (!covered) continue;
-                    for (int j = cy; j <= cy + ChunkQuads; j++)
-                        for (int i = cx; i <= cx + ChunkQuads; i++) Vertex(i, j);
-                }
-                ushort Vertex(int i, int j)
-                {
-                    int local = (j - cy) * (ChunkQuads + 1) + (i - cx);
-                    if (remap[local] < 0)
-                    {
-                        remap[local] = positions.Count;
-                        positions.Add(new(i - TerrainCell.Size / 2, j - TerrainCell.Size / 2, heights[j * Grid + i]));
-                    }
-                    return (ushort)remap[local];
-                }
-                for (int qy = cy; qy < cy + ChunkQuads; qy++)
-                    for (int qx = cx; qx < cx + ChunkQuads; qx++)
-                    {
-                        if (!Drawn(@base, edit, qx, qy)) continue;
-                        ushort a = Vertex(qx, qy), b = Vertex(qx + 1, qy), c = Vertex(qx, qy + 1), d = Vertex(qx + 1, qy + 1);
-                        indices.AddRange([a, c, b, b, c, d]);
-                    }
-                if (indices.Count > 0 || (keepVertices && positions.Count > 0))
-                {
-                    // A chunk cut out entirely still draws one degenerate triangle (its buffers stay valid).
-                    if (indices.Count == 0) indices.AddRange([0, 0, 0]);
-                    chunks.Add(new(positions.ToArray(), indices.ToArray()));
-                }
-            }
-        return chunks;
-    }
+	public static bool Drawn(TerrainBase @base, TerrainCellEdit? edit, int qx, int qy)
+	{
+		int num = qy * 128 + qx;
+		if (@base.Covered[num])
+		{
+			if (edit == null)
+			{
+				return true;
+			}
+			bool[]? holes = edit.Holes;
+			return ((holes != null) ? new bool?(holes[num]) : ((bool?)null)) != true;
+		}
+		return false;
+	}
 
-    // Game-space normal of the grid at a vertex (central differences).
-    public static Vector3 Normal(float[] heights, int i, int j)
-    {
-        float l = heights[j * Grid + Math.Max(0, i - 1)], r = heights[j * Grid + Math.Min(Grid - 1, i + 1)];
-        float d = heights[Math.Max(0, j - 1) * Grid + i], u = heights[Math.Min(Grid - 1, j + 1) * Grid + i];
-        float dx = (r - l) / ((Math.Min(Grid - 1, i + 1) - Math.Max(0, i - 1)) * 1f), dy = (u - d) / ((Math.Min(Grid - 1, j + 1) - Math.Max(0, j - 1)) * 1f);
-        return Vector3.Normalize(new(-dx, -dy, 1));
-    }
+	public static IReadOnlyList<Chunk> Build(TerrainBase @base, TerrainCellEdit? edit, bool keepVertices = false)
+	{
+		float[] heights = Heights(@base, edit);
+		List<Chunk> list = new List<Chunk>();
+		int cy;
+		for (cy = 0; cy < 128; cy += 64)
+		{
+			int cx;
+			for (cx = 0; cx < 128; cx += 64)
+			{
+				int[] remap = new int[4225];
+				Array.Fill(remap, -1);
+				List<Vector3> positions = new List<Vector3>();
+				List<ushort> list2 = new List<ushort>();
+				if (keepVertices)
+				{
+					bool flag = false;
+					for (int i = cy; i < cy + 64; i++)
+					{
+						if (flag)
+						{
+							break;
+						}
+						for (int j = cx; j < cx + 64; j++)
+						{
+							if (flag)
+							{
+								break;
+							}
+							flag = @base.Covered[i * 128 + j];
+						}
+					}
+					if (!flag)
+					{
+						continue;
+					}
+					for (int k = cy; k <= cy + 64; k++)
+					{
+						for (int l = cx; l <= cx + 64; l++)
+						{
+							Vertex(l, k);
+						}
+					}
+				}
+				for (int m = cy; m < cy + 64; m++)
+				{
+					for (int n = cx; n < cx + 64; n++)
+					{
+						if (Drawn(@base, edit, n, m))
+						{
+							ushort num = Vertex(n, m);
+							ushort num2 = Vertex(n + 1, m);
+							ushort num3 = Vertex(n, m + 1);
+							ushort num4 = Vertex(n + 1, m + 1);
+							list2.AddRange(new _003C_003Ez__ReadOnlyArray<ushort>(new ushort[6] { num, num3, num2, num2, num3, num4 }));
+						}
+					}
+				}
+				if (list2.Count > 0 || (keepVertices && positions.Count > 0))
+				{
+					if (list2.Count == 0)
+					{
+						list2.AddRange(new _003C_003Ez__ReadOnlyArray<ushort>(new ushort[3]));
+					}
+					list.Add(new Chunk(positions.ToArray(), list2.ToArray()));
+				}
+				ushort Vertex(int num7, int num6)
+				{
+					int num5 = (num6 - cy) * 65 + (num7 - cx);
+					if (remap[num5] < 0)
+					{
+						remap[num5] = positions.Count;
+						positions.Add(new Vector3((float)num7 - 64f, (float)num6 - 64f, heights[num6 * 129 + num7]));
+					}
+					return (ushort)remap[num5];
+				}
+			}
+		}
+		return list;
+	}
 
-    // The editor's mesh for the cell (view space, Y up, relative to the node at the cell centre).
-    public static MeshAsset Preview(TerrainBase @base, TerrainCellEdit? edit, string resourcePath, int generation, bool keepVertices = false)
-    {
-        var heights = Heights(@base, edit);
-        var parts = new List<MeshPart>();
-        foreach (var chunk in Build(@base, edit, keepVertices))
-        {
-            var vertices = new MeshVertex[chunk.Positions.Length];
-            for (int v = 0; v < vertices.Length; v++)
-            {
-                var p = chunk.Positions[v];
-                int i = (int)MathF.Round(p.X + TerrainCell.Size / 2), j = (int)MathF.Round(p.Y + TerrainCell.Size / 2);
-                var n = Normal(heights, i, j);
-                vertices[v] = new(Coordinates.GameToView(p), Coordinates.GameToView(n));
-            }
-            var part = new MeshPart($"Terrain chunk {parts.Count}", 1, vertices, chunk.Indices.Select(i => (uint)i).ToArray());
-            parts.Add(part);
-        }
-        if (parts.Count == 0)
-        {
-            // Every quad cut out: an empty-looking sliver keeps the asset valid.
-            var v = Coordinates.GameToView(new Vector3(0, 0, -10000));
-            parts.Add(new("Terrain (all cut)", 1, [new(v, Vector3.UnitY), new(v, Vector3.UnitY), new(v, Vector3.UnitY)], [0, 1, 2]));
-        }
-        var bounds = Bounds3.From(parts.SelectMany(p => p.Vertices).Select(v => v.Position));
-        var brown = new Vector4(.34f, .27f, .19f, 1);
-        return new(resourcePath, $"terrain-edit:{@base.Cell}:{generation}", parts.ToArray(), bounds, "NCWE terrain edit", 0)
-        { AppearanceColors = new Dictionary<string, Vector4[]> { ["default"] = Enumerable.Repeat(brown, parts.Count).ToArray() } };
-    }
+	public static Vector3 Normal(float[] heights, int i, int j)
+	{
+		float num = heights[j * 129 + Math.Max(0, i - 1)];
+		float num2 = heights[j * 129 + Math.Min(128, i + 1)];
+		float num3 = heights[Math.Max(0, j - 1) * 129 + i];
+		float num4 = heights[Math.Min(128, j + 1) * 129 + i];
+		float num5 = (num2 - num) / ((float)(Math.Min(128, i + 1) - Math.Max(0, i - 1)) * 1f);
+		float num6 = (num4 - num3) / ((float)(Math.Min(128, j + 1) - Math.Max(0, j - 1)) * 1f);
+		return Vector3.Normalize(new Vector3(0f - num5, 0f - num6, 1f));
+	}
+
+	public static MeshAsset Preview(TerrainBase @base, TerrainCellEdit? edit, string resourcePath, int generation, bool keepVertices = false)
+	{
+		float[] heights = Heights(@base, edit);
+		List<MeshPart> list = new List<MeshPart>();
+		foreach (Chunk item2 in Build(@base, edit, keepVertices))
+		{
+			MeshVertex[] array = new MeshVertex[item2.Positions.Length];
+			for (int i = 0; i < array.Length; i++)
+			{
+				Vector3 p = item2.Positions[i];
+				int i2 = (int)MathF.Round(p.X + 64f);
+				int j = (int)MathF.Round(p.Y + 64f);
+				Vector3 p2 = Normal(heights, i2, j);
+				array[i] = new MeshVertex(Coordinates.GameToView(p), Coordinates.GameToView(p2));
+			}
+			MeshPart item = new MeshPart($"Terrain chunk {list.Count}", 1u, array, ((IEnumerable<ushort>)item2.Indices).Select((Func<ushort, uint>)((ushort result) => result)).ToArray());
+			list.Add(item);
+		}
+		if (list.Count == 0)
+		{
+			Vector3 position = Coordinates.GameToView(new Vector3(0f, 0f, -10000f));
+			list.Add(new MeshPart("Terrain (all cut)", 1u, new MeshVertex[3]
+			{
+				new MeshVertex(position, Vector3.UnitY),
+				new MeshVertex(position, Vector3.UnitY),
+				new MeshVertex(position, Vector3.UnitY)
+			}, new uint[3] { 0u, 1u, 2u }));
+		}
+		Bounds3 bounds = Bounds3.From(from v in list.SelectMany((MeshPart meshPart) => meshPart.Vertices)
+			select v.Position);
+		Vector4 element = new Vector4(0.34f, 0.27f, 0.19f, 1f);
+		return new MeshAsset(resourcePath, $"terrain-edit:{@base.Cell}:{generation}", list.ToArray(), bounds, "NCWE terrain edit", 0.0)
+		{
+			AppearanceColors = new Dictionary<string, Vector4[]> { ["default"] = Enumerable.Repeat(element, list.Count).ToArray() }
+		};
+	}
 }

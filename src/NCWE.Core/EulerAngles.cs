@@ -1,40 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
 using System.Numerics;
 
 namespace NCWE.Core;
 
-// Inspector-friendly rotation in RED4 game space (meters, Z up), in degrees:
-// Yaw about +Z, then Pitch about +X, then Roll about +Y (q = qZ * qX * qY applied
-// to row vectors as Roll, Pitch, Yaw). Persisted data keeps the quaternion.
 public readonly record struct EulerAngles(float Yaw, float Pitch, float Roll)
 {
-    public Quaternion ToQuaternion()
-    {
-        static float Rad(float d) => d * MathF.PI / 180;
-        var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, Rad(Yaw));
-        var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, Rad(Pitch));
-        var roll = Quaternion.CreateFromAxisAngle(Vector3.UnitY, Rad(Roll));
-        // System.Numerics concatenation: roll first, then pitch, then yaw.
-        return Quaternion.Normalize(Quaternion.Concatenate(Quaternion.Concatenate(roll, pitch), yaw));
-    }
+	public Quaternion ToQuaternion()
+	{
+		Quaternion value = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, Rad(Yaw));
+		Quaternion value2 = Quaternion.CreateFromAxisAngle(Vector3.UnitX, Rad(Pitch));
+		return Quaternion.Normalize(Quaternion.Concatenate(Quaternion.Concatenate(Quaternion.CreateFromAxisAngle(Vector3.UnitY, Rad(Roll)), value2), value));
+		static float Rad(float d)
+		{
+			return d * (float)Math.PI / 180f;
+		}
+	}
 
-    public static EulerAngles FromQuaternion(Quaternion q)
-    {
-        var m = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(q));
-        // Row-vector matrix for R = Ry(roll) * Rx(pitch) * Rz(yaw); M23 = sin(pitch).
-        float pitch = MathF.Asin(Math.Clamp(m.M23, -1, 1));
-        float yaw, roll;
-        if (MathF.Abs(m.M23) < .99999f)
-        {
-            yaw = MathF.Atan2(-m.M21, m.M22);
-            roll = MathF.Atan2(-m.M13, m.M33);
-        }
-        else
-        {
-            // Gimbal lock: fold all heading into yaw.
-            yaw = MathF.Atan2(m.M12, m.M11); roll = 0;
-        }
-        static float Deg(float r) { float d = r * 180 / MathF.PI; return MathF.Abs(d) < 1e-4f ? 0 : d; }
-        return new(Deg(yaw), Deg(pitch), Deg(roll));
-    }
+	public static EulerAngles FromQuaternion(Quaternion q)
+	{
+		Matrix4x4 matrix4x = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(q));
+		float r = MathF.Asin(Math.Clamp(matrix4x.M23, -1f, 1f));
+		float r2;
+		float r3;
+		if (MathF.Abs(matrix4x.M23) < 0.99999f)
+		{
+			r2 = MathF.Atan2(0f - matrix4x.M21, matrix4x.M22);
+			r3 = MathF.Atan2(0f - matrix4x.M13, matrix4x.M33);
+		}
+		else
+		{
+			r2 = MathF.Atan2(matrix4x.M12, matrix4x.M11);
+			r3 = 0f;
+		}
+		return new EulerAngles(Deg(r2), Deg(r), Deg(r3));
+		static float Deg(float num2)
+		{
+			float num = num2 * 180f / (float)Math.PI;
+			if (!(MathF.Abs(num) < 0.0001f))
+			{
+				return num;
+			}
+			return 0f;
+		}
+	}
 }
