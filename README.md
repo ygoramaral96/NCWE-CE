@@ -2,6 +2,12 @@
 
 **NCWE** is a native world editor for **Cyberpunk 2077**. It streams Night City straight from the game's archives and renders it with the game's own materials. You move, replace, or delete what is there, and you build new places on top: props, entities, doors, lights, effects, sounds, decals, collision, occluders, roads, traffic lanes, and working elevators. The result exports as an **ArchiveXL** mod, an **Open//77** world resource, or a **World Builder** import.
 
+**NCWE Studio 1.0.0 is the first stable release.** [Download for Windows](https://open2077.net/ncwe) · [Changelog](CHANGELOG.md).
+
+Native Interactions Framework support adds editable interaction markers, prop alignment helpers, animated Cyberpunk character previews, visible/custom NodeRefs and NIF project JSON in ArchiveXL packages. NIF must be installed separately for in-game playback.
+
+The dedicated Population workspace places native NPCs and workspots, edits community schedules and activity links, previews residents with their character models, and manages pedestrian routes and crowd profiles. It also edits supported existing city population while preserving native references.
+
 > [!NOTE]
 > NCWE is an independent community project. It is not affiliated with or endorsed by CD PROJEKT RED.
 > It reads your own game installation and never redistributes game content.
@@ -12,16 +18,15 @@
 
 [![build](https://github.com/ygoramaral96/NCWE-CE/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/ygoramaral96/NCWE-CE/actions/workflows/build.yml)
 
-This is a fork of [Open2077/NCWE-CE](https://github.com/Open2077/NCWE-CE) (public release `fc1c9a5`, game 2.31). The goal is to bring it up to the features of **NCWE Studio 1.0.0** (game 2.5), then add what 1.0.0 does not export, starting with light settings: light unit, spot capsule, light channels and GI scale.
+This is a fork of [Open2077/NCWE-CE](https://github.com/Open2077/NCWE-CE), following its NCWE Studio 1.0.0 source (game 2.5). It adds improvements that are meant to go back upstream as pull requests once they are proven in game.
 
-| Phase | What | State |
-| --- | --- | --- |
-| 0 | Builds from a clean clone with one `dotnet build`, the native gizmo included; CI on every push | Done |
-| 1 | Read the 2.5 game: WolvenKit built from the commit NCWE 1.0.0 uses (`95074158`, WolvenKit `9.1.1-ncwe25.2`) | Next |
-| 2 | Port NCWE Studio 1.0.0 features, project by project (Core, Formats, Export, Render, Collab, Studio, MCP) | Planned |
-| 3 | New light fields in projects and exports, compatible with 1.0.0 project files | Planned |
+| Change | State |
+| --- | --- |
+| One `dotnet build` compiles everything from a clean clone, the native gizmo bridge included (`native/ncwe-gizmo.targets`); CI builds every push | Done |
+| `global.json` accepts later .NET 10 SDK feature bands (`rollForward: latestFeature`) | Done |
+| Lights: export the settings the editor does not write yet (light unit, spot capsule, light channels, GI scale) | Planned |
 
-`rea/ncwe-1.0.0/` holds NCWE Studio 1.0.0 (GPL-3.0-only) decompiled with ILSpy, as a reference for phase 2. It is not part of the build; see its [README](rea/ncwe-1.0.0/README.md).
+`rea/ncwe-1.0.0/` holds NCWE Studio 1.0.0 decompiled with ILSpy, made before its source was published. It is a reference only and is not part of the build; see its [README](rea/ncwe-1.0.0/README.md).
 
 ---
 
@@ -111,11 +116,11 @@ Changes to vanilla placements are *guarded*: they apply only when the source dat
 | | |
 | --- | --- |
 | **OS** | Windows 10/11 x64, Direct3D 11 hardware GPU |
-| **Game** | Cyberpunk 2077 **2.31** (the tested build; other builds are unvalidated) |
+| **Game** | Cyberpunk 2077 **2.5** (2.31 projects open moved to it) |
 | **To build** | [.NET SDK 10.0.302 or a later 10.0 feature band](https://dotnet.microsoft.com/download/dotnet/10.0) (`global.json`), Visual Studio 2022 (or its Build Tools) with the **Desktop development with C++** workload, which brings the MSVC compiler, a Windows SDK and CMake. `dotnet build` finds CMake on `PATH` or through Visual Studio |
-| **To run exports** | [ArchiveXL](https://github.com/psiberx/cp2077-archive-xl) 1.27.1 or later, plus its requirements |
+| **To run exports** | [ArchiveXL 1.28.0, Open77 build](https://github.com/Open2077/archive-xl/releases) (`v1.28.0-open77.1` or later: the official 1.28.0 crashes on deleted cooked objects and cannot remove their collision), plus its requirements |
 
-The first restore downloads NuGet packages and native sources, so it needs internet access. Oodle is loaded from your game installation (`bin/x64/oo2ext_7_win64.dll`) and is never copied or redistributed.
+The first restore downloads NuGet packages and native sources, so it needs internet access. WolvenKit for 2.5 comes from `vendor/wolvenkit/feed`. Oodle is loaded from your game installation (`bin/x64/oo2ext_7_win64.dll`) and is never copied or redistributed.
 
 ---
 
@@ -258,7 +263,7 @@ NCWE is under active development. Display and editing are broad. In-game accepta
 
 | Area | State |
 | --- | --- |
-| Moving and deleting static and instanced meshes, adding new meshes | Verified in game on 2.31 with ArchiveXL 1.27.1 (travel, restart, removal) |
+| Moving and deleting static and instanced meshes, adding new meshes | Verified in game on 2.31 with ArchiveXL 1.27.1 (travel, restart, removal); on 2.5 the game cooks them (edited one placement, or one instance, at a time), with ArchiveXL for 2.5 (the Open77 build at the time, now the official 1.28.0): additions and a cooked mesh deletion verified in game (a 127-mesh world), moves and instance edits not checked yet |
 | Collision, occluders, elements, doors, entities, roads, traffic, elevators | Exported and re-read through WolvenKit serializers; in-game verification in progress |
 | Open//77 world resources | Validated against the Open//77 server's own manifest parser and mod importer |
 | Not reproduced | Quest state and level replacement, navigation meshes, regenerated road decals, junctions and distant road proxies for edited streets |
