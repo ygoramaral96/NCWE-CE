@@ -1,5 +1,7 @@
 # Builds the whole solution from a clean clone (C# + the native gizmo bridge), so every push proves the
 # repository compiles with nothing kept outside it. windows-2022 ships Visual Studio 2022 with MSVC and CMake.
+# A push to main also publishes a build: a GitHub Release with the Studio and NCWE.Mcp.exe in one folder (as the
+# official package ships them), its notes taken from the top section of CHANGELOG-FORK.md plus the merged PRs.
 name: build
 
 on:
@@ -10,6 +12,8 @@ on:
 jobs:
   build:
     runs-on: windows-2022
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -24,8 +28,38 @@ jobs:
         run: |
           $dll = 'src/NCWE.Studio/bin/Release/net10.0-windows10.0.22621.0/win-x64/ncwe-gizmo.dll'
           if (-not (Test-Path $dll)) { throw "ncwe-gizmo.dll missing from the Studio output" }
+      - name: Package (Studio + MCP in one folder)
+        shell: pwsh
+        run: |
+          $out = 'dist/NCWE-Studio-fork'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -Recurse -Force 'src/NCWE.Studio/bin/Release/net10.0-windows10.0.22621.0/win-x64/*' $out
+          Copy-Item -Recurse -Force 'src/NCWE.Mcp/bin/Release/net10.0/*' $out
+          if (-not (Test-Path "$out/NCWE.Studio.exe") -or -not (Test-Path "$out/NCWE.Mcp.exe")) { throw "package is missing an executable" }
+          "branch: $env:GITHUB_REF_NAME`ncommit: $env:GITHUB_SHA`nbuild: $env:GITHUB_RUN_NUMBER`n" | Set-Content -Encoding utf8 "$out/VERSAO-FORK.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: NCWE-Studio-win-x64
-          path: src/NCWE.Studio/bin/Release/net10.0-windows10.0.22621.0/win-x64/
+          path: dist/NCWE-Studio-fork/
           retention-days: 14
+      - name: Publish the build (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+          $tag = "build-$env:GITHUB_RUN_NUMBER"
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          Compress-Archive -Path 'dist/NCWE-Studio-fork' -DestinationPath "NCWE-Studio-fork-$tag.zip"
+          # Notes: the top section of CHANGELOG-FORK.md (from its first "## " heading to the next one).
+          $lines = Get-Content -Encoding utf8 CHANGELOG-FORK.md
+          $start = [Array]::FindIndex($lines, [Predicate[string]]{ param($l) $l.StartsWith('## ') })
+          if ($start -lt 0) { throw "CHANGELOG-FORK.md has no '## ' section" }
+          $end = [Array]::FindIndex($lines, $start + 1, [Predicate[string]]{ param($l) $l.StartsWith('## ') })
+          if ($end -lt 0) { $end = $lines.Length }
+          $title = $lines[$start].Substring(3).Trim()
+          $notes = @("Build $env:GITHUB_RUN_NUMBER · commit $sha · $date", '',
+            'Instalar: extrair o zip e abrir `NCWE.Studio.exe` (o `NCWE.Mcp.exe` está na mesma pasta). Fechar o Studio antes de trocar a pasta.', '') + $lines[($start + 1)..($end - 1)]
+          $notes | Set-Content -Encoding utf8 notes.md
+          gh release create $tag "NCWE-Studio-fork-$tag.zip" --target $env:GITHUB_SHA --title "Build $env:GITHUB_RUN_NUMBER — $title" --notes-file notes.md --generate-notes --latest
