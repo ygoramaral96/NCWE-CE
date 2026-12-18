@@ -206,7 +206,12 @@ public sealed partial class GameArchiveIndex
     {
         if (error is not InvalidRTTIEventArgs { PropertyName: "AccessPointControllerPS.accessPointSkillChecks",
             ActualType: "handle:APChallangeContainer" or "APChallangeContainer" } mismatch)
+        {
+            // The plant nodes are copied into the export: a mismatch in their own data stays fatal,
+            // even though the general sector reading drops mismatched values elsewhere.
+            if (error is InvalidRTTIEventArgs { PropertyName: { } name } && name.StartsWith("worldFoliage", StringComparison.Ordinal)) return false;
             return SectorReader.TolerateSectorParsingError(error);
+        }
 
         mismatch.Value = new CHandle<HackingContainer>();
         string message = $"Terrain: ignored legacy {mismatch.PropertyName} ({mismatch.ActualType}) in {path} while reading plants.";
