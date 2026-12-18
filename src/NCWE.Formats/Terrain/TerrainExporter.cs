@@ -89,7 +89,11 @@ public static class TerrainExporter
         int collisions = nodes.Count;
         // The plants on the edited ground follow it.
         progress?.Report("Terrain: plants on the edited ground...");
-        var plants = await FoliageAsync(index, project, sculptor, cells, clearings, cancellation);
+        var plants = await FoliageAsync(index, project, sculptor, cells, clearings, cancellation, message =>
+        {
+            notes.Add(message);
+            progress?.Report(message);
+        });
         if (plants.File is { } plantFile) files.Add(plantFile);
         nodes.AddRange(plants.Nodes); deletions.AddRange(plants.Deletions);
         return new(files, nodes, deletions, new(cells.Length, collisions, missing, sculpted, painted, cut, notes.ToArray())
@@ -364,8 +368,9 @@ public static class TerrainExporter
     // Plant clearings alone (no terrain edited): the plants inside them are left out, the same way.
     public static async Task<TerrainExport> PlantsAsync(GameArchiveIndex index, Guid project, IReadOnlyList<PlantClearings.Box> clearings, CancellationToken cancellation = default)
     {
-        var plants = await FoliageAsync(index, project, null, [], clearings, cancellation);
-        return new(plants.File is { } file ? [file] : [], plants.Nodes, plants.Deletions, new(0, 0, 0, 0, 0, 0, [])
+        var notes = new List<string>();
+        var plants = await FoliageAsync(index, project, null, [], clearings, cancellation, notes.Add);
+        return new(plants.File is { } file ? [file] : [], plants.Nodes, plants.Deletions, new(0, 0, 0, 0, 0, 0, notes.ToArray())
         {
             PlantNodes = plants.Deletions.Count, PlantsMoved = plants.Moved, PlantsRemoved = plants.Removed
         });
@@ -376,27 +381,17 @@ public static class TerrainExporter
     // and a copy added to the project's sectors, its stances in one compiled resource of the
     // project's (the game's shared resources stay untouched), its plants in holes left out.
     // Plants inside a plant clearing are left out too, wherever they stand (no terrain needed).
-    public static async Task<FoliageExport> FoliageAsync(GameArchiveIndex index, Guid project, TerrainSculptor? sculptor, IReadOnlyCollection<TerrainCell> cells,
-        IReadOnlyList<PlantClearings.Box>? clearings = null, CancellationToken cancellation = default)
+    public static Task<FoliageExport> FoliageAsync(GameArchiveIndex index, Guid project, TerrainSculptor? sculptor, IReadOnlyCollection<TerrainCell> cells,
+        IReadOnlyList<PlantClearings.Box>? clearings = null, CancellationToken cancellation = default) => FoliageAsync(index, project, sculptor, cells, clearings, cancellation, null);
+
+    private static async Task<FoliageExport> FoliageAsync(GameArchiveIndex index, Guid project, TerrainSculptor? sculptor, IReadOnlyCollection<TerrainCell> cells,
+        IReadOnlyList<PlantClearings.Box>? clearings, CancellationToken cancellation, Action<string>? warning)
     {
+        cancellation.ThrowIfCancellationRequested();
         clearings ??= [];
         if (sculptor is null) cells = [];
         if (cells.Count == 0 && clearings.Count == 0) return new(null, [], [], 0, 0);
-        // A plant node's stances reach a few tens of metres from its placement.
-        const float reach = 64;
-        var minimum = new Vector2(float.PositiveInfinity); var maximum = new Vector2(float.NegativeInfinity);
-        if (cells.Count != 0)
-        {
-            minimum = new(cells.Min(c => c.Minimum.X), cells.Min(c => c.Minimum.Y));
-            maximum = new(cells.Max(c => c.Minimum.X) + TerrainCell.Size, cells.Max(c => c.Minimum.Y) + TerrainCell.Size);
-        }
-        foreach (var box in clearings)
-        {
-            minimum = Vector2.Min(minimum, new(box.Minimum.X, box.Minimum.Y));
-            maximum = Vector2.Max(maximum, new(box.Maximum.X, box.Maximum.Y));
-        }
-        minimum -= new Vector2(reach); maximum += new Vector2(reach);
-        var found = await index.FindFoliageAsync(minimum, maximum, cancellation);
+        var found = await index.FindFoliageAsync(FoliageArea.Around(cells, clearings), cancellation, warning);
         var stances = new List<FoliageStance>(); var buckets = new List<(int Sub, int Count)>();
         var nodes = new List<PreparedNode>(); var deletions = new List<ExtraNodeDeletion>();
         int moved = 0, removed = 0;
