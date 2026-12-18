@@ -30,6 +30,8 @@ public sealed partial class MainWindow
 
     private async void OnJoinSharedWorld(object sender, RoutedEventArgs e)
     {
+        // The Assets mode's scratch document refuses project actions.
+        if (!RenderMenu.AssetsAllowsProjectAction(nameof(OnJoinSharedWorld))) return;
         if (Session is null || !await RequireAccountAsync(Loc.T("Shared worlds")) || Collab() is not { } client) return;
         var code = new TextBox { Header = Loc.T("Invite code"), PlaceholderText = "ABCD-EFGH", MaxLength = 12, CharacterCasing = CharacterCasing.Upper, FontFamily = (FontFamily)Application.Current.Resources["MonoFont"] };
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["DangerBrush"], Visibility = Visibility.Collapsed };
@@ -132,8 +134,9 @@ public sealed partial class MainWindow
                 return null;
             }
             var saved = await live.Client.SaveSnapshotToCloudAsync(live.Code, new SaveSnapshotRequest(Note: automatic ? "Autosave" : null));
+            if (_live != live || s.Document != live.Document) return null;
             _worldSavedSeq = snapshot.Seq; _worldSavedAt = Now;
-            if (live.Seq == snapshot.Seq) s.Document.MarkSaved();
+            if (EditSafety.SnapshotCoversEdits(live.State, live.PendingEdits, live.Seq, snapshot.Seq)) s.Document.MarkSaved();
             s.Status = Loc.F("{0} into “{1}”: version {2}.", (automatic ? Loc.T("Autosaved") : Loc.T("Saved")), _world?.Name ?? live.Session.Name, saved.Version.Version);
             return saved.Version;
         }
@@ -156,8 +159,12 @@ public sealed partial class MainWindow
     // closes the session (the next opening starts from what was saved).
     private async Task LeaveWorldAsync(LiveProject live)
     {
+        _leavingLive = live;
         if (live.CanEdit) await SaveWorldAsync(automatic: true);
-        if (live.Seq == _worldSavedSeq || !live.CanEdit) Session?.Document.MarkSaved();   // the world has it
+        if (_live != live) return;
+        bool saved = EditSafety.SnapshotCoversEdits(live.State, live.PendingEdits, live.Seq, _worldSavedSeq);
+        if (saved || !live.CanEdit) live.Document.MarkSaved();
+        else if (Session is { } s) s.Error = Loc.T("Some edits may be missing from the shared world. Save a local file before reopening it.");
         bool alone = live.Participants.Count(p => p.AccountId != live.You?.AccountId) == 0;
         string? name = _world?.Name;
         try
@@ -165,7 +172,7 @@ public sealed partial class MainWindow
             if (alone && live.CanEdit) await live.CloseAsync();
         }
         catch (Exception ex) when (IsCollabFailure(ex)) { }
-        DetachLive(live, alone ? Loc.F("You closed “{0}” (saved into the shared world).", name) : Loc.F("You left “{0}”: the others keep working on it.", name));
+        DetachLive(live, alone ? Loc.F("You closed “{0}”.", name) : Loc.F("You left “{0}”: the others keep working on it.", name));
         _world = null; _worldSavedSeq = -1;
     }
 
@@ -175,6 +182,8 @@ public sealed partial class MainWindow
     // code is made, and the owner can start working on it live.
     private async void OnShareWorld(object sender, RoutedEventArgs e)
     {
+        // The Assets mode's scratch document refuses project actions.
+        if (!RenderMenu.AssetsAllowsProjectAction(nameof(OnShareWorld))) return;
         if (Session is not { } s || !await RequireAccountAsync(Loc.T("Shared worlds")) || Collab() is not { } client) return;
         try
         {
@@ -188,7 +197,7 @@ public sealed partial class MainWindow
                     if (await SaveToCloudAsync(note: null, interactive: true) is null) return;
                     cloudId = _settings.CloudProjects[CloudKey(me, s.Document.Project)];
                 }
-                else if (s.Document.IsDirty && await SaveToCloudAsync(note: null, interactive: false) is null) return;
+                else if (s.Document.IsDirty && await SaveToCloudAsync(note: null, interactive: true) is null) return;
                 world = (await client.GetProjectAsync(cloudId)).Project;
             }
             if (world.YourRole != SessionRoles.Owner) { await ShowMembersDialogAsync(client, world); return; }

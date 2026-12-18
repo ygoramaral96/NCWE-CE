@@ -23,7 +23,9 @@ namespace NCWE.Studio;
 // owner's controls and the chat. Sessions require the Open//77 account; the editor never does.
 public sealed partial class MainWindow
 {
-    private LiveProject? _live;
+    internal LiveProject? _live;
+    private LiveProject? _leavingLive;
+    private LiveState? _warningState;
     private string _liveSelectionKey = "";
     private bool _liveDirty = true, _syncingLive, _fetchingAssets, _assetsWanted;
     private string? _liveEndedReason;
@@ -39,6 +41,8 @@ public sealed partial class MainWindow
 
     private void OnCollabButton(object sender, RoutedEventArgs e)
     {
+        // The Assets mode's scratch document refuses project actions.
+        if (!RenderMenu.AssetsAllowsProjectAction(nameof(OnCollabButton))) return;
         if (_live is not null) { ShowTab("Live"); return; }
         var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
         menu.Items.Add(Item(Loc.T("Start a live session…"), "", () => OnStartSession(this, new RoutedEventArgs())));
@@ -127,6 +131,8 @@ public sealed partial class MainWindow
 
     private async void OnJoinSession(object sender, RoutedEventArgs e)
     {
+        // The Assets mode's scratch document refuses project actions.
+        if (!RenderMenu.AssetsAllowsProjectAction(nameof(OnJoinSession))) return;
         if (Session is not { } s) return;
         if (_live is not null) { ShowTab("Live"); return; }
         if (!await RequireAccountAsync(Loc.T("Live collaboration"))) return;
@@ -196,6 +202,7 @@ public sealed partial class MainWindow
     {
         var s = Session!;
         _live = live; _liveEndedReason = null;
+        UpdateConnectionWarning(s.Document);
         live.Changed += () => _liveDirty = true;
         live.Notice += message =>
         {
@@ -278,9 +285,11 @@ public sealed partial class MainWindow
     private void DetachLive(LiveProject live, string? reason = null)
     {
         if (_live != live) return;
+        if (reason is null && _leavingLive != live) _editSafety.Disconnected(live.Document);
+        if (_leavingLive == live) _leavingLive = null;
         _live = null;
         _liveEndedReason = reason ?? live.EndReason;
-        if (Session is { } s) { s.RemoteLockOwner = null; s.Document.ReadOnly = false; }
+        if (Session is { } s) { UpdateConnectionWarning(s.Document); s.RemoteLockOwner = null; s.Document.ReadOnly = false; }
         if (_viewport is { } v) v.Collab.Peers = [];
         _ = live.DisposeAsync().AsTask();
         _world = null; _worldSavedSeq = -1;
@@ -345,7 +354,9 @@ public sealed partial class MainWindow
 
     internal async Task LeaveLiveAsync(LiveProject live, bool close)
     {
-        if (InWorld && _live == live) { await LeaveWorldAsync(live); return; }
+        if (_live != live) return;
+        if (InWorld) { await LeaveWorldAsync(live); return; }
+        _leavingLive = live;
         try
         {
             if (close) await live.CloseAsync();
@@ -409,8 +420,24 @@ public sealed partial class MainWindow
 
     // --- Every UI tick (10 Hz) -------------------------------------------------------------------------
 
+    private void UpdateConnectionWarning(EditorDocument document)
+    {
+        var warning = _editSafety.Warning(document, _live?.State);
+        if (warning == _warningState) return;
+        _warningState = warning;
+        if (warning is null) { ConnectionWarning.IsOpen = false; return; }
+        bool ended = warning == LiveState.Ended;
+        ConnectionWarning.IsClosable = ended;
+        ConnectionWarning.Title = ended ? Loc.T("Live session ended") : Loc.T("Connection lost, reconnecting…");
+        ConnectionWarning.Message = ended
+            ? Loc.T("Edits here are no longer shared. Save a file before rejoining.")
+            : Loc.T("Your edits may not have reached the session. You can save a local file while waiting.");
+        ConnectionWarning.IsOpen = true;
+    }
+
     private void TickLive(StudioSession s, ViewportController v)
     {
+        UpdateConnectionWarning(s.Document);
         if (_live is not { } live) { if (_liveDirty) UpdateLivePanel(); return; }
         if (live.State == LiveState.Ended) { DetachLive(live); return; }
         // Locks follow the selection.
@@ -465,7 +492,7 @@ public sealed partial class MainWindow
 
     // --- The Live tab and the title bar ------------------------------------------------------------
 
-    private void UpdateLivePanel(bool force = false)
+    internal void UpdateLivePanel(bool force = false)
     {
         if (!_liveDirty && !force) return;
         _liveDirty = false;

@@ -80,7 +80,8 @@ internal sealed class StudioSettings
     public bool ShowDoorIcons { get; set; } = true;
     // Open77 world resource folder last exported to, per project id.
     public Dictionary<string, string> Open77Resources { get; set; } = [];
-    // Cloud project each world saves to, per account ("<account>/<project id>", both "N" guids).
+    public string? CollabUrl { get; set; }
+    // Cloud project each world saves to, per service and account.
     public Dictionary<string, Guid> CloudProjects { get; set; } = [];
     // The last collaboration session entered (the join dialog offers it again).
     public string? LastSessionCode { get; set; }
@@ -120,14 +121,17 @@ internal sealed class StudioSettings
         Save();
     }
 
+    // Tab edits the mesh and M moves to a folder, as in Blender; fly / walk has no key; the radial menu is on the key
+    // left of 1 (ShortcutKeys.Radial); Note on N; Isolate unbound (Shift + Hide keeps isolating).
     public static readonly IReadOnlyList<(string Action, string Label, string Key)> DefaultShortcuts =
     [
         ("Select", "Select tool", "Number1"), ("Move", "Move tool", "Number2"), ("Rotate", "Rotate tool", "Number3"),
-        ("Scale", "Scale tool", "Number4"), ("Place", "Place tool", "Number5"), ("Road", "Roads tool", "Number6"), ("Element", "Elements tool (lights, effects, sounds, decals)", "Number7"), ("Traffic", "Traffic paths tool", "Number8"), ("Elevator", "Elevators tool", "Number9"), ("Terrain", "Terrain tool (sculpt and paint the ground)", "Number0"), ("Focus", "Focus selection", "F"),
-        ("Delete", "Delete selection", "Delete"), ("Drop", "Drop to ground", "End"), ("ToggleWalk", "Switch fly / walk", "Tab"),
+        ("Scale", "Scale tool", "Number4"), ("Place", "Place tool", "Number5"), ("Road", "Roads tool", "Number6"), ("Element", "Elements tool (lights, effects, sounds, decals)", "Number7"), ("Traffic", "Traffic paths tool", "Number8"), ("Elevator", "Elevators tool", "Number9"), ("Terrain", "Terrain tool (sculpt and paint the ground)", "Number0"), ("Note", "Notes", "N"), ("Focus", "Focus selection", "F"),
+        ("Delete", "Delete selection", "Delete"), ("Drop", "Drop to ground", "End"), ("ToggleWalk", "Switch fly / walk", "None"),
         ("Deselect", "Deselect / cancel", "Escape"), ("Finish", "Finish drawing a road", "Enter"),
         ("Hide", "Hide selection (Shift: isolate it, Alt: show everything)", "H"), ("Lock", "Lock / unlock selection (Alt: unlock everything)", "L"),
-        ("Radial", "Radial menu of shortcuts (hold it over the 3D view)", "R"), ("MeshEdit", "Edit the selected mesh (openings, vertices, faces, UVs)", "M")
+        ("Radial", "Radial menu of shortcuts (hold it over the 3D view)", ShortcutKeys.Radial()), ("MeshEdit", "Edit the selected mesh (openings, vertices, faces, UVs)", "Tab"),
+        ("MoveToFolder", "Move the selection to a folder", "M"), ("Isolate", "Isolate selection (on / off)", "None")
     ];
 
     public string KeyFor(string action) => Shortcuts.TryGetValue(action, out var key) ? key : DefaultShortcuts.First(d => d.Action == action).Key;
@@ -151,7 +155,9 @@ internal sealed class StudioSettings
         return fresh;
     }
 
-    public void Save()
+    public void Save() => TrySave();
+
+    public bool TrySave()
     {
         try
         {
@@ -159,7 +165,8 @@ internal sealed class StudioSettings
             var temporary = FilePath + ".tmp";
             File.WriteAllText(temporary, JsonSerializer.Serialize(this, Options));
             File.Move(temporary, FilePath, true);
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
     }
 }

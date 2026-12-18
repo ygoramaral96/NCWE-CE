@@ -16,19 +16,62 @@ namespace NCWE.Studio;
 // itself never does. Each world remembers the cloud project it saves to (per account).
 public sealed partial class MainWindow
 {
-    // The service: collab.open77.dev, or NCWE_COLLAB_URL (a local server while developing).
-    internal static readonly Uri CollabService = ResolveCollabService();
+    // Keep the running client and live session on the same service until restart.
+    private readonly string? _collabOverride = Environment.GetEnvironmentVariable("NCWE_COLLAB_URL");
+    private readonly Uri CollabService;
 
-    // A developer token for a local server only (dev:<name>@<namespace>, the servers' dev mode).
-    internal static string? CollabDevToken =>
-        CollabService.IsLoopback && Environment.GetEnvironmentVariable("NCWE_COLLAB_DEV_TOKEN") is { Length: > 0 } token ? token : null;
+    private string? CollabDevToken =>
+        CloudServer.IsLocal(CollabService) && Environment.GetEnvironmentVariable("NCWE_COLLAB_DEV_TOKEN") is { Length: > 0 } token ? token : null;
 
-    private static Uri ResolveCollabService()
+    private async void OnCloudServer(object sender, RoutedEventArgs e)
     {
-        if (Uri.TryCreate(Environment.GetEnvironmentVariable("NCWE_COLLAB_URL"), UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)))
-            return new(uri.GetLeftPart(UriPartial.Path).TrimEnd('/') + "/");
-        return new(CollabProtocol.DefaultService);
+        var panel = new StackPanel { Spacing = 12, Width = 400 };
+        void Note(string text) => panel.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
+        Note(Loc.F("Current server: {0}", CollabService.AbsoluteUri));
+        if (CloudServer.Parse(_collabOverride) is not null)
+            Note(Loc.T("NCWE_COLLAB_URL overrides your choice until you remove it and restart Studio."));
+        Note(Loc.T("Only choose a server you trust. It receives your Open//77 account token and cloud data. Changes take effect after restarting Studio."));
+        var box = new TextBox
+        {
+            Header = Loc.T("Server address"), Text = CloudServer.Parse(_settings.CollabUrl)?.AbsoluteUri ?? "",
+            PlaceholderText = CollabProtocol.DefaultService
+        };
+        panel.Children.Add(box);
+        var reset = new Button { Content = Loc.T("Reset to official server") };
+        reset.Click += (_, _) => box.Text = "";
+        panel.Children.Add(reset);
+        var preview = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(preview);
+        var trust = new CheckBox { Content = Loc.T("I trust this server with my account token") };
+        panel.Children.Add(trust);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = Loc.T("Cloud server"), Content = panel,
+            PrimaryButtonText = Loc.T("Save"), CloseButtonText = Loc.T("Cancel")
+        };
+        void Validate()
+        {
+            var server = CloudServer.Parse(box.Text);
+            bool valid = server is not null || string.IsNullOrWhiteSpace(box.Text);
+            bool custom = server is not null && server.AbsoluteUri != CollabProtocol.DefaultService;
+            preview.Text = valid ? Loc.F("Selected server: {0}", server?.AbsoluteUri ?? CollabProtocol.DefaultService)
+                : Loc.T("Use HTTPS (HTTP only on loopback), without credentials, query or fragment.");
+            trust.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+            dialog.IsPrimaryButtonEnabled = valid && (!custom || trust.IsChecked == true);
+        }
+        box.TextChanged += (_, _) => { trust.IsChecked = false; Validate(); };
+        trust.Click += (_, _) => Validate();
+        Validate();
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var previous = _settings.CollabUrl;
+            _settings.CollabUrl = CloudServer.Parse(box.Text)?.AbsoluteUri;
+            if (_settings.TrySave()) return;
+            _settings.CollabUrl = previous;
+            preview.Text = Loc.T("Could not save Studio settings.");
+            args.Cancel = true;
+        };
+        await dialog.ShowAsync();
     }
 
     private CollabClient? _collab;
@@ -80,7 +123,8 @@ public sealed partial class MainWindow
 
     private async Task<MeResponse> MeAsync(CollabClient client) => _me ??= await client.MeAsync();
 
-    private static string CloudKey(MeResponse me, ProjectData project) => $"{me.Account.AccountId:N}/{project.Id:N}";
+    private string CloudKey(MeResponse me, ProjectData project) =>
+        CloudServer.ProjectKey(CollabService, me.Account.AccountId, project.Id);
 
     private bool CloudLinked => Session is { } s && s.ProjectPath is null && _cloudProjectOf == s.Document.Project.Id && (_account is not null || CollabDevToken is not null);
 
@@ -126,8 +170,39 @@ public sealed partial class MainWindow
 
     // --- Save -------------------------------------------------------------------------------------
 
-    private async void OnSaveToCloud(object sender, RoutedEventArgs e)
+    private readonly EditSafety _editSafety = new();
+
+    private async Task<SaveChoice> AskCloudConflict(SaveRisk risk, CloudProjectInfo cloud)
     {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = Loc.F("Check “{0}” before saving", cloud.Name),
+            Content = new TextBlock
+            {
+                MaxWidth = 460, TextWrapping = TextWrapping.Wrap,
+                Text = risk switch
+                {
+                    SaveRisk.Live => Loc.T("People are editing this world live. Save a file before opening the shared world to join them."),
+                    SaveRisk.Stale => Loc.F("The cloud version has changed. Saving this copy would replace version {0} as the latest without merging its changes.", cloud.LatestVersion),
+                    _ => Loc.F("This copy has no known cloud version. Saving it could replace changes in version {0}.", cloud.LatestVersion)
+                }
+            },
+            PrimaryButtonText = Loc.T("Save as file"),
+            SecondaryButtonText = risk == SaveRisk.Live ? "" : Loc.T("Save to cloud anyway"),
+            CloseButtonText = Loc.T("Cancel"), DefaultButton = ContentDialogButton.Close
+        };
+        return (await dialog.ShowAsync()) switch
+        {
+            ContentDialogResult.Primary => SaveChoice.Local,
+            ContentDialogResult.Secondary => SaveChoice.Upload,
+            _ => SaveChoice.Cancel
+        };
+    }
+
+    internal async void OnSaveToCloud(object sender, RoutedEventArgs e)
+    {
+        // The Assets mode's scratch document refuses project actions.
+        if (!RenderMenu.AssetsAllowsProjectAction(nameof(OnSaveToCloud))) return;
         if (InWorld) await SaveWorldAsync(automatic: false);   // a shared world: its session goes into it
         else await SaveToCloudAsync(note: null, interactive: true);
     }
@@ -136,12 +211,15 @@ public sealed partial class MainWindow
     internal async Task<CloudVersionInfo?> SaveToCloudAsync(string? note, bool interactive)
     {
         if (Session is not { } s || _cloudBusy) return null;
-        if (!await RequireAccountAsync(Loc.T("Saving to the cloud")) || Collab() is not { } client) return null;
+        var document = s.Document;
+        if (!await RequireAccountAsync(Loc.T("Saving to the cloud")) || _cloudBusy || Collab() is not { } client) return null;
         _cloudBusy = true;
         try
         {
             var me = await MeAsync(client);
-            var project = s.Document.Project;
+            bool Current() => Session == s && s.Document == document && client == _collab;
+            if (!Current()) return null;
+            var project = document.Project;
             string key = CloudKey(me, project);
             Guid? target = _settings.CloudProjects.TryGetValue(key, out var known) ? known : null;
             string cloudName = project.Name;
@@ -152,8 +230,23 @@ public sealed partial class MainWindow
             }
             s.Status = Loc.T("Packing the world for the cloud…");
             byte[] content = await Task.Run(() => Packager.Pack(project));
+            if (!Current()) return null;
+            if (target is { } id)
+            {
+                var choice = await _editSafety.CheckAsync(client, document, key, id, interactive ? AskCloudConflict : null);
+                if (!Current()) return null;
+                if (choice == SaveChoice.Create) target = null;
+                else if (choice != SaveChoice.Upload)
+                {
+                    s.Status = Loc.T("Not saved to the cloud.");
+                    if (!interactive) s.Error = Loc.T("Check the cloud version with File > Save to the cloud before saving.");
+                    if (choice == SaveChoice.Local) await SaveAs();
+                    return null;
+                }
+            }
             s.Status = Loc.F("Uploading {0} to your cloud…", Size(content.Length));
             target ??= (await client.CreateProjectAsync(cloudName)).Id;
+            if (!Current()) return null;
             CloudVersionInfo version;
             try { version = await client.UploadVersionAsync(target.Value, content, note, ProjectPackage.ContentType); }
             catch (CollabApiException missing) when (missing.Status == 404)
@@ -162,6 +255,8 @@ public sealed partial class MainWindow
                 target = (await client.CreateProjectAsync(cloudName)).Id;
                 version = await client.UploadVersionAsync(target.Value, content, note, ProjectPackage.ContentType);
             }
+            if (!Current()) return null;
+            _editSafety.Remember(document, key, target.Value, version.Version);
             _settings.CloudProjects[key] = target.Value; _settings.Save();
             _me = null;   // the usage changed
             _cloudProjectOf = project.Id;
@@ -211,7 +306,12 @@ public sealed partial class MainWindow
 
     // --- Open ---------------------------------------------------------------------------------------
 
-    private async void OnOpenFromCloud(object sender, RoutedEventArgs e) => await OpenFromCloudAsync();
+    private async void OnOpenFromCloud(object sender, RoutedEventArgs e)
+    {
+        // The Assets mode's scratch document refuses project actions.
+        if (!RenderMenu.AssetsAllowsProjectAction(nameof(OnOpenFromCloud))) return;
+        await OpenFromCloudAsync();
+    }
 
     internal async Task OpenFromCloudAsync()
     {
@@ -236,8 +336,9 @@ public sealed partial class MainWindow
             s.Status = Loc.F("Downloading “{0}”…", info.Name);
             var (downloaded, content) = await client.DownloadVersionAsync(info.Id, version);
             var project = await Task.Run(() => Packager.Unpack(content));
-            if (!await s.OpenProjectDataAsync(project, Loc.F("Opened “{0}” from your cloud (version {1}).", info.Name, downloaded.Version))) return false;
             var me = await MeAsync(client);
+            if (!await s.OpenProjectDataAsync(project, Loc.F("Opened “{0}” from your cloud (version {1}).", info.Name, downloaded.Version))) return false;
+            _editSafety.Remember(s.Document, CloudKey(me, project), info.Id, downloaded.Version);
             _settings.CloudProjects[CloudKey(me, project)] = info.Id; _settings.Save();
             _cloudProjectOf = project.Id;
             UpdateProjectPanel(); _entitiesDirty = true;
@@ -349,7 +450,8 @@ public sealed partial class MainWindow
                 }
                 await client.DeleteProjectAsync(p.Id);
                 projects.Remove(p);
-                foreach (var key in _settings.CloudProjects.Where(m => m.Value == p.Id).Select(m => m.Key).ToArray()) _settings.CloudProjects.Remove(key);
+                foreach (var (key, id) in _settings.CloudProjects.ToArray())
+                    if (id == p.Id && CloudServer.MatchesService(CollabService, key)) _settings.CloudProjects.Remove(key);
                 _settings.Save(); _me = null;
                 deleteFlyout.Hide(); Fill();
             }

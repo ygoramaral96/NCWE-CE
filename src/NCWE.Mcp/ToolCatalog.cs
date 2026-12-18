@@ -348,6 +348,13 @@ internal sealed partial class ToolCatalog
             Forward("api.transform"));
         Add("duplicate_objects", "Duplicate", "Copies objects (game or project) as new project objects, optionally offset.",
             """{"type":"object","properties":{"ids":@Ids,"offset":@Vec},"required":["ids"]}""", Forward("api.duplicate"));
+        Add("list_deleted", "Deleted game objects", "List game objects hidden by project deletions, including unloaded sectors. Filter by part of a sector path or hash, node type or name. Returns up to limit (default 200, maximum 2000) and the total matching count.",
+            """{"type":"object","properties":{"sector":{"type":"string"},"type":{"type":"string"},"name":{"type":"string"},"limit":{"type":"integer"}}}""",
+            Forward("api.deleted"), readOnly: true, idempotent: true);
+        Add("undelete", "Undelete game objects", "Restore ids from list_deleted in one undo step, keeping other edits. Reports restored, not_deleted, not_found or replaced per id. For replaced objects see restore_original with the replaced_by id.",
+            """{"type":"object","properties":{"ids":@Ids},"required":["ids"]}""", Forward("api.undelete"), idempotent: true);
+        Add("restore_original", "Restore original game objects", "Discard all edits to the specified game objects and remove their project replacements. Linked objects and originals sharing a replacement are restored together. One undo step.",
+            """{"type":"object","properties":{"ids":@Ids},"required":["ids"]}""", Forward("api.restore"), destructive: true);
         Add("delete_objects", "Delete", "Deletes objects (one undo step): project objects are removed, game objects are hidden by the exported mod. The collision and occluders placed exactly at a deleted mesh go with it.",
             """{"type":"object","properties":{"ids":@Ids},"required":["ids"]}""", Forward("api.delete"), destructive: true);
         Add("clear_area", "Clear an area", "Deletes every editable object in a sphere or box matching the filters (one undo step). Use dry_run:true first to see what would go. Remember occluders when you remove buildings.",
@@ -399,12 +406,13 @@ internal sealed partial class ToolCatalog
             """{"type":"object","properties":{}}""", Forward("api.elevators.list"), readOnly: true, idempotent: true);
 
         // Prefabs
-        Add("prefab_save", "Save a prefab", "Saves objects (meshes, elements, entities, collisions) relative to a pivot (default: their footprint centre at the lowest point) as a named prefab, reusable in any project and session.",
-            """{"type":"object","properties":{"name":{"type":"string"},"ids":@Ids,"pivot":@Vec,"description":{"type":"string"}},"required":["name","ids"]}""", PrefabSaveAsync);
-        Add("prefab_place", "Place a prefab", "Places a saved prefab at a position with a yaw (one undo step); ground:true puts its pivot on the surface below.",
+        Add("prefab_save", "Save a prefab", "Saves objects (meshes, elements, entities, collisions) relative to a pivot (default: their footprint centre at the lowest point) as a named prefab, reusable in any project and session. folder (or a name with a folder, e.g. 07_furniture/counter_intelligence/mt_ci_desk) saves it in that subfolder of the library, created when missing; a bare name with no folder replaces the prefab of that name where it is, else saves at the root.",
+            """{"type":"object","properties":{"name":{"type":"string"},"folder":{"type":"string","description":"A subfolder of the prefab library, e.g. 07_furniture/counter_intelligence"},"ids":@Ids,"pivot":@Vec,"description":{"type":"string"}},"required":["name","ids"]}""", PrefabSaveAsync);
+        Add("prefab_place", "Place a prefab", "Places a saved prefab at a position with a yaw (one undo step); ground:true puts its pivot on the surface below. name: the prefab's path from prefab_list (folder/name, e.g. 07_furniture/counter_intelligence/mt_ci_desk), or a bare name when one prefab alone has it.",
             """{"type":"object","properties":{"name":{"type":"string"},"position":@Vec,"rotation":@Rot,"yaw":{"type":"number"},"ground":{"type":"boolean"}},"required":["name","position"]}""", PrefabPlaceAsync);
-        Add("prefab_list", "List prefabs", "Saved prefabs with their descriptions and contents.", """{"type":"object","properties":{}}""", (_, _) => Task.FromResult(ToolResult.Json(PrefabList())), readOnly: true, idempotent: true);
-        Add("prefab_delete", "Delete a prefab", "Deletes a saved prefab file.", """{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}""", PrefabDeleteAsync, destructive: true);
+        Add("prefab_list", "List prefabs", "Saved prefabs with their descriptions and contents, the subfolders of the prefab library included. Each prefab gives its folder and its path (folder/name: the name prefab_place and prefab_delete take); folders lists the subfolders. folder: only that folder and the folders inside it.",
+            """{"type":"object","properties":{"folder":{"type":"string","description":"A folder of the prefab library, e.g. 07_furniture or 07_furniture/counter_intelligence"}}}""", (a, _) => Task.FromResult(ToolResult.Json(PrefabList(a))), readOnly: true, idempotent: true);
+        Add("prefab_delete", "Delete a prefab", "Deletes a saved prefab file. name: the prefab's path from prefab_list (folder/name, e.g. 07_furniture/counter_intelligence/mt_ci_desk), or a bare name when one prefab alone has it.", """{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}""", PrefabDeleteAsync, destructive: true);
 
         // Project
         Add("undo", "Undo", "Undoes the last edits (each tool call that changed the world is one step).", """{"type":"object","properties":{"steps":{"type":"integer"}}}""", Forward("api.undo"));

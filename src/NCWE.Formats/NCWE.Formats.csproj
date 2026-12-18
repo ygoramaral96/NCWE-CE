@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <InternalsVisibleTo Include="TerrainExport" />
     <EmbeddedResource Include="Puppets/NativeInteractionScenes.json" />
     <ProjectReference Include="../NCWE.Core/NCWE.Core.csproj" />
     <PackageReference Include="WolvenKit.Modkit" Version="9.1.1-ncwe25.2" ExcludeAssets="contentFiles" />
@@ -21,5 +22,9 @@
          it rebuilds the mesh from collision inside the zones that ask for it. -->
     <PackageReference Include="DotRecast.Recast" Version="2026.3.1" />
     <Content Include="$(NuGetPackageRoot)wolvenkit.core/9.1.1-ncwe25.2/content/wwtools.dll" Link="wwtools.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Studio reads Formats' internal members (material captures, sector reading). -->
+    <InternalsVisibleTo Include="NCWE.Studio" />
   </ItemGroup>
 </Project>

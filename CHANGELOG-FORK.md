@@ -4,6 +4,39 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-18 — PRs abertos do Open2077 (render do jogo, nuvem, restauração, plantas)
+
+Trazidos os 5 PRs que estavam abertos no Open2077/NCWE-CE (ainda não aceitos por eles), cada um num merge separado.
+
+### Novo
+
+- **Render parecido com o jogo** (Open2077#6, de Dyoreki): modo "Game render" ao lado do sombreamento do Studio, com
+  sol e sombras do jogo, névoa, GI, reflexos, AO, bloom e luzes nas unidades e formas do jogo; cada efeito tem chave
+  própria no menu Effects. Traz ainda a Library na parte de baixo, a folha de materiais (multilayer com microblends),
+  configurações completas de luz com alças no 3D, Repeat (linha, grade, círculo), janela de Preferences e correções.
+- **Servidor de nuvem escolhido pelo usuário** (Open2077#2): File → Cloud server…, com confirmação de confiança.
+- **Aviso antes de sobrescrever edição mais nova na nuvem** e quando a edição ao vivo cai (Open2077#3).
+- **MCP `list_deleted`, `undelete` e `restore_original`** (Open2077#4): achar e devolver objetos do jogo apagados.
+
+### Corrigido
+
+- Plantas do terreno: a busca fica só nas células editadas (antes pegava todos os setores entre duas edições) e
+  setores com access point antigo não derrubam mais o export (Open2077#5). A limpeza de plantas usa a mesma busca.
+- Leitura de plantas no export: erro de tipo num campo da própria folhagem continua fatal. O #6 passou a ignorar
+  qualquer tipo errado ao ler setores; para as plantas, que são copiadas no export, isso copiaria um nó com dado faltando.
+
+### Atenção
+
+- O painel de luz do #6 e os campos de luz do fork (#9) gravam os mesmos campos por caminhos diferentes: numa luz
+  ajustada pelo painel do #6, ele vale por cima; nas outras, valem os campos do fork.
+- Luz ajustada pelo painel do #6 guarda as configurações no campo de aparência do `.ncwe`: o Studio oficial não as entende.
+
+### Provado
+
+- Build Release: 0 erros. Testes dos PRs: CloudServer 35/35, EditSafety 22/22, NCWE.Tests e TerrainExport 8/8.
+- Provas do fork com os arquivos do jogo: limpeza de plantas 27/27, campos de luz ok.
+- Não aberto no Studio nem testado no jogo ainda.
+
 ## 2026-12-18 — Limpeza de plantas e campos de luz no export
 
 ### Novo

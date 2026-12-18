@@ -206,12 +206,21 @@ How it works (`src/NCWE.Studio/Localization/Loc.cs`):
 
 Both require an **Open//77 account**. Editing never does: without an account the editor works as before, with project files on your PC. Using a cloud or collaboration command while signed out first asks you to sign in. Signing in happens on open2077.net in your browser, and NCWE never sees your password.
 
+**Choosing a server**
+
+Open **File ▸ Cloud server…** to see the current server for cloud saves and live collaboration. The default is `https://collab.open77.dev/`. **Only choose a server you trust. It receives your Open//77 account token and cloud data.** Check the selected address, confirm trust and save. Use HTTPS without embedded credentials, a query or a fragment. Local development also allows HTTP on localhost or a loopback IP address.
+
+Restart Studio to apply a change. **Reset to official server** clears the saved address when you save. A valid `NCWE_COLLAB_URL` environment variable takes priority over the saved address and the default. Remove it and restart to use your saved choice. Each server has its own cloud project links.
+
 **Cloud saves**
 - **File ▸ Save to the cloud** (Ctrl+Shift+S) saves the world as a new version of a project in your cloud. The first save asks for its name.
 - A world opened from the cloud has no file on your PC. **Ctrl+S** then saves a new version to the cloud. **Save project as…** still writes a local file.
+- Before saving to an existing cloud project, Studio checks its latest version. If it changed or you reopened a local file whose cloud version is unknown, choose **Save as file**, **Cancel**, or **Save to cloud anyway**. Saving anyway makes your copy the latest without merging changes. If people are editing the world live, save a file and open the shared world to join them.
 - **File ▸ Open from the cloud…** lists your worlds, your usage and each world's versions. You can rename and delete worlds there.
 - Each account has 10 MB and up to 20 worlds. Each world keeps its last 10 versions: saving an eleventh drops the oldest, and that version does not count against the space.
 - The custom meshes and sounds a world uses are saved with it. Opening the world on a PC that lacks them adds them to that PC's library.
+
+If a live connection drops, Studio warns you while it retries. The warning clears when you reconnect. If the session ends unexpectedly, save a local file before rejoining so you keep edits that may never have reached the session.
 
 **Shared worlds** (the **Collaborate** menu, the **Live** tab)
 - **Share this world…** puts the world you are editing in your cloud and gives you an invite code. People who enter it with **Join a shared world…** find the world among theirs, whenever they like.
