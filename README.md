@@ -14,8 +14,25 @@ The dedicated Population workspace places native NPCs and workspots, edits commu
 
 ---
 
+## About this fork
+
+[![build](https://github.com/ygoramaral96/NCWE-CE/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/ygoramaral96/NCWE-CE/actions/workflows/build.yml)
+
+This is a fork of [Open2077/NCWE-CE](https://github.com/Open2077/NCWE-CE), following its NCWE Studio 1.0.0 source (game 2.5). It adds improvements that are meant to go back upstream as pull requests once they are proven in game.
+
+| Change | State |
+| --- | --- |
+| One `dotnet build` compiles everything from a clean clone, the native gizmo bridge included (`native/ncwe-gizmo.targets`); CI builds every push | Done |
+| `global.json` accepts later .NET 10 SDK feature bands (`rollForward: latestFeature`) | Done |
+| Lights: export the settings the editor does not write yet (light unit, spot capsule, light channels, GI scale) | Planned |
+
+`rea/ncwe-1.0.0/` holds NCWE Studio 1.0.0 decompiled with ILSpy, made before its source was published. It is a reference only and is not part of the build; see its [README](rea/ncwe-1.0.0/README.md).
+
+---
+
 ## Contents
 
+- [About this fork](#about-this-fork)
 - [Highlights](#highlights)
 - [Export targets](#export-targets)
 - [Requirements](#requirements)
@@ -100,7 +117,7 @@ Changes to vanilla placements are *guarded*: they apply only when the source dat
 | --- | --- |
 | **OS** | Windows 10/11 x64, Direct3D 11 hardware GPU |
 | **Game** | Cyberpunk 2077 **2.5** (2.31 projects open moved to it) |
-| **To build** | [.NET SDK 10.0.302](https://dotnet.microsoft.com/download/dotnet/10.0) (pinned in `global.json`), Visual Studio 2022 Build Tools with the MSVC C++ workload, a Windows SDK, and CMake (bundled with Visual Studio) |
+| **To build** | [.NET SDK 10.0.302 or a later 10.0 feature band](https://dotnet.microsoft.com/download/dotnet/10.0) (`global.json`), Visual Studio 2022 (or its Build Tools) with the **Desktop development with C++** workload, which brings the MSVC compiler, a Windows SDK and CMake. `dotnet build` finds CMake on `PATH` or through Visual Studio |
 | **To run exports** | [ArchiveXL 1.28.0, Open77 build](https://github.com/Open2077/archive-xl/releases) (`v1.28.0-open77.1` or later: the official 1.28.0 crashes on deleted cooked objects and cannot remove their collision), plus its requirements |
 
 The first restore downloads NuGet packages and native sources, so it needs internet access. WolvenKit for 2.5 comes from `vendor/wolvenkit/feed`. Oodle is loaded from your game installation (`bin/x64/oo2ext_7_win64.dll`) and is never copied or redistributed.
@@ -110,11 +127,9 @@ The first restore downloads NuGet packages and native sources, so it needs inter
 ## Getting started
 
 ```powershell
-git clone https://github.com/Open2077/NCWE-CE.git
+git clone https://github.com/ygoramaral96/NCWE-CE.git
 cd NCWE-CE
-cmake -S native -B .local/native -A x64          # native bridge (from a Visual Studio developer prompt)
-cmake --build .local/native --config Release
-dotnet build NCWE.slnx -c Release
+dotnet build NCWE.slnx -c Release               # also builds the native gizmo bridge (native/) with CMake
 ```
 
 Then start the editor: `src\NCWE.Studio\bin\Release\net10.0-windows10.0.22621.0\win-x64\NCWE.Studio.exe`.
@@ -267,7 +282,9 @@ src/
   NCWE.Mcp       MCP server for AI agents (stdio JSON-RPC to the Studio pipe)
   NCWE.Collab    Collaboration contract: REST payloads, live messages, reference client
   NCWE.Editor    Legacy ImGui viewer, kept for mesh inspection
-native/          Native gizmo bridge (ImGui + ImGuizmo, built with CMake)
+native/          Native gizmo bridge (ImGui + ImGuizmo); ncwe-gizmo.targets builds it during dotnet build
+rea/ncwe-1.0.0/  NCWE Studio 1.0.0 decompiled, reference only (not built)
+.github/         CI: clean build on windows-2022
 docs/licenses/   Third-party license texts
 ```
 
