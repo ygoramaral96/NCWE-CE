@@ -32,7 +32,7 @@ public sealed partial class EditorDocument
         {
             // A whole node keeps every property of the game's; an instance becomes a mesh node of its own.
             Template = instance ? null : original.Source,
-            Replaces = [id], Occluder = instance ? null : original.Occluder,
+            Replaces = [id], Occluder = instance ? null : original.Occluder, Physics = original.Physics,
             // The game's streaming distance (the copy would otherwise get one from its size).
             StreamingDistance = original.MaxStreamingDistance is > 0 and <= AuthoredPlacement.MaxStreamingDistance ? original.MaxStreamingDistance : null,
             MeshEdit = new MeshEditDefinition(copyId, item.Name, original.Mesh!)

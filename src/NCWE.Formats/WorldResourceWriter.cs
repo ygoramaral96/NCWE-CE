@@ -110,9 +110,17 @@ public static class WorldResourceWriter
                 {
                     t = item.Transform.Validated();
                     // A copy of a game mesh node keeps every property; a new mesh starts from defaults.
-                    node = entry.Template is worldMeshNode copied ? copied : new worldStaticMeshNode { Mesh = reference, MeshAppearance = item.Mesh.Appearance };
+                    // A copy of a game destructible node takes the project's physics settings; a copy of another mesh node made
+                    // destructible becomes a destructible node of its own.
+                    node = entry.Template switch
+                    {
+                        worldInstancedDestructibleMeshNode destructible when item.Physics is { } own => DestructibleNodes.Apply(destructible, own),
+                        worldMeshNode copied when item.Physics is null || copied is worldInstancedDestructibleMeshNode => copied,
+                        _ => item.Physics is { } physics ? DestructibleNodes.Create(reference, item.Mesh.Appearance, physics)
+                            : new worldStaticMeshNode { Mesh = reference, MeshAppearance = item.Mesh.Appearance }
+                    };
                     // A copy wearing project materials draws its mesh's variant (MaterialPaths).
-                    if (entry.Template is worldMeshNode { } dressed && (MaterialPaths.IsMaterialPath(item.Mesh.Path) || NCWE.Core.MeshEditing.MeshEdits.IsEditedPath(item.Mesh.Path))) dressed.Mesh = reference;
+                    if (entry.Template is worldMeshNode { } dressed && ReferenceEquals(dressed, node) && (MaterialPaths.IsMaterialPath(item.Mesh.Path) || NCWE.Core.MeshEditing.MeshEdits.IsEditedPath(item.Mesh.Path))) dressed.Mesh = reference;
                     node.DebugName = item.Name;
                     if (node is worldMeshNode meshNode && item.Occluder is { } occluder)
                     {
@@ -331,7 +339,10 @@ public static class WorldResourceWriter
                     throw new InvalidDataException("Generated sector lost node definitions or placement data.");
                 var identity = new ResourceIdentity(1, original.Path, "roundtrip");
                 var before = SectorReader.Convert(expected, identity, _ => null); var after = SectorReader.Convert(actual, identity, _ => null);
-                if (!before.Placements.SequenceEqual(after.Placements)) throw new InvalidDataException("Generated sector placements changed during serialization.");
+                // Instance offsets are an array (compared by reference by the record's equality): compare them by value.
+                static SourcePlacement NoOffsets(SourcePlacement p) => p with { InstanceOffsets = [] };
+                if (before.Placements.Length != after.Placements.Length || before.Placements.Zip(after.Placements).Any(p => NoOffsets(p.First) != NoOffsets(p.Second)
+                    || !(p.First.InstanceOffsets.IsDefaultOrEmpty ? [] : p.First.InstanceOffsets).SequenceEqual(p.Second.InstanceOffsets.IsDefaultOrEmpty ? [] : p.Second.InstanceOffsets))) throw new InvalidDataException("Generated sector placements changed during serialization.");
                 if (before.CollisionActors.Length != after.CollisionActors.Length || before.CollisionActors.Zip(after.CollisionActors).Any(p => p.First.Shapes.Length != p.Second.Shapes.Length || Vector3.Distance(p.First.Transform.Position, p.Second.Transform.Position) > .01f))
                     throw new InvalidDataException("Generated collision changed during serialization.");
             }

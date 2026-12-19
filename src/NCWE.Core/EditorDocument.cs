@@ -557,7 +557,7 @@ public sealed partial class EditorDocument
         {
             if (item.Mesh.Hash == 0 || string.IsNullOrWhiteSpace(item.Mesh.Path)) throw new InvalidDataException("An added object requires a resource reference.");
             if (!item.Id.StartsWith("a:", StringComparison.Ordinal) || changes.Added.ContainsKey(item.Id)) throw new InvalidOperationException("An added object needs a new a: identity.");
-            var validated = item with { Transform = item.Transform.Validated(), Occluder = item.Occluder?.Validated(), StreamingDistance = ValidStreamingDistance(item.StreamingDistance) };
+            var validated = item with { Transform = item.Transform.Validated(), Occluder = item.Occluder?.Validated(), Physics = item.Physics?.Validated(), StreamingDistance = ValidStreamingDistance(item.StreamingDistance) };
             changes = changes with { Added = changes.Added.Add(validated.Id, validated) }; created.Add(validated.Id);
         }
         foreach (var element in elements)
@@ -589,7 +589,8 @@ public sealed partial class EditorDocument
     public string Duplicate(string id)
     {
         var item = RequireEditable(id);
-        return Add(item.Mesh ?? throw new InvalidOperationException("Object has no mesh."), item.Transform, item.Name + " copy");
+        if (item.Mesh is null) throw new InvalidOperationException("Object has no mesh.");
+        return DuplicateMany([id]).Single();
     }
 
     public void Delete(string id)
@@ -677,9 +678,9 @@ public sealed partial class EditorDocument
             {
                 string id = "a:" + Guid.NewGuid().ToString("N");
                 // It wears the same project materials.
-                // It keeps the streaming distance and occlusion settings of its original.
-                added = added.Add(id, new(id, name, item.Mesh, item.Transform.Validated())
-                    { Materials = item.Materials, StreamingDistance = item.Added?.StreamingDistance, Occluder = item.Occluder, MeshEdit = item.Added?.MeshEdit,
+                // It keeps the streaming distance, occlusion settings and destructible physics (a game node's values) of its original.
+                added = added.Add(id, new(id, name, item.Mesh, item.CopyTransform.Validated())
+                    { Materials = item.Materials, StreamingDistance = item.Added?.StreamingDistance, Occluder = item.Occluder, MeshEdit = item.Added?.MeshEdit, Physics = item.Physics,
                       NodeReference = item.Added?.NodeReference.Length > 0 ? NodeReferences.Generated(Project.Id, id, name) : "" });
                 created.Add(id);
             }
@@ -1192,6 +1193,7 @@ public sealed partial class EditorDocument
                 throw new InvalidDataException("Authored object has an invalid identity or mesh.");
             _ = added.Transform.Validated();
             _ = added.Occluder?.Validated();
+            _ = added.Physics?.Validated();
             if (added.Template is { } template && (!project.Sources.TryGetValue(template.Sector.Hash, out var source) || source != template.Sector))
                 throw new InvalidDataException("A copied mesh node has no source baseline.");
             foreach (var replaced in added.Replaces.IsDefault ? [] : added.Replaces)
