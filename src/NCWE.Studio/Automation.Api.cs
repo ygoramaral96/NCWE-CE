@@ -570,6 +570,7 @@ internal sealed partial class Automation
             attached_to = o.AuthoredCollision?.AttachedTo,
             occlusion = detail ? o.Occluder : null,
             // Project meshes: the chosen streaming distance (null: automatic) and the automatic one.
+            physics = detail && o.Added?.Physics is { } physics ? new { destructible = true, like = physics.Like } : null,
             streaming = detail && o.Added is { } added ? new { distance = added.StreamingDistance, automatic = bounds is { } sb ? R(NCWE.Formats.WorldResourceWriter.StreamingRange(sb, o.Transform.Position, null)) : (float?)null } : null,
             linked = detail ? new { collision = s.Document.CollisionOf(o.Id), occluders = s.Document.OccludersOf(o.Id), attached_collisions = s.Document.AttachedCollisions(o.Id), moves_with = s.Document.LinkedTo(o.Id) } : null,
             replaces = (o.Element?.Replaces ?? o.Added?.Replaces ?? o.AuthoredCollision?.Replaces) is { IsDefaultOrEmpty: false } replaced ? replaced : default(ImmutableArray<string>?)
@@ -1043,6 +1044,12 @@ internal sealed partial class Automation
                 var placement = new AuthoredPlacement(EditorDocument.NewObjectId(), name, mesh, transform);
                 if (Str(item, "occluder_type") is { } occluderType) placement = placement with { Occluder = new MeshOccluder(occluderType, Int(item, "autohide", 255)) };
                 if (OptFloat(item, "streaming_distance") is { } streaming) placement = placement with { StreamingDistance = streaming };
+                if (item.TryGetProperty("destructible", out var wantDestructible) && wantDestructible.ValueKind == JsonValueKind.True)
+                {
+                    var physics = new PropPhysics { Like = Str(item, "destructible_like") }.Validated();
+                    _ = NCWE.Formats.DestructibleNodes.TemplateFor(resource.Path, physics); // fails now, not at export
+                    placement = placement with { Physics = physics };
+                }
                 objects.Add(placement); order.Add(placement.Id);
                 // Placed meshes have no game collision of their own: a fitted box that follows them.
                 if (collision is "box" && facts is { } f2 && f2.Max.X > f2.Min.X)

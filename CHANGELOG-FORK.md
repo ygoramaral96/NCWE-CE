@@ -4,6 +4,14 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-19 — Props que reagem a soco (nó destrutível do jogo)
+
+- **Novo:** `AuthoredPlacement.Physics` (`PropPhysics`, opcional `Like`). O export grava o prop como `worldInstancedDestructibleMeshNode` com
+  todos os valores copiados do nó do jogo da mesma mesh (tabela embutida de 1926 meshes, lida dos setores). MCP `place_objects`:
+  `destructible: true` (+ `destructible_like`); `get_objects` mostra `physics`.
+- **Corrigido:** a verificação do export comparava `InstanceOffsets` por referência (falhava em nó com instâncias).
+- Sem caixa de colisão nesses props: a forma física vem da própria mesh.
+
 ## 2026-12-18 — PRs abertos do Open2077 (render do jogo, nuvem, restauração, plantas)
 
 Trazidos os 5 PRs que estavam abertos no Open2077/NCWE-CE (ainda não aceitos por eles), cada um num merge separado.

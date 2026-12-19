@@ -33,6 +33,24 @@ public sealed partial class GameArchiveIndex
         }
     }
 
+    // Diagnostic: placements of destructible mesh nodes in a sector (index, mesh path).
+    public IEnumerable<string> FindDestructibles(ulong sectorHash)
+    {
+        var entry = EntryOrNull(sectorHash) ?? throw new FileNotFoundException();
+        using var data = ExtractEntry(entry, default);
+        using var reader = new CR2WReader(data);
+        reader.ParsingError += SectorReader.TolerateSectorParsingError;
+        if (reader.ReadFile(out var file) != EFileReadErrorCodes.NoError || file is null) yield break;
+        using (file)
+        {
+            var sector = (worldStreamingSector)file.RootChunk;
+            var setups = (worldNodeDataBuffer)sector.NodeData.Buffer.Data!;
+            for (int i = 0; i < setups.Count; i++)
+                if (sector.Nodes[setups[i].NodeIndex()].Chunk is worldInstancedDestructibleMeshNode d)
+                    yield return $"{i}|{d.Mesh.DepotPath.GetResolvedText()}|{d.SimulationType}|destr={d.IsDestructible}|turn={d.TurnDynamicOnImpulse}|inactive={d.StartInactive}|preset={d.FilterData.Chunk?.Preset}|thr={d.DamageThreshold}|end={d.DamageEndurance}|fx={d.FracturingEffect.DepotPath.GetResolvedText()}";
+        }
+    }
+
     // Diagnostic: a resource (.ent, .app, .mi...) as a tree of its RED classes, packages included.
     public IEnumerable<string> DumpResource(ulong hash, int depth = 6)
     {

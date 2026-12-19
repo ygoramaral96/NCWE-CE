@@ -194,6 +194,8 @@ internal sealed partial class ToolCatalog
           "collision":{"type":"string","enum":["none","box"],"description":"box: add a fitted collision box that follows the mesh (meshes have no game collision otherwise)"},
           "collision_preset":{"type":"string"},"occluder_type":{"type":"string","enum":["Default","None","Detail","MinorInterior","MajorInterior","Exterior"],"description":"Mesh occlusion setting"},
           "streaming_distance":{"type":"number","description":"Metres from its position within which the game loads the mesh (default: from its size)"},
+          "destructible":{"type":"boolean","description":"Place the mesh as the game's destructible prop node, so it reacts to punches and bumps like the game's own (a static mesh with a collision box stays rigid whatever the box's preset). Every value (rolls or breaks, collision preset, damage, break particles) is copied from the game's node of the same mesh; fails with a clear error when the game has none (then pass destructible_like). Do not add a collision box: the mesh brings its own physics shapes."},
+          "destructible_like":{"type":"string","description":"A game .mesh whose destructible node to copy (e.g. a similar chair or box) when this mesh has none"},
           "door":{"type":"object","description":"Door behaviour for door templates (see add_elements)"}
         },"required":["asset","position"]}
         """;

@@ -238,12 +238,27 @@ public sealed record AuthoredPlacement(string Id, string Name, MeshReference Mes
 
     // Occlusion settings written on the node (null: the template's, or the default).
     public MeshOccluder? Occluder { get; init; }
+    // Written as the game's destructible mesh node (a prop that reacts to punches, bumps and bullets) instead of a static mesh
+    // (null: a static mesh). Ignored for a copy of a game node, which keeps the node it came from.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PropPhysics? Physics { get; init; }
     // How far from its position the game streams the node in, metres (null: from its size).
     public float? StreamingDistance { get; init; }
     // Its mesh edited in place (vertices, faces, openings, UVs): the operations on Mesh, a game mesh.
     public MeshEditing.MeshEditDefinition? MeshEdit { get; init; }
 
     public const float MaxStreamingDistance = 10_000;
+}
+// A prop written as the game's destructible node. Every value (movable or breakable, collision preset, damage, break
+// particles) is the game's own, taken from the destructible node of the same mesh; Like names another mesh whose node to
+// copy when the mesh has none (a chair that rolls, a box that breaks).
+public sealed record PropPhysics
+{
+    public string? Like { get; init; }
+    public PropPhysics Validated()
+    {
+        if (Like is { } l && (l.Length > 260 || !l.EndsWith(".mesh", StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException("'like' must be a game .mesh path.");
+        return this;
+    }
 }
 public sealed record ChangeSet(ImmutableDictionary<string, PlacementEdit> Modified, ImmutableDictionary<string, AuthoredPlacement> Added)
 {

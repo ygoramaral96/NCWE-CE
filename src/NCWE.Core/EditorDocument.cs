@@ -557,7 +557,7 @@ public sealed partial class EditorDocument
         {
             if (item.Mesh.Hash == 0 || string.IsNullOrWhiteSpace(item.Mesh.Path)) throw new InvalidDataException("An added object requires a resource reference.");
             if (!item.Id.StartsWith("a:", StringComparison.Ordinal) || changes.Added.ContainsKey(item.Id)) throw new InvalidOperationException("An added object needs a new a: identity.");
-            var validated = item with { Transform = item.Transform.Validated(), Occluder = item.Occluder?.Validated(), StreamingDistance = ValidStreamingDistance(item.StreamingDistance) };
+            var validated = item with { Transform = item.Transform.Validated(), Occluder = item.Occluder?.Validated(), Physics = item.Physics?.Validated(), StreamingDistance = ValidStreamingDistance(item.StreamingDistance) };
             changes = changes with { Added = changes.Added.Add(validated.Id, validated) }; created.Add(validated.Id);
         }
         foreach (var element in elements)
@@ -1192,6 +1192,7 @@ public sealed partial class EditorDocument
                 throw new InvalidDataException("Authored object has an invalid identity or mesh.");
             _ = added.Transform.Validated();
             _ = added.Occluder?.Validated();
+            _ = added.Physics?.Validated();
             if (added.Template is { } template && (!project.Sources.TryGetValue(template.Sector.Hash, out var source) || source != template.Sector))
                 throw new InvalidDataException("A copied mesh node has no source baseline.");
             foreach (var replaced in added.Replaces.IsDefault ? [] : added.Replaces)
