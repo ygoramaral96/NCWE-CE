@@ -666,7 +666,7 @@ internal sealed partial class Automation
         light = p.Light is { } ls ? new { unit = ls.Unit, spot_capsule = ls.SpotCapsule, channels = ls.Channels, scale_gi = ls.ScaleGI, allow_distant_light = ls.AllowDistantLight } : null,
         resource = p.Resource.Length > 0 ? p.Resource : null, appearance = p.Appearance.Length > 0 ? p.Appearance : null,
         npc = p.Npc, workspot = p.Workspot, community = p.Community, crowdExclusion = p.CrowdExclusion,
-        probe = p.Probe is { } probe ? new { edge_scale = new[] { probe.EdgeScale.X, probe.EdgeScale.Y, probe.EdgeScale.Z }, ambient_mode = probe.AmbientMode, neighbor_mode = probe.NeighborMode, emissive_scale = probe.EmissiveScale, streaming_distance = probe.StreamingDistance, priority = probe.Priority, all_in_shadow = probe.AllInShadow, hide_sky_color = probe.HideSkyColor, light_channels = probe.LightChannels, volume_channels = probe.VolumeChannels } : null,
+        probe = p.Probe is { } probe ? new { edge_scale = new[] { probe.EdgeScale.X, probe.EdgeScale.Y, probe.EdgeScale.Z }, ambient_mode = probe.AmbientMode, neighbor_mode = probe.NeighborMode, emissive_scale = probe.EmissiveScale, streaming_distance = probe.StreamingDistance, priority = probe.Priority, all_in_shadow = probe.AllInShadow, hide_sky_color = probe.HideSkyColor, sky_scale = probe.SkyScale, light_channels = probe.LightChannels, volume_channels = probe.VolumeChannels } : null,
         alpha = p.Kind == ElementKind.Decal ? p.Alpha : (float?)null, occluder_type = p.Kind == ElementKind.Occluder ? p.OccluderType : null, autohide = p.Kind == ElementKind.Occluder ? p.AutohideScale : (int?)null,
         door = p.Door is { } d ? new { type = d.DoorType, state = d.InitialState, opening = d.Opening, close_delay = d.CloseDelay, auto_close = d.ClosesAutomatically, speed = d.OpeningSpeed, player_can_toggle_lock = d.PlayerCanToggleLock } : null,
         // An interior zone: what it is set to, and what it is heard with once its preset has filled the blanks.
@@ -1270,6 +1270,7 @@ internal sealed partial class Automation
             if (q.TryGetProperty("priority", out var priority)) probe = probe with { Priority = priority.GetInt32() };
             if (q.TryGetProperty("all_in_shadow", out var shadow)) probe = probe with { AllInShadow = shadow.GetBoolean() };
             if (q.TryGetProperty("hide_sky_color", out var hideSky)) probe = probe with { HideSkyColor = hideSky.GetBoolean() };
+            if (OptFloat(q, "sky_scale") is { } skyScale) probe = probe with { SkyScale = skyScale };
             if (q.TryGetProperty("light_channels", out var lightMask)) probe = probe with { LightChannels = lightMask.GetUInt32() };
             if (q.TryGetProperty("volume_channels", out var volumeMask)) probe = probe with { VolumeChannels = volumeMask.GetUInt32() };
             p = p with { Probe = probe };

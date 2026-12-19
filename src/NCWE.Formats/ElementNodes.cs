@@ -50,6 +50,7 @@ public static class ElementNodes
                 probe.NeighborMode = Enum.Parse<Enums.envUtilsNeighborMode>(settings.NeighborMode);
                 probe.EmissiveScale = settings.EmissiveScale; probe.StreamingDistance = settings.StreamingDistance;
                 probe.Priority = (byte)settings.Priority; probe.AllInShadow = settings.AllInShadow; probe.HideSkyColor = settings.HideSkyColor;
+                probe.SkyScale = settings.SkyScale;
                 probe.LightChannels = (Enums.rendLightChannel)settings.LightChannels; probe.VolumeChannels = (Enums.rendLightChannel)settings.VolumeChannels;
                 break;
             }

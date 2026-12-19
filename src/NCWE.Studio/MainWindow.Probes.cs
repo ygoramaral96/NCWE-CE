@@ -60,6 +60,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(sky, Loc.T("The probe adds no sky colour: an interior stops taking the sky's tint."));
         sky.Click += (_, _) => Apply(p => p with { HideSkyColor = sky.IsChecked == true });
         ProbeEditor.Children.Add(sky);
+        Number("Sky scale", settings.SkyScale, 0, 100, (p,v) => p with { SkyScale = v });
     }
 
     private static string ProbeModeLabel(string value) => value switch

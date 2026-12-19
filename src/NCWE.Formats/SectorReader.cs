@@ -463,7 +463,7 @@ public static class SectorReader
             Probe = new ReflectionProbeSettings
             {
                 EdgeScale = new(p.EdgeScale.X, p.EdgeScale.Y, p.EdgeScale.Z), AmbientMode = p.AmbientMode.ToString(), NeighborMode = p.NeighborMode.ToString(),
-                EmissiveScale = p.EmissiveScale, StreamingDistance = p.StreamingDistance, Priority = p.Priority, AllInShadow = p.AllInShadow, HideSkyColor = p.HideSkyColor,
+                EmissiveScale = p.EmissiveScale, StreamingDistance = p.StreamingDistance, Priority = p.Priority, AllInShadow = p.AllInShadow, HideSkyColor = p.HideSkyColor, SkyScale = p.SkyScale,
                 LightChannels = (uint)(Enums.rendLightChannel)p.LightChannels, VolumeChannels = (uint)(Enums.rendLightChannel)p.VolumeChannels
             }
         },
