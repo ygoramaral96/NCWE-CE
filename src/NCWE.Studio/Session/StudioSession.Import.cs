@@ -81,7 +81,7 @@ internal sealed partial class StudioSession
                 case ImportedKind.Mesh:
                     if (Held(item.Resource) is not { } mesh) { Leave(item.Resource); break; }
                     var added = new AuthoredPlacement(EditorDocument.NewObjectId(), string.IsNullOrWhiteSpace(item.Name) ? Path.GetFileNameWithoutExtension(mesh) : item.Name,
-                        new MeshReference(CustomMeshInfo.Fnv1a64(mesh), mesh, string.IsNullOrEmpty(item.Appearance) ? "default" : item.Appearance), at) { Occluder = item.Occluder, NodeReference = item.NodeReference };
+                        new MeshReference(CustomMeshInfo.Fnv1a64(mesh), mesh, string.IsNullOrEmpty(item.Appearance) ? "default" : item.Appearance), at) { Occluder = item.Occluder, Shadows = item.Shadows, NodeReference = item.NodeReference };
                     objects.Add(added); Place(added.Id, from); meshes++;
                     break;
                 case ImportedKind.Entity:

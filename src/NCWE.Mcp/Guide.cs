@@ -115,6 +115,12 @@ internal static class Guide
         - Add one with `add_elements {items:[{kind:"zone", position, size:[w, d, h], zone:{restrictions:["NoCombat"], force_walk:true}}]}`: a box standing on `position`; `zone.outline` + `height` for another shape. `zone.kind:"security"` with `security:"safe"` makes a security area with its own security system (it has no guards: restricted and dangerous matter where the game's characters belong to the area); `zone.kind:"police_free"` an area the police stays out of.
         - Studio does not play the result: what a zone does is seen in the game.
 
+        ## ENV probes (reflections)
+        - An ENV probe (kind `ReflectionProbe`, a baked `.envprobe`) is the box the game takes a room's reflections and ambient from. Its scale is the box's half extent.
+        - Find the baked files with the resource search (kind `probe`). Add one with `add_elements {items:[{kind:"ReflectionProbe", position, scale:[5,5,3], resource:"base\\…\\x.envprobe", probe:{priority:30, hide_sky_color:true}}]}`.
+        - Change one, the game's included (it becomes a project copy that replaces it), with `edit_element {id, properties:{probe:{edge_scale, ambient_mode, neighbor_mode, emissive_scale, streaming_distance, priority, all_in_shadow, hide_sky_color, light_channels, volume_channels}}}`; `properties.resource` swaps the baked file. A key left out keeps its value. `get_objects` with detail shows `probe`.
+        - Resize or move it with `transform_objects`. Studio draws the probes' reflections; what the game does with them is seen in the game.
+
         ## Roads
         `road_types` lists the drivable road pieces the game can bend (exportable ones by default). `create_road {points, type, banking}` makes a road through the points; `edit_road` changes points, type, banking or snaps it to the ground; `smooth_profile` evens its heights out, `even_grade` gives it one steady slope. A road shapes the game's terrain under it by default (the ground just under the road, banks back to it on each side: a level road cuts through a hill and runs on an embankment over a hollow; plants on it go); `terrain: false` leaves the ground alone (a bridge, a city street). Give points the heights the road should have (a few metres apart in turns, 15 to 40 m on straights); keep grades under about 10 %. Roads that cross at about the same height, or where one ends on another (end the road on the other road's axis, or a little past it), meet at a junction generated between them: they stop at its edge (bends included), the junction gets the asphalt, sidewalks and curbs of its widest road's type, curb returns and sidewalk corners, the terrain is shaped under it with its roads, and over a game road it is laid on top (the game road stays). For a bridge over other roads, create it with overpass: true. Traffic is not regenerated; navigation is, where you ask for it (below).
 
@@ -163,6 +169,8 @@ internal static class Guide
         - `pick_screen_point {x, y}` tells what is under a pixel of the last screenshot.
         - `query_objects` and `get_objects` give positions, rotations, boxes and links.
         - `project {action:"validate"}` checks the project against the installed game.
+        - `project {action:"check"}` finds edits that export fine and break in game: a game instance moved over 1 m (it can vanish), a deleted workspot node (the export fails), a copy of a game or scenery door (may not open) and the door's low-poly proxy left over the copy. Run it before `export_mod` and fix every error. It does not check occluders inside your rooms yet.
+        - `game_volumes {radius, types}` lists the game's fog, light-channel, GI, probe, environment and performance volumes around the camera: a room's ambient light and reflections come from them.
 
         ## Delivering
         - `project {action:"save", path:"…\\name.ncwe"}` keeps the editable project.

@@ -92,8 +92,12 @@ public static class LightStore
 			new("type", L.T("Type"), LightTab.Light, shape, FieldKind.Choice, 0, 0, "LT_Point", Studio: true, Choices: types),
 			new("areaShape", L.T("Area shape"), LightTab.Light, shape, FieldKind.Choice, 0, 0, "ALS_Capsule", Fits: Fits.Area, Choices: new[] { "ALS_Sphere", "ALS_Capsule" }),
 			new("radius", L.T("Radius"), LightTab.Light, shape, FieldKind.Number, 0.01, 1000, 6d, "m", Studio: true, Log: true, Hint: L.T("Where the light stops. The game fades it to nothing at this distance.")),
-			new("outerAngle", L.T("Outer angle"), LightTab.Light, shape, FieldKind.Number, 1, 179, 45d, "°", Fits: Fits.Spot, Studio: true),
-			new("innerAngle", L.T("Inner angle"), LightTab.Light, shape, FieldKind.Number, 0, 179, 30d, "°", Fits: Fits.Spot, Studio: true, Hint: L.T("Full brightness inside this cone, fading to the outer angle.")),
+			new("outerAngle", L.T("Outer angle"), LightTab.Light, shape, FieldKind.Number, 1, 179, 45d, "°", Fits: Fits.Spot | Fits.Capsule, Studio: true),
+			new("innerAngle", L.T("Inner angle"), LightTab.Light, shape, FieldKind.Number, 0, 179, 30d, "°", Fits: Fits.Spot | Fits.Capsule, Studio: true, Hint: L.T("Full brightness inside this cone, fading to the outer angle. A capsule uses the angles only when it lights a cone.")),
+			// A capsule with spotCapsule lights the cone of the angles instead of all around (proven in the game: 135° / 1°
+			// from a ceiling, with shadows, no longer lights the floor above). Kept in ElementProperties.Light.
+			new("spotCapsule", L.T("Lights a cone"), LightTab.Light, shape, FieldKind.Flag, 0, 0, false, Fits: Fits.Spot | Fits.Capsule,
+				Hint: L.T("Capsule: lights the cone of the angles (e.g. 135° and 1° from a ceiling) instead of all around, so it stops lighting through the floor above. Spot: use unknown.")),
 			new("sourceRadius", L.T("Source radius"), LightTab.Light, shape, FieldKind.Number, 0.01, 10, 0.05, "m", Hint: L.T("Softens the light, and sizes it in nit and EV100.")),
 			new("capsuleLength", L.T("Capsule length"), LightTab.Light, shape, FieldKind.Number, 0, 200, 1d, "m", Fits: Fits.Capsule),
 			new("areaTwoSided", L.T("Two-sided"), LightTab.Light, shape, FieldKind.Flag, 0, 0, true, Fits: Fits.Area),
@@ -143,7 +147,6 @@ public static class LightStore
 			new("areaRectSideA", L.T("Rectangle side A"), LightTab.Advanced, "Stored, use unknown", FieldKind.Number, 0, 50, 1d, "m", Fits: Fits.Area, Mark: Mark.Unknown),
 			new("areaRectSideB", L.T("Rectangle side B"), LightTab.Advanced, "Stored, use unknown", FieldKind.Number, 0, 50, 1d, "m", Fits: Fits.Area, Mark: Mark.Unknown),
 			new("softness", L.T("Softness"), LightTab.Advanced, "Stored, use unknown", FieldKind.Number, 0, 10, 2d, Mark: Mark.Unknown),
-			new("spotCapsule", L.T("Spot as capsule"), LightTab.Advanced, "Stored, use unknown", FieldKind.Flag, 0, 0, false, Fits: Fits.Spot, Mark: Mark.Unknown),
 			new("directional", L.T("Directional"), LightTab.Advanced, "Stored, use unknown", FieldKind.Flag, 0, 0, false, Mark: Mark.Unknown),
 			new("portalAngleCutoff", L.T("Portal angle cutoff"), LightTab.Advanced, "Stored, use unknown", FieldKind.Whole, 0, 255, 0d, Mark: Mark.Unknown),
 			new("rayTracedShadowsPlatform", L.T("Ray-traced shadows on"), LightTab.Advanced, "Ray and path tracing", FieldKind.Choice, 0, 0, "RLSP_All", Mark: Mark.NotDrawn, Choices: new[] { "RLSP_All", "RLSP_PC", "RLSP_Consoles" }),
@@ -380,6 +383,10 @@ public static class LightStore
 			case "intensity":
 				return IntensityInUnit(p, c);
 		}
+		if (FromSettings(p.Light, key) is { } set)
+		{
+			return set;
+		}
 		if (c.Own.TryGetValue(key, out object? own))
 		{
 			return own;
@@ -436,6 +443,23 @@ public static class LightStore
 				return SetIntensity(p, c, (double)value);
 			case "unit":
 				return SetUnit(p, c, (string)value, keepNumber);
+			case "spotCapsule" or "lightChannel" or "scaleGI" or "allowDistantLight":
+			{
+				// Kept in ElementProperties.Light, where the MCP's light object and the exporter read them; a value equal
+				// to what the light has anyway (its base, else the default) clears it.
+				c.Own.Remove(key);
+				object fallback = c.Base.TryGetValue(key, out object? b) ? b : Field(key).Default;
+				bool clear = Same(fallback, value);
+				LightSettings l = p.Light ?? new LightSettings();
+				l = key switch
+				{
+					"spotCapsule" => l with { SpotCapsule = clear ? null : (bool)value },
+					"lightChannel" => l with { Channels = clear ? null : (uint)(double)value },
+					"scaleGI" => l with { ScaleGI = clear ? null : (int)(double)value },
+					_ => l with { AllowDistantLight = clear ? null : (bool)value },
+				};
+				return Write(p, c) with { Light = l.IsEmpty ? null : l };
+			}
 		}
 		SetOwn(c, key, value);
 		p = Write(p, c);
@@ -446,6 +470,16 @@ public static class LightStore
 		}
 		return p;
 	}
+
+	// The four light fields ElementProperties.Light holds, as the panel's values; null when not set there.
+	private static object? FromSettings(LightSettings? l, string key) => (l, key) switch
+	{
+		({ SpotCapsule: { } v }, "spotCapsule") => v,
+		({ Channels: { } v }, "lightChannel") => (double)v,
+		({ ScaleGI: { } v }, "scaleGI") => (double)v,
+		({ AllowDistantLight: { } v }, "allowDistantLight") => v,
+		_ => null,
+	};
 
 	private static void SetOwn(LightCarrier c, string key, object value)
 	{

@@ -26,6 +26,8 @@ public sealed record ImportedObject(ImportedKind Kind, string Name, PlacementTra
     public ulong CookedSector { get; init; }
     // Meshes: the occlusion written on the node (null: the mesh's own).
     public MeshOccluder? Occluder { get; init; }
+    // Meshes: the shadows written on the node (null: the mesh's own).
+    public MeshShadows? Shadows { get; init; }
     // The groups it was in, from the outermost (they become outliner folders).
     public ImmutableArray<string> Folder { get; init; } = [];
     // Hidden in the tool it comes from (kept hidden in the outliner).

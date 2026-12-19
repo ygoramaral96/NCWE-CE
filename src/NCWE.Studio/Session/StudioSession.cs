@@ -1606,6 +1606,15 @@ internal sealed partial class StudioSession : IDisposable
         return ExportPreparation.Validate(Document.Project, fresh);
     }
 
+    // Edits that export fine and misbehave in game (ProjectChecks), over freshly read source sectors.
+    public async Task<ProjectChecks.Report?> CheckProjectAsync()
+    {
+        if (Index is null) return null;
+        var fresh = new Dictionary<ulong, SectorSnapshot>();
+        foreach (var source in Document.Project.Sources.Values) fresh[source.Hash] = await Index.LoadSectorAsync(source.Hash, _shutdown.Token);
+        return ProjectChecks.Run(Document.Project, fresh);
+    }
+
     public async Task InstallLastExportAsync()
     {
         if (Busy || Index is null || LastExportDirectory is null) return;

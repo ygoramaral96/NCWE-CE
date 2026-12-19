@@ -4550,5 +4550,17 @@
   "{0} added: size it with the Scale tool (4). The game's plants, litter and debris inside it are left out at export.": "{0} adicionada: ajuste o tamanho com a ferramenta Escala (4). As plantas, o lixo e os detritos do jogo dentro dela ficam de fora no export.",
   "The game's plants, litter and debris (cardboard, newspapers, leaves) standing inside a clearing are left out at export, piece by piece; the rest stays. Works on streets and indoors.": "As plantas, o lixo e os detritos do jogo (papelão, jornais, folhas) dentro de uma limpeza ficam de fora no export, peça por peça; o resto fica. Vale na rua e dentro de prédios.",
   "Add a plant clearing in front of the view": "Adicionar uma limpeza de plantas à frente da vista",
-  "A box of 4 x 4 x 3 m standing where you look: size it over the pieces to take out": "Uma caixa de 4 x 4 x 3 m onde você olha: ajuste o tamanho sobre as peças a tirar"
+  "A box of 4 x 4 x 3 m standing where you look: size it over the pieces to take out": "Uma caixa de 4 x 4 x 3 m onde você olha: ajuste o tamanho sobre as peças a tirar",
+  "Lights a cone": "Acende em cone",
+  "Capsule: lights the cone of the angles (e.g. 135° and 1° from a ceiling) instead of all around, so it stops lighting through the floor above. Spot: use unknown.": "Cápsula: acende só o cone dos ângulos (ex.: 135° e 1° no teto) em vez de para todo lado, e para de atravessar o piso de cima. Spot: uso desconhecido.",
+  "Full brightness inside this cone, fading to the outer angle. A capsule uses the angles only when it lights a cone.": "Brilho total dentro deste cone, sumindo até o ângulo externo. A cápsula só usa os ângulos quando acende em cone.",
+  "Shadows": "Sombra",
+  "Sun shadow": "Sombra do sol",
+  "Lamp shadows": "Sombra das lâmpadas",
+  "Default": "Padrão",
+  "Always": "Sempre",
+  "Never": "Nunca",
+  "Default leaves it to the mesh. An invisible shadow box needs Always on both to stop light leaking through a wall.": "Padrão deixa como a malha diz. Uma caixa invisível de sombra precisa de Sempre nos dois para a luz não vazar pela parede.",
+  "Hide sky colour": "Sem cor do céu",
+  "The probe adds no sky colour: an interior stops taking the sky's tint.": "A sonda não soma a cor do céu: o interior deixa de pegar o tom do céu."
 }
