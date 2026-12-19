@@ -144,6 +144,8 @@ public sealed record SourcePlacement(SourceAnchor Source, string Name, MeshRefer
     // Mesh nodes: their occlusion settings. Occluder nodes (OccluderNode) are drawn only in the
     // occlusion view.
     public MeshOccluder? Occluder { get; init; }
+    // Mesh nodes: the shadows they cast, when not left to the mesh (null).
+    public MeshShadows? Shadows { get; init; }
     public bool OccluderNode { get; init; }
     // worldEntityProxyMeshNode: the global reference (QuestPrefabRef) of the entity it stands for
     // at a distance. The proxy and its entity move and delete together.
@@ -240,6 +242,9 @@ public sealed record AuthoredPlacement(string Id, string Name, MeshReference Mes
     public MeshOccluder? Occluder { get; init; }
     // How far from its position the game streams the node in, metres (null: from its size).
     public float? StreamingDistance { get; init; }
+    // Shadows the node casts (null: the template's, or the mesh's own).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public MeshShadows? Shadows { get; init; }
     // Its mesh edited in place (vertices, faces, openings, UVs): the operations on Mesh, a game mesh.
     public MeshEditing.MeshEditDefinition? MeshEdit { get; init; }
 

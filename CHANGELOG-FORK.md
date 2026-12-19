@@ -4,6 +4,40 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-18 — Luz terminada: o remendo pós-export deixa de ser preciso
+
+Tudo o que o `remendo_luz_ncwe.py` do `ncwe-interiores` fazia depois do export agora sai do próprio Studio.
+
+### Novo
+
+- **Painel de luz único:** o painel do #6 passa a mostrar **Acende em cone** (`spotCapsule`) e os ângulos interno e
+  externo também na cápsula (antes só no spot, com o `spotCapsule` escondido em Avançado como "uso desconhecido").
+  É o conserto provado no jogo na NetWatch: cápsula com cone 135°/1°, sombra e `allowDistantLight` desligado. O render
+  do jogo já desenhava a cápsula em cone.
+- O painel e o objeto `light` do MCP (`add_elements`/`edit_element`) agora gravam no mesmo lugar: `spotCapsule`,
+  canais, GI e "Distant light" ficam no `Light` do elemento, e um enxerga o que o outro gravou.
+- **Sombra das malhas do projeto:** seção **Sombra** no Inspector (Sombra do sol / Sombra das lâmpadas: Padrão, Sempre,
+  Nunca) e ferramenta MCP `set_mesh_shadows` (ou `cast_shadows`/`cast_local_shadows` no `add_elements`). Grava o
+  `castShadows`/`castLocalShadows` do nó. Serve para a caixa invisível `box_game_invisible_shadows_on` barrar a luz.
+  Importar, duplicar e prefab mantêm o valor; o `get_objects` mostra também o das malhas do jogo.
+- **Sonda sem cor do céu:** "Sem cor do céu" no Inspector da sonda e `hide_sky_color` no MCP (`hideSkyColor` do nó).
+- **Aviso de luz tapada no export:** uma luz com sombra até 40 cm acima de uma malha do projeto, a menos de 60 cm na
+  horizontal, entra no progresso e no README do export ("dentro da luminária ou acima do forro?"). Só avisa.
+
+### Atenção
+
+- Trocar a unidade no painel mantém o **brilho** (350 lm viram 258 nit). O remendo mantinha o **número** (350 nit). Para
+  repetir o valor provado, trocar a unidade e digitar a intensidade.
+- Projeto salvo com esses campos e aberto num Studio sem eles: os campos são ignorados e somem ao salvar.
+
+### Provado
+
+- Prova local (`.local/prova-terminar-luz`, 37 itens): painel → `Light` → nó exportado; JSON do `.ncwe`; nó de malha com
+  `Always`; sonda com `hideSkyColor`; aviso da luz tapada. As provas de luz e de clareiras antigas continuam passando.
+- No Studio da branch, com a cópia do projeto da NetWatch: conserto aplicado pelo painel (`check_light`), pela
+  `set_mesh_shadows` e pelo `edit_element` da sonda; o export grava os mesmos campos que o remendo gravava (9 cápsulas,
+  10 cascas, 10 sondas). Falta ver no jogo.
+
 ## 2026-12-18 — PRs abertos do Open2077 (render do jogo, nuvem, restauração, plantas)
 
 Trazidos os 5 PRs que estavam abertos no Open2077/NCWE-CE (ainda não aceitos por eles), cada um num merge separado.

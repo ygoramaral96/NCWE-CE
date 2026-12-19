@@ -194,6 +194,8 @@ internal sealed partial class ToolCatalog
           "collision":{"type":"string","enum":["none","box"],"description":"box: add a fitted collision box that follows the mesh (meshes have no game collision otherwise)"},
           "collision_preset":{"type":"string"},"occluder_type":{"type":"string","enum":["Default","None","Detail","MinorInterior","MajorInterior","Exterior"],"description":"Mesh occlusion setting"},
           "streaming_distance":{"type":"number","description":"Metres from its position within which the game loads the mesh (default: from its size)"},
+          "cast_shadows":{"type":"string","enum":["Default","Always","Never"],"description":"Meshes: whether it casts the sun's shadow (Default: as the mesh file says)"},
+          "cast_local_shadows":{"type":"string","enum":["Default","Always","Never"],"description":"Meshes: whether it casts the lamps' shadows (Always on an invisible shadow box stops light leaking through a wall)"},
           "door":{"type":"object","description":"Door behaviour for door templates (see add_elements)"}
         },"required":["asset","position"]}
         """;
@@ -377,6 +379,9 @@ internal sealed partial class ToolCatalog
         Add("set_streaming_distance", "Streaming distance", "Sets how far from their position (metres) the game loads project meshes, so large or distant builds stay visible from afar (0: automatic, from the mesh size and its pivot offset; at most 10000). get_objects shows the current and automatic distances.",
             """{"type":"object","properties":{"ids":@Ids,"distance":{"type":"number","minimum":0,"maximum":10000}},"required":["ids","distance"]}""",
             Forward("api.streaming"));
+        Add("set_mesh_shadows", "Mesh shadows", "Sets whether project meshes cast the sun's shadow (cast) and the lamps' shadows (local): Default leaves it to the mesh file, Always or Never overrides it. An invisible box that only casts (box_game_invisible_shadows_on) needs Always on both to stop light leaking through a wall. get_objects with detail shows it.",
+            """{"type":"object","properties":{"ids":@Ids,"cast":{"type":"string","enum":["Default","Always","Never"]},"local":{"type":"string","enum":["Default","Always","Never"]}},"required":["ids"]}""",
+            Forward("api.mesh_shadows"));
         Add("expand_instanced_occluder", "Split an instanced occluder", "Turns an instanced occluder node (several boxes, kind occluder_instanced) into individual occluders you can move, retype or delete one by one.",
             """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}""", Forward("api.occlusion.expand"));
 

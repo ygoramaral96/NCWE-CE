@@ -217,6 +217,14 @@ internal sealed partial class Automation
                 return new { ok, changed, distance = ok ? EditorDocument.ValidStreamingDistance(distance) : null, error = s.Error,
                     objects = ids.Select(s.Document.TryGetObject).OfType<ScenePlacement>().Select(o => Info(s, o, true)).ToArray() };
             }
+            case "api.mesh_shadows":
+            {
+                var ids = Ids(c, "ids").ToArray();
+                var shadows = new MeshShadows(Str(c, "cast") ?? "Default", Str(c, "local") ?? "Default").Validated();
+                int changed = 0;
+                bool ok = s.ApplyDocument(() => changed = s.Document.SetMeshShadows(ids, shadows));
+                return new { ok, changed, shadows, error = s.Error };
+            }
             case "api.occlusion.expand":
             {
                 int count = s.ExpandInstancedOccluder(c.GetProperty("id").GetString()!);
@@ -569,6 +577,8 @@ internal sealed partial class Automation
             shapes = detail && o.IsCollision ? o.CollisionShapes.Select((x, i) => ShapeJson(x, i, s.Document.Project.Changes.Modified.GetValueOrDefault(o.Id)?.DisabledShapes)).ToArray() : null,
             attached_to = o.AuthoredCollision?.AttachedTo,
             occlusion = detail ? o.Occluder : null,
+            // Shadows the mesh casts, when not left to the mesh file (project meshes and game nodes alike).
+            shadows = detail ? o.Added?.Shadows ?? o.Original?.Shadows : null,
             // Project meshes: the chosen streaming distance (null: automatic) and the automatic one.
             streaming = detail && o.Added is { } added ? new { distance = added.StreamingDistance, automatic = bounds is { } sb ? R(NCWE.Formats.WorldResourceWriter.StreamingRange(sb, o.Transform.Position, null)) : (float?)null } : null,
             linked = detail ? new { collision = s.Document.CollisionOf(o.Id), occluders = s.Document.OccludersOf(o.Id), attached_collisions = s.Document.AttachedCollisions(o.Id), moves_with = s.Document.LinkedTo(o.Id) } : null,
@@ -588,7 +598,7 @@ internal sealed partial class Automation
         light = p.Light is { } ls ? new { unit = ls.Unit, spot_capsule = ls.SpotCapsule, channels = ls.Channels, scale_gi = ls.ScaleGI, allow_distant_light = ls.AllowDistantLight } : null,
         resource = p.Resource.Length > 0 ? p.Resource : null, appearance = p.Appearance.Length > 0 ? p.Appearance : null,
         npc = p.Npc, workspot = p.Workspot, community = p.Community, crowdExclusion = p.CrowdExclusion,
-        probe = p.Probe is { } probe ? new { edge_scale = new[] { probe.EdgeScale.X, probe.EdgeScale.Y, probe.EdgeScale.Z }, ambient_mode = probe.AmbientMode, neighbor_mode = probe.NeighborMode, emissive_scale = probe.EmissiveScale, streaming_distance = probe.StreamingDistance, priority = probe.Priority, all_in_shadow = probe.AllInShadow, light_channels = probe.LightChannels, volume_channels = probe.VolumeChannels } : null,
+        probe = p.Probe is { } probe ? new { edge_scale = new[] { probe.EdgeScale.X, probe.EdgeScale.Y, probe.EdgeScale.Z }, ambient_mode = probe.AmbientMode, neighbor_mode = probe.NeighborMode, emissive_scale = probe.EmissiveScale, streaming_distance = probe.StreamingDistance, priority = probe.Priority, all_in_shadow = probe.AllInShadow, hide_sky_color = probe.HideSkyColor, light_channels = probe.LightChannels, volume_channels = probe.VolumeChannels } : null,
         alpha = p.Kind == ElementKind.Decal ? p.Alpha : (float?)null, occluder_type = p.Kind == ElementKind.Occluder ? p.OccluderType : null, autohide = p.Kind == ElementKind.Occluder ? p.AutohideScale : (int?)null,
         door = p.Door is { } d ? new { type = d.DoorType, state = d.InitialState, opening = d.Opening, close_delay = d.CloseDelay, auto_close = d.ClosesAutomatically, speed = d.OpeningSpeed, player_can_toggle_lock = d.PlayerCanToggleLock } : null,
         // An interior zone: what it is set to, and what it is heard with once its preset has filled the blanks.
@@ -1043,6 +1053,8 @@ internal sealed partial class Automation
                 var placement = new AuthoredPlacement(EditorDocument.NewObjectId(), name, mesh, transform);
                 if (Str(item, "occluder_type") is { } occluderType) placement = placement with { Occluder = new MeshOccluder(occluderType, Int(item, "autohide", 255)) };
                 if (OptFloat(item, "streaming_distance") is { } streaming) placement = placement with { StreamingDistance = streaming };
+                if (Str(item, "cast_shadows") is not null || Str(item, "cast_local_shadows") is not null)
+                    placement = placement with { Shadows = new MeshShadows(Str(item, "cast_shadows") ?? "Default", Str(item, "cast_local_shadows") ?? "Default").Validated() };
                 objects.Add(placement); order.Add(placement.Id);
                 // Placed meshes have no game collision of their own: a fitted box that follows them.
                 if (collision is "box" && facts is { } f2 && f2.Max.X > f2.Min.X)
@@ -1182,6 +1194,7 @@ internal sealed partial class Automation
             if (OptFloat(q, "streaming_distance") is { } distance) probe = probe with { StreamingDistance = distance };
             if (q.TryGetProperty("priority", out var priority)) probe = probe with { Priority = priority.GetInt32() };
             if (q.TryGetProperty("all_in_shadow", out var shadow)) probe = probe with { AllInShadow = shadow.GetBoolean() };
+            if (q.TryGetProperty("hide_sky_color", out var hideSky)) probe = probe with { HideSkyColor = hideSky.GetBoolean() };
             if (q.TryGetProperty("light_channels", out var lightMask)) probe = probe with { LightChannels = lightMask.GetUInt32() };
             if (q.TryGetProperty("volume_channels", out var volumeMask)) probe = probe with { VolumeChannels = volumeMask.GetUInt32() };
             p = p with { Probe = probe };

@@ -227,6 +227,8 @@ internal sealed partial class StudioSession
         public ImmutableArray<CollisionShape> Shapes { get; init; } = [];
         public ulong CookedSector { get; init; }
         public MeshOccluder? Occluder { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public MeshShadows? Shadows { get; init; }
         public ImmutableArray<SlotMaterial> Materials { get; init; } = [];
     }
 
@@ -262,7 +264,7 @@ internal sealed partial class StudioSession
             else if (o.Original?.Entity is { } entity)
                 result.Add(new("element", o.Name, local) { Element = ElementProperties.Preset(entity.IsDoor ? ElementKind.Door : ElementKind.Entity) with { Resource = entity.Template, Appearance = entity.Appearance, Door = entity.Door } });
             else if (o.Mesh is not null)
-                result.Add(new("mesh", o.Name, local) { Mesh = o.Mesh, Occluder = o.Added?.Occluder, Materials = o.Added?.Materials is { IsDefaultOrEmpty: false } worn ? worn : [] });
+                result.Add(new("mesh", o.Name, local) { Mesh = o.Mesh, Occluder = o.Added?.Occluder, Shadows = o.Added?.Shadows, Materials = o.Added?.Materials is { IsDefaultOrEmpty: false } worn ? worn : [] });
             else skipped.Add(o.Id + " (" + KindOf(o) + ")");
         }
         if (result.Count == 0) throw new InvalidOperationException("Nothing in this selection can be part of a prefab.");
@@ -297,7 +299,7 @@ internal sealed partial class StudioSession
             switch (item.Kind)
             {
                 case "mesh" when item.Mesh is { } mesh:
-                    objects.Add(new AuthoredPlacement(EditorDocument.NewObjectId(), item.Name, mesh, t) { Occluder = item.Occluder, Materials = Worn(item.Materials) }); break;
+                    objects.Add(new AuthoredPlacement(EditorDocument.NewObjectId(), item.Name, mesh, t) { Occluder = item.Occluder, Shadows = item.Shadows, Materials = Worn(item.Materials) }); break;
                 case "element" when item.Element is { } properties:
                     elements.Add(new AuthoredElement(AuthoredElement.NewId(), Unique(item.Name, elementNames), properties, t)); break;
                 case "collision" when !item.Shapes.IsDefaultOrEmpty:

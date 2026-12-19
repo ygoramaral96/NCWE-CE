@@ -49,7 +49,7 @@ public static class ElementNodes
                 probe.AmbientMode = Enum.Parse<Enums.envUtilsReflectionProbeAmbientContributionMode>(settings.AmbientMode);
                 probe.NeighborMode = Enum.Parse<Enums.envUtilsNeighborMode>(settings.NeighborMode);
                 probe.EmissiveScale = settings.EmissiveScale; probe.StreamingDistance = settings.StreamingDistance;
-                probe.Priority = (byte)settings.Priority; probe.AllInShadow = settings.AllInShadow;
+                probe.Priority = (byte)settings.Priority; probe.AllInShadow = settings.AllInShadow; probe.HideSkyColor = settings.HideSkyColor;
                 probe.LightChannels = (Enums.rendLightChannel)settings.LightChannels; probe.VolumeChannels = (Enums.rendLightChannel)settings.VolumeChannels;
                 break;
             }
