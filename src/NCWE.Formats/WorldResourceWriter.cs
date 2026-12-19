@@ -110,11 +110,17 @@ public static class WorldResourceWriter
                 {
                     t = item.Transform.Validated();
                     // A copy of a game mesh node keeps every property; a new mesh starts from defaults.
-                    node = entry.Template is worldMeshNode copied ? copied
-                        : item.Physics is { } physics ? DestructibleNodes.Create(reference, item.Mesh.Appearance, physics)
-                        : new worldStaticMeshNode { Mesh = reference, MeshAppearance = item.Mesh.Appearance };
+                    // A copy of a game destructible node takes the project's physics settings; a copy of another mesh node made
+                    // destructible becomes a destructible node of its own.
+                    node = entry.Template switch
+                    {
+                        worldInstancedDestructibleMeshNode destructible when item.Physics is { } own => DestructibleNodes.Apply(destructible, own),
+                        worldMeshNode copied when item.Physics is null || copied is worldInstancedDestructibleMeshNode => copied,
+                        _ => item.Physics is { } physics ? DestructibleNodes.Create(reference, item.Mesh.Appearance, physics)
+                            : new worldStaticMeshNode { Mesh = reference, MeshAppearance = item.Mesh.Appearance }
+                    };
                     // A copy wearing project materials draws its mesh's variant (MaterialPaths).
-                    if (entry.Template is worldMeshNode { } dressed && (MaterialPaths.IsMaterialPath(item.Mesh.Path) || NCWE.Core.MeshEditing.MeshEdits.IsEditedPath(item.Mesh.Path))) dressed.Mesh = reference;
+                    if (entry.Template is worldMeshNode { } dressed && ReferenceEquals(dressed, node) && (MaterialPaths.IsMaterialPath(item.Mesh.Path) || NCWE.Core.MeshEditing.MeshEdits.IsEditedPath(item.Mesh.Path))) dressed.Mesh = reference;
                     node.DebugName = item.Name;
                     if (node is worldMeshNode meshNode && item.Occluder is { } occluder)
                     {

@@ -68,18 +68,7 @@ public sealed partial class GameArchiveIndex
                     foreach (var handle in sector.Nodes)
                         if (handle.Chunk is worldInstancedDestructibleMeshNode d && d.Mesh.DepotPath.GetResolvedText() is { Length: > 0 } mesh)
                         {
-                            var f = d.FilterData.Chunk;
-                            all.Add((mesh.ToLowerInvariant(), new DestructibleTemplate
-                            {
-                                SimulationType = d.SimulationType.ToString(), IsDestructible = d.IsDestructible, TurnDynamicOnImpulse = d.TurnDynamicOnImpulse,
-                                StartInactive = d.StartInactive, UseAggregate = d.UseAggregate, EnableSelfCollisionInAggregate = d.EnableSelfCollisionInAggregate,
-                                IsWorkspot = d.IsWorkspot, Preset = f?.Preset.GetResolvedText() ?? "World Dynamic",
-                                SimMask1 = f?.SimulationFilter.Mask1 ?? 0, SimMask2 = f?.SimulationFilter.Mask2 ?? 0,
-                                QueryMask1 = f?.QueryFilter.Mask1 ?? 0, QueryMask2 = f?.QueryFilter.Mask2 ?? 0,
-                                DamageThreshold = d.DamageThreshold, DamageEndurance = d.DamageEndurance, ImpulseToDamage = d.ImpulseToDamage,
-                                AccumulateDamage = d.AccumulateDamage, FracturingEffect = d.FracturingEffect.DepotPath.GetResolvedText() ?? "",
-                                SystemsToNotifyFlags = (ushort)d.SystemsToNotifyFlags
-                            }));
+                            all.Add((mesh.ToLowerInvariant(), DestructibleNodes.Read(d)));
                         }
                 }
             }

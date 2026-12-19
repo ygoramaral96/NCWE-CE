@@ -117,6 +117,7 @@ public static class NodeFamilies
     // edited one by one, like the standalone nodes 2.31 shipped.
     public const string CollisionNode = "worldCollisionNode", CookedCollisionNode = "worldCookedCollisionNode";
     public static bool IsCollision(string type) => type is CollisionNode or CookedCollisionNode;
+    public const string Destructible = "worldInstancedDestructibleMeshNode";
     public static bool IsStaticMesh(string type) => type is "worldStaticMeshNode" or "worldCookedStaticMeshNode";
     public static bool IsProxy(string? type) => type is "worldEntityProxyMeshNode" or "worldPrefabProxyMeshNode" or "worldGenericProxyMeshNode"
         or "worldCookedGenericProxyMeshNode" or "worldTerrainProxyMeshNode" or "worldRoadProxyMeshNode";
@@ -156,6 +157,8 @@ public sealed record SourcePlacement(SourceAnchor Source, string Name, MeshRefer
     public ImmutableArray<Matrix4x4> Deformation { get; init; } = [];
     // Destructible instances, relative to the node placement (empty: one copy at the placement).
     public ImmutableArray<PlacementTransform> InstanceOffsets { get; init; } = [];
+    // Destructible mesh nodes: every physics value of the node (a copy of it keeps them).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PropPhysics? Physics { get; init; }
     // Editable properties of lights, particles, effects, sounds and decals.
     public ElementProperties? Element { get; init; }
     // worldStaticDecalNode: what draws the decal (its box is the placement's transform).
@@ -248,15 +251,50 @@ public sealed record AuthoredPlacement(string Id, string Name, MeshReference Mes
 
     public const float MaxStreamingDistance = 10_000;
 }
-// A prop written as the game's destructible node. Every value (movable or breakable, collision preset, damage, break
-// particles) is the game's own, taken from the destructible node of the same mesh; Like names another mesh whose node to
-// copy when the mesh has none (a chair that rolls, a box that breaks).
+// A prop written as the game's destructible node. By default every value (movable or breakable, collision preset, damage,
+// break particles) is the game's own, taken from the destructible node of the same mesh; Like names another mesh whose node
+// to copy when the mesh has none (a chair that rolls, a box that breaks). Each other field, when set, overrides that value;
+// a copy of a game node sets them all (Complete), so it needs no table entry.
 public sealed record PropPhysics
 {
     public string? Like { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SimulationType { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? IsDestructible { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? TurnDynamicOnImpulse { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? StartInactive { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? UseAggregate { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? EnableSelfCollisionInAggregate { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? IsWorkspot { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Preset { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ulong? SimMask1 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ulong? SimMask2 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ulong? QueryMask1 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ulong? QueryMask2 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public float? DamageThreshold { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public float? DamageEndurance { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public float? ImpulseToDamage { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? AccumulateDamage { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FracturingEffect { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ushort? SystemsToNotifyFlags { get; init; }
+
+    public static readonly string[] SimulationTypes = ["Static", "Dynamic", "Kinematic"];
+
+    // Every value set: the node needs nothing from the game's table.
+    [JsonIgnore] public bool Complete => SimulationType is not null && IsDestructible is not null && TurnDynamicOnImpulse is not null && StartInactive is not null
+        && UseAggregate is not null && EnableSelfCollisionInAggregate is not null && IsWorkspot is not null && Preset is not null && SimMask1 is not null && SimMask2 is not null
+        && QueryMask1 is not null && QueryMask2 is not null && DamageThreshold is not null && DamageEndurance is not null && ImpulseToDamage is not null
+        && AccumulateDamage is not null && FracturingEffect is not null && SystemsToNotifyFlags is not null;
+    // Only Like: every value from the game's node of the mesh.
+    [JsonIgnore] public bool LikeGame => this == new PropPhysics { Like = Like };
+
     public PropPhysics Validated()
     {
         if (Like is { } l && (l.Length > 260 || !l.EndsWith(".mesh", StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException("'like' must be a game .mesh path.");
+        if (SimulationType is { } s && !SimulationTypes.Contains(s)) throw new InvalidDataException("Physics simulation type must be Static, Dynamic or Kinematic.");
+        if (Preset is { Length: > 128 } || FracturingEffect is { Length: > 260 }) throw new InvalidDataException("Physics preset or break effect is too long.");
+        if (FracturingEffect is { Length: > 0 } e && !e.EndsWith(".effect", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The break effect must be a game .effect path.");
+        foreach (var f in new[] { DamageThreshold, DamageEndurance, ImpulseToDamage })
+            if (f is { } v && (!float.IsFinite(v) || v < 0 || v > 1e9f)) throw new InvalidDataException("Physics damage values must be finite and not negative.");
         return this;
     }
 }
@@ -311,4 +349,9 @@ public sealed record ScenePlacement(string Id, string Name, MeshReference? Mesh,
     public MeshOccluder? Occluder => Added?.Occluder ?? Original?.Occluder;
     // Project materials on its mesh's slots (a game mesh wears its own).
     public ImmutableArray<SlotMaterial> Materials => Added?.Materials is { IsDefault: false } m ? m : [];
+    // Destructible physics of a mesh: a project mesh's own, or the game node's (null: a static mesh). A copy of a game
+    // destructible node made before copies kept their physics is still that node (the game's values).
+    public PropPhysics? Physics => Added is not null ? Added.Physics ?? (Added.Template?.NodeType == NodeFamilies.Destructible ? new PropPhysics() : null) : Original?.Physics;
+    // Where a copy of it goes: a destructible node holding one instance draws it at the instance's offset.
+    public PlacementTransform CopyTransform => Original is { InstanceOffsets.Length: 1 } single ? Transform.Apply(single.InstanceOffsets[0]) : Transform;
 }

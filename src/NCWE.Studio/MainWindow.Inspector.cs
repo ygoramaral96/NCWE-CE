@@ -74,7 +74,7 @@ public sealed partial class MainWindow
                 ShowElevatorIdentity(s, elevator);
                 ElevatorConvertBar.Visibility = Visibility.Collapsed;
                 TransformSection.Visibility = ArrangeSection.Visibility = RoadSection.Visibility = Visibility.Collapsed;
-                ShowElementSections(s, null); ShowCollisionSection(s, null); ShowMaterials(s, null); ShowStreaming(s, null);
+                ShowElementSections(s, null); ShowCollisionSection(s, null); ShowMaterials(s, null); ShowStreaming(s, null); ShowPhysics(s, null);
                 ShowElevatorSection(s, elevator);
                 DeleteButtonText.Text = Loc.T("Delete elevator");
             }
@@ -102,6 +102,7 @@ public sealed partial class MainWindow
             ShowCollisionSection(s, road is null ? selected : null);
             ShowMaterials(s, road is null ? selected : null);
             ShowStreaming(s, road is null ? selected : null);
+            ShowPhysics(s, road is null ? selected : null);
             RoadSection.Visibility = road is not null || vanillaRoad ? Visibility.Visible : Visibility.Collapsed;
             if (road is not null || vanillaRoad) UpdateRoadSection(s);
             DeleteButtonText.Text = road is not null ? (road.IsCable ? Loc.T("Delete cable") : Loc.T("Delete road")) : s.SelectedIds.Count > 1 ? Loc.F("Delete {0} objects", s.SelectedIds.Count) : Loc.T("Delete");

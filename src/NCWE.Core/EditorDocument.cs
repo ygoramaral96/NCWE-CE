@@ -589,7 +589,8 @@ public sealed partial class EditorDocument
     public string Duplicate(string id)
     {
         var item = RequireEditable(id);
-        return Add(item.Mesh ?? throw new InvalidOperationException("Object has no mesh."), item.Transform, item.Name + " copy");
+        if (item.Mesh is null) throw new InvalidOperationException("Object has no mesh.");
+        return DuplicateMany([id]).Single();
     }
 
     public void Delete(string id)
@@ -677,9 +678,9 @@ public sealed partial class EditorDocument
             {
                 string id = "a:" + Guid.NewGuid().ToString("N");
                 // It wears the same project materials.
-                // It keeps the streaming distance and occlusion settings of its original.
-                added = added.Add(id, new(id, name, item.Mesh, item.Transform.Validated())
-                    { Materials = item.Materials, StreamingDistance = item.Added?.StreamingDistance, Occluder = item.Occluder, MeshEdit = item.Added?.MeshEdit,
+                // It keeps the streaming distance, occlusion settings and destructible physics (a game node's values) of its original.
+                added = added.Add(id, new(id, name, item.Mesh, item.CopyTransform.Validated())
+                    { Materials = item.Materials, StreamingDistance = item.Added?.StreamingDistance, Occluder = item.Occluder, MeshEdit = item.Added?.MeshEdit, Physics = item.Physics,
                       NodeReference = item.Added?.NodeReference.Length > 0 ? NodeReferences.Generated(Project.Id, id, name) : "" });
                 created.Add(id);
             }
