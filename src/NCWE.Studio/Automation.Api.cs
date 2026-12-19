@@ -469,6 +469,17 @@ internal sealed partial class Automation
             case "api.project.rename":
                 s.Document.Rename(c.GetProperty("name").GetString()!);
                 return new { ok = true, project = Summary(s, 0) };
+            case "api.project.check":
+            {
+                var report = await s.CheckProjectAsync();
+                if (report is null) return new { ok = false, error = "Open the game first." };
+                return new
+                {
+                    ok = true, errors = report.Errors, warnings = report.Warnings,
+                    findings = report.Findings.Select(f => new { check = f.Check, severity = f.Severity, target = f.Target, detail = f.Detail, position = f.Position is { } q ? new[] { MathF.Round(q.X, 2), MathF.Round(q.Y, 2), MathF.Round(q.Z, 2) } : null }).ToArray(),
+                    not_checked = report.NotChecked
+                };
+            }
             case "api.project.validate": { var errors = await s.ValidateAsync(); return new { ok = true, valid = errors.Count == 0, errors }; }
             case "api.project.import":
             {
@@ -1102,7 +1113,8 @@ internal sealed partial class Automation
         var sounds = items.Any(i => (Str(i, "kind") ?? "").Equals("sound", StringComparison.OrdinalIgnoreCase)) ? s.SoundTemplates() : [];
         foreach (var item in items)
         {
-            var kind = Enum.Parse<ElementKind>(item.GetProperty("kind").GetString()!.Replace("_", ""), true);
+            string kindName = item.GetProperty("kind").GetString()!.Replace("_", "");
+            var kind = kindName.ToLowerInvariant() is "probe" or "envprobe" ? ElementKind.ReflectionProbe : Enum.Parse<ElementKind>(kindName, true);
             var lightType = Str(item, "light_type") is { } lt ? Enum.Parse<LightKind>(lt, true) : LightKind.Point;
             var properties = ElementProperties.Preset(kind, lightType);
             SourceAnchor? template = null;

@@ -124,7 +124,7 @@ internal sealed partial class ToolCatalog
         """;
     private const string ElementItem = """
         {"type":"object","properties":{
-          "kind":{"type":"string","enum":["light","particle","effect","sound","customsound","decal","occluder","door","entity","interior","zone","NpcSpawner","Workspot","Community","CrowdExclusion","PlantClearing"]},
+          "kind":{"type":"string","enum":["light","particle","effect","sound","customsound","decal","occluder","door","entity","interior","zone","NpcSpawner","Workspot","Community","CrowdExclusion","PlantClearing","ReflectionProbe"]},
           "npc":{"type":"object","description":"CharacterRecord and SpawnOnStart; AlwaysSpawned / SpawnInView: Default, Yes, No."},
           "workspot":{"type":"object","description":"Body, Markings, Enabled, Infinite, Static, SnapToGround, MasterSpotId or MasterNodeRef, LookAtNodeRef."},
           "community":{"type":"object","description":"Entries [{Name, CharacterRecord, InitialPhase, ActiveOnStart, Phases:[{Name, Appearances, Periods:[{Hour, Quantity, SpotIds, ExternalSpotRefs, Markings, Sequence}]}]}], StreamingDistance."},
@@ -139,7 +139,15 @@ internal sealed partial class ToolCatalog
             "channels":{"type":["integer","null"],"minimum":1,"maximum":34815,"description":"rendLightChannel mask (34815 = 0x87FF, all: the default). LC_Channel1 alone no longer lights added meshes"},
             "scale_gi":{"type":["integer","null"],"minimum":0,"maximum":255,"description":"share of global illumination (100 = as the game)"},
             "allow_distant_light":{"type":["boolean","null"],"description":"drawn as a distant light far from the camera (new lights: true)"}}},
-          "resource":{"type":"string","description":".particle / .effect / decal .mi / .ent path"},"appearance":{"type":"string"},"alpha":{"type":"number","description":"Decal opacity 0..1"},
+          "resource":{"type":"string","description":".particle / .effect / decal .mi / .ent / .envprobe path (find them with the resource search, kind probe)"},
+          "probe":{"type":"object","description":"ENV (reflection) probe settings (kind ReflectionProbe); a key left out keeps its value. The element's scale is the influence box's half extent (default 5 m); the keys may also sit flat in the item","properties":{
+            "edge_scale":{"type":"array","items":{"type":"number","minimum":0,"maximum":1},"description":"[x, y, z] inner box before blending, as a share of the half extent (default 0.5)"},
+            "ambient_mode":{"type":"string","enum":["eNO_AMBIENT_CONTRIBUTION","eALLOW_AMBIENT_CONTRIBUTION","eOVERRIDE_GI_AMBIENT"],"description":"default eOVERRIDE_GI_AMBIENT"},
+            "neighbor_mode":{"type":"string","enum":["eCLOSEST","eONLY_GLOBAL","eONLY_SELF","eFILL_SURROUNDING"],"description":"default eONLY_SELF"},
+            "emissive_scale":{"type":"number","minimum":0,"maximum":1000},"streaming_distance":{"type":"number","description":"metres, above 0 up to 10000 (default 50)"},
+            "priority":{"type":"integer","minimum":0,"maximum":255,"description":"where probes overlap the highest wins (default 25)"},"all_in_shadow":{"type":"boolean"},
+            "hide_sky_color":{"type":"boolean","description":"the probe adds no sky colour: an interior probe stops tinting the room with the sky"},
+            "light_channels":{"type":"integer","minimum":0,"maximum":4095},"volume_channels":{"type":"integer","minimum":0,"maximum":4095}}},"appearance":{"type":"string"},"alpha":{"type":"number","description":"Decal opacity 0..1"},
           "decal":{"type":"string","description":"decal: id or name of a decal of the user's bank (custom_decals), instead of resource; its scale defaults to its own size"},
           "sound":{"type":"string","description":"sound: name of a loaded game emitter to copy (list_sounds). customsound: id or name of a sound of the custom sound library (custom_sounds)"},
           "volume":{"type":"number","description":"customsound: 0..1"},"min_distance":{"type":"number","description":"customsound: full volume within (m); radius = silent beyond"},
@@ -343,8 +351,11 @@ internal sealed partial class ToolCatalog
             """, RoomAsync);
         Add("add_elements", "Add lights and elements", "Adds lights, particles, effects, decals, sound emitters, occluders, doors, entities, interior zones or gameplay zones (one undo step). An interior zone (kind interior: position, size, interior {…}) is a box in which the game sounds like a room, keeps the weather's fog out and takes the player for inside: without one, rooms built where the game had none sound like the street. A gameplay zone (kind zone: position, size, zone {…}) changes what the player may do inside: weapons put away (restrictions [\"NoCombat\"]), no running or jumping, the walking pace, vehicles slowed or left outside, the police calmed; or it is a security area (safe, restricted, dangerous), or a police-free area.",
             """{"type":"object","properties":{"items":{"type":"array","items":@ElementItem},"select":{"type":"boolean"}},"required":["items"]}""", Forward("api.elements.add", Slow));
-        Add("edit_element", "Edit an element", "Changes the properties of a light, effect, decal, sound, occluder, door, entity or gameplay zone (project or game; a game one becomes a project copy that replaces it). Same property names as add_elements (a zone's go in properties.zone).",
+        Add("edit_element", "Edit an element", "Changes the properties of a light, effect, decal, sound, occluder, door, entity, ENV (reflection) probe or gameplay zone (project or game; a game one becomes a project copy that replaces it). Same property names as add_elements (a zone's go in properties.zone, a probe's in properties.probe: edge_scale, ambient_mode, neighbor_mode, priority, hide_sky_color, all_in_shadow, light_channels…; resource swaps the baked .envprobe).",
             """{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"properties":{"type":"object","description":"Properties to change, with the same keys as add_elements items (temperature, color, intensity, radius, resource, appearance, occluder_type, autohide, door…)"}},"required":["id","properties"]}""", Forward("api.elements.edit"));
+        Add("game_volumes", "Game volumes", "The game's own invisible volumes around the camera: fog boxes, light-channel volumes, GI spaces, ENV (reflection) probes, environment areas (height fog, exposure) and performance areas, nearest first, each with id, type, sector, position, outline size and what it holds (fog density and colour, probe priority and edge scale, channel mask, GI and environment fields). It turns Studio's volumes layer on (the user sees them drawn; hide_layer: true turns it back off) and lists those within radius (50 to 400 m, default 100) of the camera: move the camera first (set_camera). Edit a volume with transform_objects (move or resize), delete_objects (hide it), or edit_element for an ENV probe; a changed volume is the project's copy.",
+            """{"type":"object","properties":{"types":{"type":"array","items":{"type":"string","enum":["fog","channel","gi","probe","env","performance"]},"description":"Only these types (default all)"},"radius":{"type":"number","description":"Metres from the camera, 50 to 400 (default 100)"},"limit":{"type":"integer","description":"At most 100 (default)"},"hide_layer":{"type":"boolean"}}}""",
+            VolumesAsync, readOnly: true, idempotent: true);
         Add("transform_objects", "Move, turn, scale", "Moves, turns or scales objects (one undo step). Either items [{id, position | offset, rotation | rotate_yaw, scale}] or ids with a group offset, rotate_yaw about a pivot (default: their centre) and scale_factor. snap_to_ground rests them on the surface below. Game collision and occluders at a moved mesh follow it.",
             """{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"position":@Vec,"offset":@Vec,"rotation":@Rot,"rotate_yaw":{"type":"number"},"scale":@Scl},"required":["id"]}},"ids":@Ids,"offset":@Vec,"rotate_yaw":{"type":"number"},"scale_factor":{"type":"number"},"pivot":@Vec,"snap_to_ground":{"type":"boolean"}}}""",
             Forward("api.transform"));
@@ -422,8 +433,8 @@ internal sealed partial class ToolCatalog
         // Project
         Add("undo", "Undo", "Undoes the last edits (each tool call that changed the world is one step).", """{"type":"object","properties":{"steps":{"type":"integer"}}}""", Forward("api.undo"));
         Add("redo", "Redo", "Redoes undone edits.", """{"type":"object","properties":{"steps":{"type":"integer"}}}""", Forward("api.redo"));
-        Add("project", "Project", "summary: what the project changed (counts, added objects, elements, collisions, roads); new: a new empty project (name); open / save: a .ncwe file (path; save without path saves in place); rename; validate: check against the installed game.",
-            """{"type":"object","properties":{"action":{"type":"string","enum":["summary","new","open","save","rename","validate"]},"name":{"type":"string"},"path":{"type":"string"},"limit":{"type":"integer"}},"required":["action"]}""",
+        Add("project", "Project", "summary: what the project changed (counts, added objects, elements, collisions, roads); new: a new empty project (name); open / save: a .ncwe file (path; save without path saves in place); rename; validate: check against the installed game; check: find edits that export fine and misbehave in game (game instances moved over 1 m can vanish, a deleted workspot node breaks the export, door copies that may not open, a door's low-poly proxy left over the copy): findings with severity error or warning, target, detail and position, plus what could not be checked. Run it before export_mod.",
+            """{"type":"object","properties":{"action":{"type":"string","enum":["summary","new","open","save","rename","validate","check"]},"name":{"type":"string"},"path":{"type":"string"},"limit":{"type":"integer"}},"required":["action"]}""",
             ProjectAsync);
         Add("organize", "Organize the project (outliner)", "The outliner of the user's project: folders (nested, named, coloured) holding the project's objects (added meshes, elements, collision, roads, edited game objects). list: folders and objects (hidden: true on the objects hidden in the editor, as an import keeps what the other tool hid); new_folder: name, folder (parent), ids (objects and folders to move in), color; move: ids into folder (empty: top level), before (an object id of that folder); rename: one id (object or folder), name; color: ids, color (#RRGGBB, absent clears); delete_folder: one folder id (with_contents also deletes its objects); active: folder new objects go into. A folder can be given by id (f:…) or path (\"Apartment/Kitchen\"). Organise what you build: one folder per room or area, colours by purpose.",
             """{"type":"object","properties":{"action":{"type":"string","enum":["list","new_folder","move","rename","color","delete_folder","active"]},"ids":@Ids,"folder":{"type":"string"},"name":{"type":"string"},"color":{"type":"string","description":"#RRGGBB, e.g. #E05D5D red, #E8934A orange, #D9C24A yellow, #6DBA6A green, #4FB8B0 teal, #4F8FE0 blue, #9C7BE0 violet, #DE6FB4 pink"},"before":{"type":"string"},"with_contents":{"type":"boolean"},"limit":{"type":"integer"}},"required":["action"]}""",
@@ -607,8 +618,40 @@ internal sealed partial class ToolCatalog
             "save" => ToolResult.Json(await Call("api.project.save", a, ct)),
             "rename" => ToolResult.Json(await Call("api.project.rename", a, ct)),
             "validate" => ToolResult.Json(await Call("api.project.validate", a, ct, Slow)),
-            _ => ToolResult.Fail("action: summary, new, open, save, rename or validate.")
+            "check" => ToolResult.Json(await Call("api.project.check", a, ct, Slow)),
+            _ => ToolResult.Fail("action: summary, new, open, save, rename, validate or check.")
         };
+    }
+
+    // The game's volumes around the camera (fog, light channels, GI spaces, ENV probes, environment areas,
+    // performance areas). Studio lists the ones it draws, so the layer goes on and the call waits for the first list.
+    private async Task<ToolResult> VolumesAsync(JsonObject a, CancellationToken ct)
+    {
+        float radius = Math.Clamp((float?)a["radius"] ?? 100f, 50f, 400f);
+        var types = (a["types"] as JsonArray)?.Select(t => t?.GetValue<string>()?.ToLowerInvariant() ?? "").Where(t => t.Length > 0).ToHashSet() ?? [];
+        int limit = Math.Clamp((int?)a["limit"] ?? 100, 1, 100);
+        JsonObject? list = null;
+        for (int attempt = 0; attempt < 12 && !ct.IsCancellationRequested; attempt++)
+        {
+            var request = new JsonObject
+            {
+                ["volumes"] = new JsonObject { ["mode"] = true, ["range"] = radius, ["labels"] = true },
+                ["check_volumes"] = new JsonObject { ["list"] = radius }
+            };
+            var reply = await Call("api.view", request, ct, Slow);
+            list = reply["volume_list"] as JsonObject;
+            if (list?["volumes"] is JsonArray { Count: > 0 }) break;
+            await Task.Delay(750, ct);
+        }
+        var volumes = (list?["volumes"] as JsonArray)?.OfType<JsonObject>()
+            .Where(v => types.Count == 0 || types.Contains(v["type"]?.GetValue<string>() ?? "")).Take(limit).ToArray() ?? [];
+        bool hide = a["hide_layer"]?.GetValue<bool>() == true;
+        if (hide) await Call("api.view", new JsonObject { ["volumes"] = new JsonObject { ["mode"] = false } }, ct);
+        return ToolResult.Json(new JsonObject
+        {
+            ["radius"] = radius, ["count"] = volumes.Length, ["volumes"] = new JsonArray(volumes.Select(v => (JsonNode)v.DeepClone()).ToArray()),
+            ["note"] = volumes.Length == 0 ? "Nothing listed: the camera may be far from loaded sectors, or the layer is still reading them. Move the camera (set_camera), wait_for_streaming and call again." : null
+        });
     }
 }
 
