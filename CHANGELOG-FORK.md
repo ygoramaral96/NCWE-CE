@@ -4,6 +4,16 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-20 — Export sem remendo: oclusor das peças e céu das sondas
+
+- **Corrigido:** toda malha do projeto (peça nova, não cópia de nó do jogo) saía com `occluderType` Default, e cada parede virava
+  oclusor: de dentro, pela porta ou pelo vidro, a cidade sumia. Agora sai **None**, salvo se a peça tiver oclusor próprio
+  (Inspector ▸ Oclusão ou `set_mesh_occlusion`). Cópia de nó do jogo continua com o valor do jogo.
+- **Novo:** `skyScale` da sonda de reflexo (`ReflectionProbeSettings.SkyScale`, padrão 1 como no jogo): no `.ncwe`, no Inspector
+  ("Força do céu") e no MCP (`probe.sky_scale` no `add_elements`/`edit_element`; `get_objects` mostra). Lido das sondas do jogo.
+- Com o painel de luz e as clareiras de plantas, o export já grava o que o `remendo_luz_ncwe.py`, o `oclusor_pecas.py` e o
+  `sonda.py` faziam depois. Provado no export de uma cópia da NetWatch lida pelo WolvenKit CLI (3.185 peças None, 10 sondas, 9 cápsulas).
+
 ## 2026-12-18 — MCP: vistoria do projeto e volumes do jogo
 
 ### Novo
