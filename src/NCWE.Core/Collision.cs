@@ -109,6 +109,9 @@ public sealed record MeshOccluder(string Type, int AutohideScale = 255)
         "Default: the mesh occludes what is behind it", "None: never hides anything", "Detail: small occluder", "Minor interior",
         "Major interior", "Exterior: building shell"
     ];
+    // A project mesh with no setting of its own (not a copy of a game node, which keeps the game's): a piece of a room
+    // that hid what is behind it made the city outside vanish through doors and windows.
+    public static readonly MeshOccluder ProjectDefault = new("None");
     public MeshOccluder Validated()
     {
         if (!Types.Contains(Type)) throw new InvalidDataException($"Unknown occluder type {Type}.");
