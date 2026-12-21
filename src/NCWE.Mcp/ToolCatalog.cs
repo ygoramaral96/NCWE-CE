@@ -204,6 +204,8 @@ internal sealed partial class ToolCatalog
           "streaming_distance":{"type":"number","description":"Metres from its position within which the game loads the mesh (default: from its size)"},
           "cast_shadows":{"type":"string","enum":["Default","Always","Never"],"description":"Meshes: whether it casts the sun's shadow (Default: as the mesh file says)"},
           "cast_local_shadows":{"type":"string","enum":["Default","Always","Never"],"description":"Meshes: whether it casts the lamps' shadows (Always on an invisible shadow box stops light leaking through a wall)"},
+          "destructible":{"type":"boolean","description":"Place the mesh as the game's destructible prop node, so it reacts to punches and bumps like the game's own (a static mesh with a collision box stays rigid whatever the box's preset). Every value (rolls or breaks, collision preset, damage, break particles) is copied from the game's node of the same mesh; fails with a clear error when the game has none (then pass destructible_like). Do not add a collision box: the mesh brings its own physics shapes."},
+          "destructible_like":{"type":"string","description":"A game .mesh whose destructible node to copy (e.g. a similar chair or box) when this mesh has none"},
           "door":{"type":"object","description":"Door behaviour for door templates (see add_elements)"}
         },"required":["asset","position"]}
         """;
@@ -387,6 +389,14 @@ internal sealed partial class ToolCatalog
         Add("set_mesh_occlusion", "Mesh occlusion", "Sets how a mesh occludes what is behind it (type Default/None/Detail/MinorInterior/MajorInterior/Exterior, autohide 0–255). A game mesh becomes a project copy of its node that keeps its collision.",
             """{"type":"object","properties":{"id":{"type":"string"},"type":{"type":"string","enum":["Default","None","Detail","MinorInterior","MajorInterior","Exterior"]},"autohide":{"type":"integer"}},"required":["id","type"]}""",
             Forward("api.occlusion.mesh"));
+        Add("set_physics", "Destructible prop", "Makes meshes destructible props (written as the game's destructible node: they roll, tip over or break when punched, bumped or shot) or static again, and sets their physics values. By default every value is the game's own for the mesh (or for 'like'); a key in 'values' overrides one value, a key set to null gives the game's back, game_values:true drops every override. A copy of a game destructible keeps its node's values. Leave props fixed to furniture or walls (monitor arms, drawers, cabinet doors) static. A game mesh becomes a project copy (its id is returned). get_objects shows physics (overrides and the values written).",
+            """
+            {"type":"object","properties":{"ids":@Ids,"destructible":{"type":"boolean","description":"true: destructible; false: a static mesh. Omit to keep."},
+              "like":{"type":["string","null"],"description":"A game .mesh whose destructible node to copy when this mesh has none (null: this mesh)"},
+              "game_values":{"type":"boolean","description":"Drop every override (the game's values for the mesh or 'like')"},
+              "values":{"type":"object","description":"Overrides (null: the game's value): simulation_type (Static/Dynamic/Kinematic), is_destructible, turn_dynamic_on_impulse, start_inactive, use_aggregate, enable_self_collision_in_aggregate, is_workspot, accumulate_damage (booleans), damage_threshold, damage_endurance, impulse_to_damage (numbers), preset, fracturing_effect (strings; a game .effect or empty), systems_to_notify_flags, sim_mask1, sim_mask2, query_mask1, query_mask2 (integers)"}},"required":["ids"]}
+            """,
+            Forward("api.physics"));
         Add("set_streaming_distance", "Streaming distance", "Sets how far from their position (metres) the game loads project meshes, so large or distant builds stay visible from afar (0: automatic, from the mesh size and its pivot offset; at most 10000). get_objects shows the current and automatic distances.",
             """{"type":"object","properties":{"ids":@Ids,"distance":{"type":"number","minimum":0,"maximum":10000}},"required":["ids","distance"]}""",
             Forward("api.streaming"));

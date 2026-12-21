@@ -230,6 +230,8 @@ internal sealed partial class StudioSession
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public MeshShadows? Shadows { get; init; }
         public ImmutableArray<SlotMaterial> Materials { get; init; } = [];
+        // A destructible prop (a game node's values, or the project mesh's settings).
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public PropPhysics? Physics { get; init; }
     }
 
     public (Prefab Prefab, List<string> Skipped) CapturePrefab(IEnumerable<string> ids, string name, Vector3? pivot)
@@ -246,7 +248,7 @@ internal sealed partial class StudioSession
         var result = new List<PrefabItem>(); var skipped = new List<string>();
         foreach (var o in items)
         {
-            var local = Local(o.Transform);
+            var local = Local(o.Mesh is not null && o.ElementProperties is null && !o.IsCollision ? o.CopyTransform : o.Transform);
             if (o.IsCollision)
             {
                 var shapes = o.CollisionShapes;
@@ -264,7 +266,7 @@ internal sealed partial class StudioSession
             else if (o.Original?.Entity is { } entity)
                 result.Add(new("element", o.Name, local) { Element = ElementProperties.Preset(entity.IsDoor ? ElementKind.Door : ElementKind.Entity) with { Resource = entity.Template, Appearance = entity.Appearance, Door = entity.Door } });
             else if (o.Mesh is not null)
-                result.Add(new("mesh", o.Name, local) { Mesh = o.Mesh, Occluder = o.Added?.Occluder, Shadows = o.Added?.Shadows, Materials = o.Added?.Materials is { IsDefaultOrEmpty: false } worn ? worn : [] });
+                result.Add(new("mesh", o.Name, local) { Mesh = o.Mesh, Occluder = o.Added?.Occluder, Shadows = o.Added?.Shadows, Materials = o.Added?.Materials is { IsDefaultOrEmpty: false } worn ? worn : [], Physics = o.Physics });
             else skipped.Add(o.Id + " (" + KindOf(o) + ")");
         }
         if (result.Count == 0) throw new InvalidOperationException("Nothing in this selection can be part of a prefab.");
@@ -299,7 +301,7 @@ internal sealed partial class StudioSession
             switch (item.Kind)
             {
                 case "mesh" when item.Mesh is { } mesh:
-                    objects.Add(new AuthoredPlacement(EditorDocument.NewObjectId(), item.Name, mesh, t) { Occluder = item.Occluder, Shadows = item.Shadows, Materials = Worn(item.Materials) }); break;
+                    objects.Add(new AuthoredPlacement(EditorDocument.NewObjectId(), item.Name, mesh, t) { Occluder = item.Occluder, Shadows = item.Shadows, Materials = Worn(item.Materials), Physics = item.Physics }); break;
                 case "element" when item.Element is { } properties:
                     elements.Add(new AuthoredElement(AuthoredElement.NewId(), Unique(item.Name, elementNames), properties, t)); break;
                 case "collision" when !item.Shapes.IsDefaultOrEmpty:

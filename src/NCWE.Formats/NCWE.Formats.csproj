@@ -2,6 +2,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="TerrainExport" />
     <EmbeddedResource Include="Puppets/NativeInteractionScenes.json" />
+    <EmbeddedResource Include="Data/destructible-props.json" />
     <ProjectReference Include="../NCWE.Core/NCWE.Core.csproj" />
     <PackageReference Include="WolvenKit.Modkit" Version="9.1.1-ncwe25.2" ExcludeAssets="contentFiles" />
     <!-- Custom mesh import: Assimp reads FBX, OBJ, DAE, glTF...; ImageSharp decodes textures;

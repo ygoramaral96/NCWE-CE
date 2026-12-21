@@ -511,7 +511,7 @@ public sealed partial class EditorDocument
         var after = last.After with { Added = last.After.Added.SetItem(id, item with { Transform = transform.Validated() }) };
         var previous = Project;
         _undo.Pop(); _undo.Push(last with { After = after });
-        Project = Project with { Changes = after }; Revision++;
+        Project = Project with { Changes = after }; Revision++; Sent(previous);
         Edited?.Invoke(previous, Project, last.Name);
         return true;
     }
@@ -557,7 +557,7 @@ public sealed partial class EditorDocument
         {
             if (item.Mesh.Hash == 0 || string.IsNullOrWhiteSpace(item.Mesh.Path)) throw new InvalidDataException("An added object requires a resource reference.");
             if (!item.Id.StartsWith("a:", StringComparison.Ordinal) || changes.Added.ContainsKey(item.Id)) throw new InvalidOperationException("An added object needs a new a: identity.");
-            var validated = item with { Transform = item.Transform.Validated(), Occluder = item.Occluder?.Validated(), Shadows = item.Shadows?.Validated() is { IsDefault: false } sh ? sh : null, StreamingDistance = ValidStreamingDistance(item.StreamingDistance) };
+            var validated = item with { Transform = item.Transform.Validated(), Occluder = item.Occluder?.Validated(), Shadows = item.Shadows?.Validated() is { IsDefault: false } sh ? sh : null, Physics = item.Physics?.Validated(), StreamingDistance = ValidStreamingDistance(item.StreamingDistance) };
             changes = changes with { Added = changes.Added.Add(validated.Id, validated) }; created.Add(validated.Id);
         }
         foreach (var element in elements)
@@ -589,7 +589,8 @@ public sealed partial class EditorDocument
     public string Duplicate(string id)
     {
         var item = RequireEditable(id);
-        return Add(item.Mesh ?? throw new InvalidOperationException("Object has no mesh."), item.Transform, item.Name + " copy");
+        if (item.Mesh is null) throw new InvalidOperationException("Object has no mesh.");
+        return DuplicateMany([id]).Single();
     }
 
     public void Delete(string id)
@@ -677,9 +678,9 @@ public sealed partial class EditorDocument
             {
                 string id = "a:" + Guid.NewGuid().ToString("N");
                 // It wears the same project materials.
-                // It keeps the streaming distance and occlusion settings of its original.
-                added = added.Add(id, new(id, name, item.Mesh, item.Transform.Validated())
-                    { Materials = item.Materials, StreamingDistance = item.Added?.StreamingDistance, Occluder = item.Occluder, Shadows = item.Added?.Shadows, MeshEdit = item.Added?.MeshEdit,
+                // It keeps the streaming distance, occlusion settings and destructible physics (a game node's values) of its original.
+                added = added.Add(id, new(id, name, item.Mesh, item.CopyTransform.Validated())
+                    { Materials = item.Materials, StreamingDistance = item.Added?.StreamingDistance, Occluder = item.Occluder, Shadows = item.Added?.Shadows, MeshEdit = item.Added?.MeshEdit, Physics = item.Physics,
                       NodeReference = item.Added?.NodeReference.Length > 0 ? NodeReferences.Generated(Project.Id, id, name) : "" });
                 created.Add(id);
             }
@@ -1055,8 +1056,8 @@ public sealed partial class EditorDocument
         Selection = command.SelectionBefore;
         if (command.SelectionOnly) { _redo.Push(command); return; }
         var before = Project;
-        Project = Project with { Changes = command.Before, Sources = command.SourcesBefore.SetItems(_explicitSources) };
-        _redo.Push(command); Revision++;
+        Project = Settled(Project with { Changes = command.Before, Sources = SourcesOf(command.SourcesBefore) }, null, before);
+        _redo.Push(command); Revision++; Sent(before);
         Edited?.Invoke(before, Project, "Undo " + command.Name);
     }
     public void Redo()
@@ -1072,8 +1073,8 @@ public sealed partial class EditorDocument
         Selection = command.SelectionAfter;
         if (command.SelectionOnly) { _undo.Push(command); return; }
         var before = Project;
-        Project = Project with { Changes = command.After, Sources = command.SourcesAfter.SetItems(_explicitSources) };
-        _undo.Push(command); Revision++;
+        Project = Settled(Project with { Changes = command.After, Sources = SourcesOf(command.SourcesAfter) }, null, before);
+        _undo.Push(command); Revision++; Sent(before);
         Edited?.Invoke(before, Project, "Redo " + command.Name);
     }
 
@@ -1089,7 +1090,7 @@ public sealed partial class EditorDocument
     private void ApplyExternalDelta(ProjectDelta delta)
     {
         if (delta.IsEmpty) return;
-        Project = delta.ApplyTo(Project);
+        delta = Merge(delta);
         if (!delta.Sources.IsEmpty) _explicitSources = _explicitSources.SetItems(delta.Sources);
         Rebase(_undo, delta); Rebase(_redo, delta);
         Revision++; _links = null;
@@ -1181,7 +1182,7 @@ public sealed partial class EditorDocument
         var previous = Project;
         _undo.Push(new(name, Project.Changes, after, Project.Sources, sources)
         { SelectionBefore = Selection, SelectionAfter = Selection });
-        _redo.Clear(); Project = Project with { Changes = after, Sources = sources }; Revision++;
+        _redo.Clear(); Project = Project with { Changes = after, Sources = sources }; Revision++; Sent(previous);
         Edited?.Invoke(previous, Project, name);
     }
 
@@ -1207,6 +1208,7 @@ public sealed partial class EditorDocument
                 throw new InvalidDataException("Authored object has an invalid identity or mesh.");
             _ = added.Transform.Validated();
             _ = added.Occluder?.Validated();
+            _ = added.Physics?.Validated();
             if (added.Template is { } template && (!project.Sources.TryGetValue(template.Sector.Hash, out var source) || source != template.Sector))
                 throw new InvalidDataException("A copied mesh node has no source baseline.");
             foreach (var replaced in added.Replaces.IsDefault ? [] : added.Replaces)

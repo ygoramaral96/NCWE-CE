@@ -208,6 +208,25 @@ internal sealed partial class Automation
                 bool ok = s.ApplyDocument(() => created = s.Document.SetOccluder(id, occluder));
                 return new { ok, id = created, replaced = created != id, error = s.Error };
             }
+            case "api.physics":
+            {
+                var ids = Ids(c, "ids").ToArray();
+                bool? on = c.TryGetProperty("destructible", out var d) && d.ValueKind is JsonValueKind.True or JsonValueKind.False ? d.GetBoolean() : null;
+                PropPhysics Change(PropPhysics p)
+                {
+                    if (c.TryGetProperty("game_values", out var g) && g.ValueKind == JsonValueKind.True) p = new PropPhysics { Like = p.Like };
+                    if (c.TryGetProperty("like", out var like)) p = p with { Like = like.ValueKind == JsonValueKind.String && like.GetString() is { Length: > 0 } l ? l : null };
+                    if (c.TryGetProperty("values", out var values) && values.ValueKind == JsonValueKind.Object)
+                        foreach (var v in values.EnumerateObject())
+                            p = PhysicsSetters.TryGetValue(v.Name, out var set) ? set(p, v.Value) : throw new InvalidOperationException("Unknown physics value: " + v.Name);
+                    return p;
+                }
+                IReadOnlyList<string>? result = null;
+                try { result = s.SetPhysics(ids, p => on == false ? null : on == true || p is not null ? Change(p ?? new PropPhysics()) : null, on == false ? "Make static" : "Destructible prop"); }
+                catch (Exception ex) when (ex is InvalidOperationException or FormatException) { s.Error = ex.Message; }
+                return new { ok = result is not null, ids = result, error = result is null ? s.Error : null,
+                    objects = (result ?? []).Select(s.Document.TryGetObject).OfType<ScenePlacement>().Select(o => Info(s, o, true)).ToArray() };
+            }
             case "api.streaming":
             {
                 var ids = Ids(c, "ids").ToArray();
@@ -571,6 +590,43 @@ internal sealed partial class Automation
         return false;
     }
 
+    // set_physics "values": one override each (null: the game's value again).
+    private static readonly Dictionary<string, Func<PropPhysics, JsonElement, PropPhysics>> PhysicsSetters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["simulation_type"] = (p, v) => p with { SimulationType = PhysicsText(v) },
+        ["is_destructible"] = (p, v) => p with { IsDestructible = PhysicsBool(v) },
+        ["turn_dynamic_on_impulse"] = (p, v) => p with { TurnDynamicOnImpulse = PhysicsBool(v) },
+        ["start_inactive"] = (p, v) => p with { StartInactive = PhysicsBool(v) },
+        ["use_aggregate"] = (p, v) => p with { UseAggregate = PhysicsBool(v) },
+        ["enable_self_collision_in_aggregate"] = (p, v) => p with { EnableSelfCollisionInAggregate = PhysicsBool(v) },
+        ["is_workspot"] = (p, v) => p with { IsWorkspot = PhysicsBool(v) },
+        ["accumulate_damage"] = (p, v) => p with { AccumulateDamage = PhysicsBool(v) },
+        ["damage_threshold"] = (p, v) => p with { DamageThreshold = v.ValueKind == JsonValueKind.Null ? null : v.GetSingle() },
+        ["damage_endurance"] = (p, v) => p with { DamageEndurance = v.ValueKind == JsonValueKind.Null ? null : v.GetSingle() },
+        ["impulse_to_damage"] = (p, v) => p with { ImpulseToDamage = v.ValueKind == JsonValueKind.Null ? null : v.GetSingle() },
+        ["preset"] = (p, v) => p with { Preset = PhysicsText(v) },
+        ["fracturing_effect"] = (p, v) => p with { FracturingEffect = PhysicsText(v) },
+        ["systems_to_notify_flags"] = (p, v) => p with { SystemsToNotifyFlags = v.ValueKind == JsonValueKind.Null ? null : v.GetUInt16() },
+        ["sim_mask1"] = (p, v) => p with { SimMask1 = PhysicsMask(v) },
+        ["sim_mask2"] = (p, v) => p with { SimMask2 = PhysicsMask(v) },
+        ["query_mask1"] = (p, v) => p with { QueryMask1 = PhysicsMask(v) },
+        ["query_mask2"] = (p, v) => p with { QueryMask2 = PhysicsMask(v) },
+    };
+    private static bool? PhysicsBool(JsonElement v) => v.ValueKind switch { JsonValueKind.Null => null, JsonValueKind.True => true, JsonValueKind.False => false, _ => throw new InvalidOperationException("A physics flag must be true, false or null.") };
+    private static string? PhysicsText(JsonElement v) => v.ValueKind switch { JsonValueKind.Null => null, JsonValueKind.String => v.GetString(), _ => throw new InvalidOperationException("Expected a string or null.") };
+    private static ulong? PhysicsMask(JsonElement v) => v.ValueKind switch { JsonValueKind.Null => null, JsonValueKind.String => ulong.Parse(v.GetString()!), _ => v.GetUInt64() };
+
+    // get_objects: a mesh's destructible settings (the project's overrides and the values the export writes).
+    private static object PhysicsInfo(ScenePlacement o)
+    {
+        if (o.Physics is not { } physics) return new { destructible = false, game_has_values = DestructibleTemplates.For(o.Mesh!.Path) is not null };
+        var game = DestructibleTemplates.For(physics.Like ?? o.Mesh!.Path);
+        DestructibleTemplate? written = game is not null ? DestructibleNodes.Overlay(game, physics) : physics.Complete ? DestructibleNodes.Overlay(new DestructibleTemplate(), physics) : null;
+        return new { destructible = true, like = physics.Like, game_values = physics.LikeGame, overrides = physics.LikeGame ? null : physics,
+            values = written is null ? null : (object)(written with { Count = 0 }),
+            error = written is null ? $"The game has no destructible node for {physics.Like ?? o.Mesh!.Path}: set 'like'." : null };
+    }
+
     private object Info(StudioSession s, ScenePlacement o, bool detail)
     {
         var bounds = s.GameBounds(o);
@@ -591,6 +647,7 @@ internal sealed partial class Automation
             // Shadows the mesh casts, when not left to the mesh file (project meshes and game nodes alike).
             shadows = detail ? o.Added?.Shadows ?? o.Original?.Shadows : null,
             // Project meshes: the chosen streaming distance (null: automatic) and the automatic one.
+            physics = detail && o.Mesh is not null && o.ElementProperties is null ? PhysicsInfo(o) : null,
             streaming = detail && o.Added is { } added ? new { distance = added.StreamingDistance, automatic = bounds is { } sb ? R(NCWE.Formats.WorldResourceWriter.StreamingRange(sb, o.Transform.Position, null)) : (float?)null } : null,
             linked = detail ? new { collision = s.Document.CollisionOf(o.Id), occluders = s.Document.OccludersOf(o.Id), attached_collisions = s.Document.AttachedCollisions(o.Id), moves_with = s.Document.LinkedTo(o.Id) } : null,
             replaces = (o.Element?.Replaces ?? o.Added?.Replaces ?? o.AuthoredCollision?.Replaces) is { IsDefaultOrEmpty: false } replaced ? replaced : default(ImmutableArray<string>?)
@@ -1066,6 +1123,12 @@ internal sealed partial class Automation
                 if (OptFloat(item, "streaming_distance") is { } streaming) placement = placement with { StreamingDistance = streaming };
                 if (Str(item, "cast_shadows") is not null || Str(item, "cast_local_shadows") is not null)
                     placement = placement with { Shadows = new MeshShadows(Str(item, "cast_shadows") ?? "Default", Str(item, "cast_local_shadows") ?? "Default").Validated() };
+                if (item.TryGetProperty("destructible", out var wantDestructible) && wantDestructible.ValueKind == JsonValueKind.True)
+                {
+                    var physics = new PropPhysics { Like = Str(item, "destructible_like") }.Validated();
+                    _ = NCWE.Formats.DestructibleNodes.TemplateFor(resource.Path, physics); // fails now, not at export
+                    placement = placement with { Physics = physics };
+                }
                 objects.Add(placement); order.Add(placement.Id);
                 // Placed meshes have no game collision of their own: a fitted box that follows them.
                 if (collision is "box" && facts is { } f2 && f2.Max.X > f2.Min.X)
@@ -1219,7 +1282,17 @@ internal sealed partial class Automation
         if (OptFloat(j, "inner_angle") is { } inner) p = p with { InnerAngle = inner };
         if (OptFloat(j, "outer_angle") is { } outer) p = p with { OuterAngle = outer };
         if (j.TryGetProperty("shadows", out var sh) && sh.ValueKind is JsonValueKind.True or JsonValueKind.False) p = p with { Shadows = sh.GetBoolean() };
-        if (p.Kind == ElementKind.Light && j.TryGetProperty("light", out var lj) && lj.ValueKind == JsonValueKind.Object) p = p with { Light = LightFromJson(lj, p.Light ?? new LightSettings()) };
+        if (p.Kind == ElementKind.Light && j.TryGetProperty("light", out var lj) && lj.ValueKind == JsonValueKind.Object)
+        {
+            p = p with { Light = LightFromJson(lj, p.Light ?? new LightSettings()) };
+            var cleared = new List<string>(5);
+            if (lj.TryGetProperty("unit", out _)) cleared.Add("unit");
+            if (lj.TryGetProperty("spot_capsule", out _)) cleared.Add("spotCapsule");
+            if (lj.TryGetProperty("channels", out _)) cleared.Add("lightChannel");
+            if (lj.TryGetProperty("scale_gi", out _)) cleared.Add("scaleGI");
+            if (lj.TryGetProperty("allow_distant_light", out _)) cleared.Add("allowDistantLight");
+            if (cleared.Count > 0) p = LightStore.ClearCarrierKeys(p, cleared);
+        }
         if (Str(j, "resource") is { } res) p = p with { Resource = res.Replace('/', '\\') };
         if (Str(j, "appearance") is { } look) p = p with { Appearance = look };
         if (OptFloat(j, "alpha") is { } alpha) p = p with { Alpha = alpha };

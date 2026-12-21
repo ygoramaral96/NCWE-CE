@@ -1284,6 +1284,11 @@
                                     </StackPanel>
                                 </local:PanelSection>
 
+                                <!-- Destructible prop: a mesh written as the game's destructible node (MainWindow.Physics.cs) -->
+                                <local:PanelSection x:Name="PhysicsSection" Header="Destructible prop" Key="InspectorPhysics" Visibility="Collapsed">
+                                    <StackPanel x:Name="PhysicsPanel" Spacing="6" />
+                                </local:PanelSection>
+
                                 <!-- Streaming: how far away the game loads a project mesh (MainWindow.Streaming.cs) -->
                                 <local:PanelSection x:Name="StreamingSection" Header="Streaming" Key="InspectorStreaming" Visibility="Collapsed">
                                     <StackPanel x:Name="StreamingPanel" Spacing="6" />

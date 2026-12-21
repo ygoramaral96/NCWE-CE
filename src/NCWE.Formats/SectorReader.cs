@@ -284,7 +284,7 @@ public static class SectorReader
                 if (!whole) restriction ??= display.Note ?? $"{type} is displayed but not editable.";
                 support = whole ? PlacementSupport.NodeTransform : PlacementSupport.Unsupported;
                 if (node is worldInstancedDestructibleMeshNode destructible)
-                { Add(anchor, name, mesh, transform, support, restriction, offsets: DestructibleOffsets(destructible)); continue; }
+                { Add(anchor, name, mesh, transform, support, restriction, offsets: DestructibleOffsets(destructible), physics: DestructibleNodes.AsPhysics(DestructibleNodes.Read(destructible))); continue; }
             }
             else if ((node as worldCollisionNode ?? (node is worldCookedCollisionNode cookedCollision ? CookedNodes.Collision(cookedCollision, setup) : null))
                 is { CompiledData.Buffer.Data: CollisionBuffer collisionBuffer } collisionNode && collisionBuffer.Actors.Count > 0)
@@ -363,7 +363,7 @@ public static class SectorReader
                 PlacementSupport.Unsupported, cable ? "Cable bent along its curve; display only." : "Bended (road) mesh rebuilt from its template; display only.", deformation: frames);
         }
 
-        void Add(SourceAnchor anchor, string name, MeshReference? mesh, PlacementTransform transform, PlacementSupport support, string? diagnostic, float nearHide = 0, DebugMarker? marker = null, ImmutableArray<Matrix4x4> deformation = default, ImmutableArray<PlacementTransform> offsets = default, ElementProperties? element = null, EntityInfo? entityInfo = null, ImmutableArray<EntityPart> parts = default, ulong proxyOwner = 0, bool occluderNode = false, float streaming = 0, worldStaticDecalNode? decal = null)
+        void Add(SourceAnchor anchor, string name, MeshReference? mesh, PlacementTransform transform, PlacementSupport support, string? diagnostic, float nearHide = 0, DebugMarker? marker = null, ImmutableArray<Matrix4x4> deformation = default, ImmutableArray<PlacementTransform> offsets = default, ElementProperties? element = null, EntityInfo? entityInfo = null, ImmutableArray<EntityPart> parts = default, ulong proxyOwner = 0, bool occluderNode = false, float streaming = 0, worldStaticDecalNode? decal = null, PropPhysics? physics = null)
         {
             // Plants have their own limit: they never crowd the sector's other placements out.
             if (placements.Count - Math.Min(plants, MaximumFoliagePerSector) >= maximumPlacements) throw new NotSupportedException("Sector exceeds the placement expansion limit.");
@@ -389,7 +389,7 @@ public static class SectorReader
                 QuestPrefabRef = owner.GlobalRef(),
                 PopulationId = chunk is worldCompiledCommunityAreaNode area ? (ulong)area.SourceObjectId.Hash
                     : chunk is worldAISpotNode or worldPopulationSpawnerNode ? owner.GlobalRef() : 0,
-                MaxStreamingDistance = streaming > 0 ? streaming : owner.Streaming(), NearHideDistance = nearHide, Marker = marker, Deformation = deformation.IsDefault ? [] : deformation, InstanceOffsets = offsets.IsDefault ? [] : offsets, Element = element, Entity = entityInfo, EntityParts = parts.IsDefault ? [] : parts, ProxyOwner = proxyOwner, OccluderNode = occluderNode,
+                MaxStreamingDistance = streaming > 0 ? streaming : owner.Streaming(), NearHideDistance = nearHide, Marker = marker, Deformation = deformation.IsDefault ? [] : deformation, InstanceOffsets = offsets.IsDefault ? [] : offsets, Element = element, Entity = entityInfo, EntityParts = parts.IsDefault ? [] : parts, ProxyOwner = proxyOwner, OccluderNode = occluderNode, Physics = physics,
                 Decal = (decal ?? chunk as worldStaticDecalNode) is { } decalNode
                     ? new(decalNode.Material.DepotPath.GetRedHash(), decalNode.HorizontalFlip, decalNode.VerticalFlip, float.IsFinite(decalNode.AutoHideDistance) ? Math.Max(0, decalNode.AutoHideDistance) : 0, (int)decalNode.OrderNo, decalNode.IsStretchingEnabled)
                     {
