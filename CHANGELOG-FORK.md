@@ -4,6 +4,27 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-19 — Cópia de prop destrutível e painel de física
+
+- **Corrigido:** copiar um prop destrutível do jogo (Ctrl+D, `duplicate_objects`, prefab, copiar e colar, material, edição de malha)
+  fazia uma malha estática. A cópia agora sai com o `Physics` do nó original (todos os valores do nó do jogo) e no lugar onde a
+  instância é desenhada. Cópia de objeto do projeto com `Physics` também o mantém.
+- **Novo:** Inspector ▸ **Prop destrutível**: liga/desliga e edita cada valor (corpo, quebra, agregado, workspot, dano, preset,
+  efeito ao quebrar, máscaras). O padrão é o valor do jogo para a malha; o ↺ de cada campo volta ao do jogo. Num prop do jogo, a
+  mudança cria uma cópia do projeto no lugar dele (como material).
+- **Novo:** MCP `set_physics` (`destructible`, `like`, `values`, `game_values`); `get_objects` mostra as sobrescritas e os valores gravados.
+- `PropPhysics` ganha campos opcionais (cada um sobrescreve o do jogo); sem eles o `.ncwe` continua `{"Like": null}`.
+- Cache de setores renovado (`ncwe-snapshot-v34p1`): a 1ª abertura relê os setores.
+- Provado: `.local/prova-copia-destr` (18 itens, com os arquivos do jogo e o export).
+
+## 2026-12-19 — Props que reagem a soco (nó destrutível do jogo)
+
+- **Novo:** `AuthoredPlacement.Physics` (`PropPhysics`, opcional `Like`). O export grava o prop como `worldInstancedDestructibleMeshNode` com
+  todos os valores copiados do nó do jogo da mesma mesh (tabela embutida de 1926 meshes, lida dos setores). MCP `place_objects`:
+  `destructible: true` (+ `destructible_like`); `get_objects` mostra `physics`.
+- **Corrigido:** a verificação do export comparava `InstanceOffsets` por referência (falhava em nó com instâncias).
+- Sem caixa de colisão nesses props: a forma física vem da própria mesh.
+
 ## 2026-12-20 — Sincronizado com o Open2077 (`f97a07b`)
 
 O Open2077 aceitou em 19/12 os PRs #2 a #7 (o #7 é o nosso: campos de luz e zonas de limpeza de plantas). Trazido o `main` deles.

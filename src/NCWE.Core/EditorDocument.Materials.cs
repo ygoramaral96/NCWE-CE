@@ -97,7 +97,7 @@ public sealed partial class EditorDocument
             {
                 // A whole node keeps every property of the game's; an instance becomes a mesh node of its own.
                 Template = original.Source.InstanceIndex >= 0 ? null : original.Source,
-                Replaces = [id], Occluder = original.Source.InstanceIndex >= 0 ? null : original.Occluder,
+                Replaces = [id], Occluder = original.Source.InstanceIndex >= 0 ? null : original.Occluder, Physics = original.Physics,
                 Materials = slotNames.Aggregate(ImmutableArray<SlotMaterial>.Empty, (current, slot) => Assign(current, slot, materialId))
             };
             changes.Modified.TryGetValue(id, out var existing);
