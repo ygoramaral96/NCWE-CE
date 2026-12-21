@@ -56,6 +56,10 @@ public sealed partial class MainWindow
         var shadow = new CheckBox { Content = Loc.T("All in shadow"), IsChecked = settings.AllInShadow };
         shadow.Click += (_, _) => Apply(p => p with { AllInShadow = shadow.IsChecked == true });
         ProbeEditor.Children.Add(shadow);
+        var sky = new CheckBox { Content = Loc.T("Hide sky colour"), IsChecked = settings.HideSkyColor };
+        ToolTipService.SetToolTip(sky, Loc.T("The probe adds no sky colour: an interior stops taking the sky's tint."));
+        sky.Click += (_, _) => Apply(p => p with { HideSkyColor = sky.IsChecked == true });
+        ProbeEditor.Children.Add(sky);
     }
 
     private static string ProbeModeLabel(string value) => value switch

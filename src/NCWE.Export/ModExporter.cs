@@ -141,6 +141,11 @@ public static class ModExporter
         // terrain cells without a collision node to replace).
         string? configuration = null;
         var configurationWarnings = new List<string>();
+        foreach (var covered in NCWE.Core.Lights.CoveredLights.Find(project.Changes))
+        {
+            configurationWarnings.Add(covered.ToString());
+            progress?.Report(covered.ToString());
+        }
         // Library effects alone add files and change no sector: a plain archive, no ArchiveXL configuration.
         bool effectsOnly = libraryEffects is { Count: > 0 } && block is null && project.Changes.Modified.Count == 0 && terrain is null
             && (project.Changes.Traffic?.Count ?? 0) == 0 && (project.Changes.NavTiles?.Count ?? 0) == 0 && !hasNif;

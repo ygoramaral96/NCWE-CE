@@ -1294,6 +1294,11 @@
                                     <StackPanel x:Name="StreamingPanel" Spacing="6" />
                                 </local:PanelSection>
 
+                                <!-- Shadows: whether a project mesh casts the sun's and the lamps' shadows (MainWindow.MeshShadows.cs) -->
+                                <local:PanelSection x:Name="MeshShadowsSection" Header="Shadows" Key="InspectorMeshShadows" Visibility="Collapsed">
+                                    <StackPanel x:Name="MeshShadowsPanel" Spacing="6" />
+                                </local:PanelSection>
+
                                 <!-- Light -->
                                 <local:PanelSection x:Name="NodeReferenceSection" Header="NodeRef" Visibility="Collapsed">
                                     <StackPanel Spacing="8">

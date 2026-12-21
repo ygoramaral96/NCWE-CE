@@ -364,10 +364,10 @@ public static class WorldImportFiles
             if (type is not ("worldMeshNode" or "worldStaticMeshNode" or "worldInstancedMeshNode")) import.Note("Meshes of other node kinds (destructible, rotating, cloth, proxies, plants) are imported as static meshes.");
             var occluder = p.Occluder is { Type: not "Default" } own ? own : null;
             if (p.InstanceOffsets.IsDefaultOrEmpty)
-                import.Objects.Add(new(ImportedKind.Mesh, name, p.Transform) { Resource = p.Mesh.Path, Appearance = p.Mesh.Appearance, Occluder = occluder });
+                import.Objects.Add(new(ImportedKind.Mesh, name, p.Transform) { Resource = p.Mesh.Path, Appearance = p.Mesh.Appearance, Occluder = occluder, Shadows = p.Shadows });
             else
                 foreach (var offset in p.InstanceOffsets)
-                    import.Objects.Add(new(ImportedKind.Mesh, name, p.Transform.Apply(offset)) { Resource = p.Mesh.Path, Appearance = p.Mesh.Appearance, Occluder = occluder });
+                    import.Objects.Add(new(ImportedKind.Mesh, name, p.Transform.Apply(offset)) { Resource = p.Mesh.Path, Appearance = p.Mesh.Appearance, Occluder = occluder, Shadows = p.Shadows });
         }
         foreach (var actor in sector.CollisionActors)
         {

@@ -15,6 +15,8 @@ public sealed record ReflectionProbeSettings
     public float StreamingDistance { get; init; } = 50;
     public int Priority { get; init; } = 25;
     public bool AllInShadow { get; init; }
+    // The probe adds no sky colour: an interior probe stops tinting the room with the sky.
+    public bool HideSkyColor { get; init; }
     public uint LightChannels { get; init; } = 511;
     public uint VolumeChannels { get; init; } = 511;
     public static readonly ImmutableArray<string> AmbientModes = ["eNO_AMBIENT_CONTRIBUTION", "eALLOW_AMBIENT_CONTRIBUTION", "eOVERRIDE_GI_AMBIENT"];

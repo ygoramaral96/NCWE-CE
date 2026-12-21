@@ -557,7 +557,7 @@ public sealed partial class EditorDocument
         {
             if (item.Mesh.Hash == 0 || string.IsNullOrWhiteSpace(item.Mesh.Path)) throw new InvalidDataException("An added object requires a resource reference.");
             if (!item.Id.StartsWith("a:", StringComparison.Ordinal) || changes.Added.ContainsKey(item.Id)) throw new InvalidOperationException("An added object needs a new a: identity.");
-            var validated = item with { Transform = item.Transform.Validated(), Occluder = item.Occluder?.Validated(), Physics = item.Physics?.Validated(), StreamingDistance = ValidStreamingDistance(item.StreamingDistance) };
+            var validated = item with { Transform = item.Transform.Validated(), Occluder = item.Occluder?.Validated(), Shadows = item.Shadows?.Validated() is { IsDefault: false } sh ? sh : null, Physics = item.Physics?.Validated(), StreamingDistance = ValidStreamingDistance(item.StreamingDistance) };
             changes = changes with { Added = changes.Added.Add(validated.Id, validated) }; created.Add(validated.Id);
         }
         foreach (var element in elements)
@@ -680,7 +680,7 @@ public sealed partial class EditorDocument
                 // It wears the same project materials.
                 // It keeps the streaming distance, occlusion settings and destructible physics (a game node's values) of its original.
                 added = added.Add(id, new(id, name, item.Mesh, item.CopyTransform.Validated())
-                    { Materials = item.Materials, StreamingDistance = item.Added?.StreamingDistance, Occluder = item.Occluder, MeshEdit = item.Added?.MeshEdit, Physics = item.Physics,
+                    { Materials = item.Materials, StreamingDistance = item.Added?.StreamingDistance, Occluder = item.Occluder, Shadows = item.Added?.Shadows, MeshEdit = item.Added?.MeshEdit, Physics = item.Physics,
                       NodeReference = item.Added?.NodeReference.Length > 0 ? NodeReferences.Generated(Project.Id, id, name) : "" });
                 created.Add(id);
             }
@@ -872,6 +872,21 @@ public sealed partial class EditorDocument
     };
 
     // The streaming distance of project meshes (one undo step); returns how many changed.
+    // The shadows of meshes added to the project (null or Default/Default: the mesh's own).
+    public int SetMeshShadows(IEnumerable<string> ids, MeshShadows? shadows)
+    {
+        var value = shadows is null || shadows.Validated().IsDefault ? null : shadows;
+        var added = Project.Changes.Added; int changed = 0;
+        foreach (string id in ids.Distinct(StringComparer.Ordinal))
+        {
+            if (!added.TryGetValue(id, out var item)) throw new InvalidOperationException("Only meshes added to the project have shadow settings: " + id);
+            if (item.Shadows == value) continue;
+            added = added.SetItem(id, item with { Shadows = value }); changed++;
+        }
+        if (changed > 0) Execute("Edit mesh shadows", Project.Changes with { Added = added });
+        return changed;
+    }
+
     public int SetStreamingDistance(IEnumerable<string> ids, float? distance)
     {
         var value = ValidStreamingDistance(distance);

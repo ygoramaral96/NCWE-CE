@@ -127,6 +127,12 @@ public static class WorldResourceWriter
                         meshNode.OccluderType = Enum.Parse<Enums.visWorldOccluderType>(occluder.Type);
                         meshNode.OccluderAutohideDistanceScale = (byte)occluder.AutohideScale;
                     }
+                    if (node is worldMeshNode shadowed && item.Shadows is { } shadows)
+                    {
+                        shadows.Validated();
+                        shadowed.CastShadows = Enum.Parse<Enums.shadowsShadowCastingMode>(shadows.Cast);
+                        shadowed.CastLocalShadows = Enum.Parse<Enums.shadowsShadowCastingMode>(shadows.Local);
+                    }
                     var transform = t;
                     gameBounds = Bounds3.From(Enumerable.Range(0, 8).Select(i => {
                         var b = mesh.ViewBounds;

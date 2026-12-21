@@ -409,7 +409,9 @@ public static class SectorReader
                     worldStaticOccluderMeshNode occluder => new MeshOccluder(occluder.OccluderType.ToString(), (byte)occluder.AutohideDistanceScale),
                     worldInstancedOccluderNode instanced => new MeshOccluder(instanced.OccluderType.ToString(), (byte)instanced.AutohideDistanceScale),
                     _ => null
-                } });
+                },
+                Shadows = chunk is worldMeshNode shadowed && new MeshShadows(shadowed.CastShadows.ToString(), shadowed.CastLocalShadows.ToString()) is { IsDefault: false } shadows
+                    && MeshShadows.Modes.Contains(shadows.Cast) && MeshShadows.Modes.Contains(shadows.Local) ? shadows : null });
         }
     }
 
@@ -461,7 +463,7 @@ public static class SectorReader
             Probe = new ReflectionProbeSettings
             {
                 EdgeScale = new(p.EdgeScale.X, p.EdgeScale.Y, p.EdgeScale.Z), AmbientMode = p.AmbientMode.ToString(), NeighborMode = p.NeighborMode.ToString(),
-                EmissiveScale = p.EmissiveScale, StreamingDistance = p.StreamingDistance, Priority = p.Priority, AllInShadow = p.AllInShadow,
+                EmissiveScale = p.EmissiveScale, StreamingDistance = p.StreamingDistance, Priority = p.Priority, AllInShadow = p.AllInShadow, HideSkyColor = p.HideSkyColor,
                 LightChannels = (uint)(Enums.rendLightChannel)p.LightChannels, VolumeChannels = (uint)(Enums.rendLightChannel)p.VolumeChannels
             }
         },
