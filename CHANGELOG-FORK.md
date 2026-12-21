@@ -4,6 +4,20 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-20 — Sincronizado com o Open2077 (`f97a07b`)
+
+O Open2077 aceitou em 19/12 os PRs #2 a #7 (o #7 é o nosso: campos de luz e zonas de limpeza de plantas). Trazido o `main` deles.
+
+### Novo
+- Correção de colaboração: edições que se encontram sempre deixam um projeto que dá para salvar (`EditorDocument.Merge.cs`).
+- Integração dos PRs #5/#6/#7 do upstream: o painel de luz lê e grava `spotCapsule`, canais, GI e luz distante pelo `ElementProperties.Light`; `unit` ganha Lux; as áreas de folhagem somam células editadas e caixas de clareira; caminhos de arquivo do MCP e do shell endurecidos.
+
+### Corrigido
+- Conflitos resolvidos pegando o texto do upstream (`Automation.Api.cs`, `TerrainExporter.cs`); a regra "tipo errado em `worldFoliage*` é fatal" agora é a do upstream, e a cópia nossa saiu.
+
+### Provado
+- Build Release 0 erros; provas de clareira (27/27) e de luz (tudo OK); testes do repo PASS.
+
 ## 2026-12-18 — PRs abertos do Open2077 (render do jogo, nuvem, restauração, plantas)
 
 Trazidos os 5 PRs que estavam abertos no Open2077/NCWE-CE (ainda não aceitos por eles), cada um num merge separado.
