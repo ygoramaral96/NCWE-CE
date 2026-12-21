@@ -382,7 +382,8 @@ public static class TerrainExporter
     // project's (the game's shared resources stay untouched), its plants in holes left out.
     // Plants inside a plant clearing are left out too, wherever they stand (no terrain needed).
     public static Task<FoliageExport> FoliageAsync(GameArchiveIndex index, Guid project, TerrainSculptor? sculptor, IReadOnlyCollection<TerrainCell> cells,
-        IReadOnlyList<PlantClearings.Box>? clearings = null, CancellationToken cancellation = default) => FoliageAsync(index, project, sculptor, cells, clearings, cancellation, null);
+        IReadOnlyList<PlantClearings.Box>? clearings = null, CancellationToken cancellation = default) =>
+        FoliageAsync(index, project, sculptor, cells, clearings, cancellation, null);
 
     private static async Task<FoliageExport> FoliageAsync(GameArchiveIndex index, Guid project, TerrainSculptor? sculptor, IReadOnlyCollection<TerrainCell> cells,
         IReadOnlyList<PlantClearings.Box>? clearings, CancellationToken cancellation, Action<string>? warning)
