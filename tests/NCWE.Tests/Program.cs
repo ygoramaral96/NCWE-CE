@@ -77,6 +77,19 @@ foreach (var (name, op) in new[] { ("list_deleted", "api.deleted"), ("undelete",
         && studio.Operation == op && JsonNode.DeepEquals(input, studio.Input), $"discover and forward {name}");
 }
 
+// A new project mesh never occludes unless set; a copy of a game node keeps the game's setting.
+var piece = new AuthoredPlacement("a:piece", "Wall", new(42, @"base\lamp.mesh"), PlacementTransform.Identity);
+ScenePlacement Shown(AuthoredPlacement added) => new(added.Id, added.Name, added.Mesh, added.Transform, null, false, false, null) { Added = added };
+Check(Shown(piece).Occluder == MeshOccluder.ProjectDefault && MeshOccluder.ProjectDefault.Type == "None", "project mesh occluder defaults to None");
+Check(Shown(piece with { Occluder = new("Exterior") }).Occluder?.Type == "Exterior", "project mesh keeps its own occluder");
+Check(Shown(piece with { Template = snapshot.Placements[0].Source }).Occluder is null, "copy of a game node keeps the game's occluder");
+// Probe sky scale: projects without it read the game's 1; it is validated and kept in the project file.
+var oldProbe = System.Text.Json.JsonSerializer.Deserialize<ReflectionProbeSettings>("""{"HideSkyColor":true}""")!;
+Check(oldProbe.SkyScale == 1 && oldProbe.HideSkyColor, "probe without sky scale reads 1");
+Check(System.Text.Json.JsonSerializer.Deserialize<ReflectionProbeSettings>(System.Text.Json.JsonSerializer.Serialize(oldProbe with { SkyScale = 0 }))!.SkyScale == 0, "probe sky scale round trip");
+try { _ = (oldProbe with { SkyScale = -1 }).Validated(); Check(false, "negative sky scale refused"); }
+catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
+
 sealed class RecordingStudio : IStudio
 {
     public string? Operation;

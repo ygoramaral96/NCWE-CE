@@ -122,7 +122,8 @@ public static class WorldResourceWriter
                     // A copy wearing project materials draws its mesh's variant (MaterialPaths).
                     if (entry.Template is worldMeshNode { } dressed && ReferenceEquals(dressed, node) && (MaterialPaths.IsMaterialPath(item.Mesh.Path) || NCWE.Core.MeshEditing.MeshEdits.IsEditedPath(item.Mesh.Path))) dressed.Mesh = reference;
                     node.DebugName = item.Name;
-                    if (node is worldMeshNode meshNode && item.Occluder is { } occluder)
+                    // A mesh node made here (not a copy of a game mesh node) takes the project default unless set.
+                    if (node is worldMeshNode meshNode && (item.Occluder ?? (entry.Template is worldMeshNode ? null : MeshOccluder.ProjectDefault)) is { } occluder)
                     {
                         meshNode.OccluderType = Enum.Parse<Enums.visWorldOccluderType>(occluder.Type);
                         meshNode.OccluderAutohideDistanceScale = (byte)occluder.AutohideScale;

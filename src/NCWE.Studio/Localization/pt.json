@@ -4562,6 +4562,7 @@
   "Never": "Nunca",
   "Default leaves it to the mesh. An invisible shadow box needs Always on both to stop light leaking through a wall.": "Padrão deixa como a malha diz. Uma caixa invisível de sombra precisa de Sempre nos dois para a luz não vazar pela parede.",
   "Hide sky colour": "Sem cor do céu",
+  "Sky scale": "Força do céu",
   "The probe adds no sky colour: an interior stops taking the sky's tint.": "A sonda não soma a cor do céu: o interior deixa de pegar o tom do céu.",
   "Destructible prop": "Prop destrutível",
   "Destructible prop (reacts to punches, bumps and bullets)": "Prop destrutível (reage a soco, esbarrão e tiro)",

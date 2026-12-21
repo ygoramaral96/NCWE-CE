@@ -17,6 +17,9 @@ public sealed record ReflectionProbeSettings
     public bool AllInShadow { get; init; }
     // The probe adds no sky colour: an interior probe stops tinting the room with the sky.
     public bool HideSkyColor { get; init; }
+    // How much of the sky's colour the probe adds (the node's skyScale; 1 = the game's default). 0 with HideSkyColor keeps
+    // an interior probe from lighting the room with the street outside.
+    public float SkyScale { get; init; } = 1;
     public uint LightChannels { get; init; } = 511;
     public uint VolumeChannels { get; init; } = 511;
     public static readonly ImmutableArray<string> AmbientModes = ["eNO_AMBIENT_CONTRIBUTION", "eALLOW_AMBIENT_CONTRIBUTION", "eOVERRIDE_GI_AMBIENT"];
@@ -29,6 +32,7 @@ public sealed record ReflectionProbeSettings
             throw new InvalidDataException("Probe edge scales must be between 0 and 1.");
         if (!AmbientModes.Contains(AmbientMode) || !NeighborModes.Contains(NeighborMode)) throw new InvalidDataException("Unknown reflection probe mode.");
         if (!float.IsFinite(EmissiveScale) || EmissiveScale < 0 || EmissiveScale > 1000) throw new InvalidDataException("Probe emissive scale must be between 0 and 1,000.");
+        if (!float.IsFinite(SkyScale) || SkyScale < 0 || SkyScale > 100) throw new InvalidDataException("Probe sky scale must be between 0 and 100.");
         if (!float.IsFinite(StreamingDistance) || StreamingDistance <= 0 || StreamingDistance > 10000) throw new InvalidDataException("Probe streaming distance must be between 0 and 10,000 m.");
         if (Priority < 0 || Priority > 255 || LightChannels > 4095 || VolumeChannels > 4095) throw new InvalidDataException("Probe priority is 0 to 255; channel masks are 0 to 4095.");
         return this;

@@ -119,7 +119,7 @@ internal static class Guide
         ## ENV probes (reflections)
         - An ENV probe (kind `ReflectionProbe`, a baked `.envprobe`) is the box the game takes a room's reflections and ambient from. Its scale is the box's half extent.
         - Find the baked files with the resource search (kind `probe`). Add one with `add_elements {items:[{kind:"ReflectionProbe", position, scale:[5,5,3], resource:"base\\…\\x.envprobe", probe:{priority:30, hide_sky_color:true}}]}`.
-        - Change one, the game's included (it becomes a project copy that replaces it), with `edit_element {id, properties:{probe:{edge_scale, ambient_mode, neighbor_mode, emissive_scale, streaming_distance, priority, all_in_shadow, hide_sky_color, light_channels, volume_channels}}}`; `properties.resource` swaps the baked file. A key left out keeps its value. `get_objects` with detail shows `probe`.
+        - Change one, the game's included (it becomes a project copy that replaces it), with `edit_element {id, properties:{probe:{edge_scale, ambient_mode, neighbor_mode, emissive_scale, streaming_distance, priority, all_in_shadow, hide_sky_color, sky_scale, light_channels, volume_channels}}}`; `properties.resource` swaps the baked file. A key left out keeps its value. `get_objects` with detail shows `probe`.
         - Resize or move it with `transform_objects`. Studio draws the probes' reflections; what the game does with them is seen in the game.
 
         ## Roads

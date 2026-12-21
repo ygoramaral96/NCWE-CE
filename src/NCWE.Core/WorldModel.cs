@@ -350,8 +350,8 @@ public sealed record ScenePlacement(string Id, string Name, MeshReference? Mesh,
     // Collision (a vanilla actor or an authored collision) and its shapes.
     public bool IsCollision => AuthoredCollision is not null || Original?.IsCollisionActor == true;
     public ImmutableArray<CollisionShape> CollisionShapes => AuthoredCollision?.Shapes ?? Original?.Collision?.Shapes ?? [];
-    // Occlusion settings of a mesh (an authored override first).
-    public MeshOccluder? Occluder => Added?.Occluder ?? Original?.Occluder;
+    // Occlusion settings of a mesh (an authored override first; a new project mesh never occludes unless set).
+    public MeshOccluder? Occluder => Added?.Occluder ?? (Added is { Template: null } ? MeshOccluder.ProjectDefault : null) ?? Original?.Occluder;
     // Project materials on its mesh's slots (a game mesh wears its own).
     public ImmutableArray<SlotMaterial> Materials => Added?.Materials is { IsDefault: false } m ? m : [];
     // Destructible physics of a mesh: a project mesh's own, or the game node's (null: a static mesh). A copy of a game
