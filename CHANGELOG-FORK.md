@@ -4,6 +4,18 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-20 — `place_in_wall`: janela ou porta na parede numa chamada (versão mínima)
+
+- **Novo:** comando MCP `place_in_wall {wall, point, kind: "window"|"door", asset | id, sill?, gap?, depth?, normal?, ground_z?, flip?}`.
+  Mede a caixa da peça, acha a normal de fora da parede no ponto (a face em pé mais perto, virada para a câmera, ou a `normal`
+  dada), mede o chão com o raio do `ground_height` à frente da parede, recorta a parede (largura e altura da peça + folga de
+  3 cm; porta começa no chão; janela no peitoril, padrão 0,9 m) com o mesmo código do `edit_mesh cut_opening` e põe a peça
+  no plano da parede, com o lado fino ao longo da normal. `id` em vez de `asset` move um objeto já posto. Devolve normal, chão,
+  tamanho/posição da peça e o recorte (centro, tamanho, base).
+- **Provado:** cópia da NetWatch no Studio do build (canal próprio): janela e porta numa parede de kit; caixa da peça centrada no ponto, dentro do recorte com 3 cm de folga (janela 12,927-14,327 no recorte 12,897-14,357; porta 12,027-14,658 no 12,027-14,688); normal e chão automáticos conferidos; export archivexl ok.
+- **Limites (versão mínima):** dois passos de desfazer (recorte e peça), sem vínculo: mover ou apagar a peça depois não mexe
+  no recorte. O vínculo vivo fica para a versão completa.
+
 ## 2026-12-20 — Export sem remendo: oclusor das peças e céu das sondas
 
 - **Corrigido:** toda malha do projeto (peça nova, não cópia de nó do jogo) saía com `occluderType` Default, e cada parede virava

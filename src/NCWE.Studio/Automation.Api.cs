@@ -175,6 +175,7 @@ internal sealed partial class Automation
 
             // --- Building ------------------------------------------------------------------------------
             case "api.place": return await Place(s, c);
+            case "api.place_in_wall": return await PlaceInWall(s, v, c);
             case "api.elements.add": return AddElements(s, c);
             case "api.elements.edit":
             {
