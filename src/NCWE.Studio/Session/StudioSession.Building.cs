@@ -364,11 +364,16 @@ internal sealed partial class StudioSession
             element = new(AuthoredElement.NewId(), UniqueName(stamp.Name), stamp.Properties, ghost.At);
         }
         string? id = null;
-        if (!Apply(() => id = Document.PlaceInWall(ghost.Wall, mesh, null, ghost.At, ghost.Cut, kind == WallPieceKind.Door ? "Place door" : "Place window", element: element, collision: collision).Piece)) return null;
+        // The lining on the wall, the next room's wall against it: they open too.
+        var link = OpeningLink.Of(BuildGhostId, ghost.At, ghost.Cut, Document.GetObject(ghost.Wall).Transform); var cut = ghost.Cut;
+        var layers = WallAt(new CutBoxOp(link.Center, link.Rotation, link.HalfSize, CutJambs), ghost.At, new HashSet<string>(StringComparer.Ordinal) { BuildGhostId }, only: ghost.Wall);
+        if (layers.Count > 0) { cut = layers[0].Cut; layers.RemoveAt(0); }
+        if (RefuseRemoteLocked(layers.Select(l => l.Wall))) return null;
+        if (!Apply(() => id = Document.PlaceInWall(ghost.Wall, mesh, null, ghost.At, cut, kind == WallPieceKind.Door ? "Place door" : "Place window", element: element, collision: collision, beside: layers).Piece)) return null;
         ClearBuild();
         Select(id, recordHistory: false); _nextPlan = 0;
         if (element is not null) ElementVersion++;
-        Status = Loc.F("{0} placed in the wall: its opening follows it. Click again for another, Esc to stop.", name);
+        Status = Loc.F("{0} placed in the wall: its opening follows it. Click again for another, Esc to stop.", name) + StillClosed(id!);
         return id;
     }
 

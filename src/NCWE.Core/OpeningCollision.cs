@@ -27,6 +27,37 @@ public static class OpeningCollision
         return Around(whole, cuts, v => v);
     }
 
+    // The part of the way through an opening (0 to 1) that a collision stands in, from near to far across
+    // it (metres from its middle). Shapes that are no boxes count as the box around them.
+    public static float Blocked(AuthoredCollision collision, CutBoxOp opening, PlacementTransform at, float near, float far)
+    {
+        // From the piece: far from the world's origin a float holds little.
+        var frame = (at with { Position = Vector3.Zero }).ViewMatrix; int met = 0, all = 0;
+        var through = Coordinates.ViewToGame(Vector3.Normalize(Vector3.TransformNormal(Vector3.Transform(Vector3.UnitZ, opening.Rotation), frame)));
+        var stands = collision.Transform; var from = stands.Position - at.Position; var back = Quaternion.Inverse(stands.Rotation);
+        for (int i = -2; i <= 2; i++)
+        for (int j = -3; j <= 3; j++)
+        {
+            all++;
+            var middle = Coordinates.ViewToGame(Vector3.Transform(opening.Center + Vector3.Transform(new Vector3(opening.HalfSize.X * i * .4f, opening.HalfSize.Y * j * .28f, 0), opening.Rotation), frame));
+            var a = Vector3.Transform(middle + through * near - from, back) / stands.Scale; var b = Vector3.Transform(middle + through * far - from, back) / stands.Scale;
+            if (collision.Shapes.Any(s => Meets(s, a, b))) met++;
+        }
+        return (float)met / all;
+    }
+
+    private static bool Meets(CollisionShape shape, Vector3 a, Vector3 b)
+    {
+        var turn = Quaternion.Inverse(shape.Rotation); var p = Vector3.Transform(a - shape.Position, turn); var way = Vector3.Transform(b - a, turn); float from = 0, to = 1;
+        for (int k = 0; k < 3; k++)
+        {
+            if (MathF.Abs(way[k]) < 1e-7f) { if (MathF.Abs(p[k]) >= shape.Size[k]) return false; continue; }
+            float x = (-shape.Size[k] - p[k]) / way[k], y = (shape.Size[k] - p[k]) / way[k];
+            from = MathF.Max(from, MathF.Min(x, y)); to = MathF.Min(to, MathF.Max(x, y));
+        }
+        return from < to;
+    }
+
     // Its depth and its height change places; the same again puts them back.
     private static Vector3 Lay(Vector3 v) => new(v.X, v.Z, v.Y);
 

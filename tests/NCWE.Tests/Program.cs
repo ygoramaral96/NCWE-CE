@@ -588,6 +588,78 @@ foreach (float turn in new[] { 0f, .7f, 2.4f })
     Check(Now().Shapes.Single() == box && Now().Whole is null, "deleting the door closes the collision too");
 }
 
+// A door opens every layer of the wall it goes through, wherever their modules meet, and the boxes in their place (WallFit.Through).
+foreach (float turn in new[] { 0f, .7f, 2.4f })
+{
+    var spin = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, turn); var origin = new Vector3(2600, -2590, 180);
+    // Modules 3 m long, 4 high and 0.2 thick, from x-3 to x and from y to y+0.2 (thin: 0.06).
+    var module = new Bounds3(new(-3, 0, -.2f), new(0, 4, 0));
+    PlacementTransform At(float x, float y, float thick = 1, float high = 1, float yaw = 0) => new(origin + Vector3.Transform(new(x, y, 0), spin), spin * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, yaw), new(1, thick, high));
+    var opening = new CutBoxOp(new(0, 1.05f, 0), Quaternion.Identity, new(.5f, 1.05f, .3f)); var half = new Vector2(.5f, 1.05f); var doorAt = At(.1f, .1f);
+    var stands = new Dictionary<string, PlacementTransform>
+    {
+        ["full1"] = At(0, 0), ["full2"] = At(3, 0), ["full3"] = At(6, 0), // Meet at 0, in the door.
+        ["thin1"] = At(.4f, .2f, .3f), ["thin2"] = At(3.4f, .2f, .3f), // Meet at 0.4, in the door too.
+        ["across"] = At(1.5f, 1.8f), ["low"] = At(1.5f, .26f, .3f, .25f), ["corner"] = At(.65f, .26f, 1, 1, -MathF.PI / 2),
+    };
+    WallFit.Crossed Seen(string id, PlacementTransform at, bool layer = false) => new(id, WallFit.Span(module, stands[id], opening, at), WallFit.Across(module, stands[id], opening, at), layer);
+    IReadOnlyList<WallFit.Crossed> Through(string[] ids, PlacementTransform? at = null, string? only = null, string layers = "") => WallFit.Through([.. ids.Select(i => Seen(i, at ?? doorAt, layers.Contains(i)))], half, only);
+    string Names(IReadOnlyList<WallFit.Crossed> walls) => string.Join(' ', walls.Select(w => w.Id).Order());
+    string[] all = [.. stands.Keys];
+    Check(Names(Through(all)) == "full1 full2 thin1 thin2" && Through(all)[0].Id == "full1", $"every layer opens, whatever its seams ({turn})");
+    Check(Names(Through(["thin1", .. all.Where(i => i != "thin1")])) == "full1 full2 thin1 thin2", $"from the lining's side too ({turn})");
+    Check(Names(Through(all, only: "full2")) == "full1 full2 thin1 thin2" && Through(all, only: "full2")[0].Id == "full2" && Through(all, only: "none").Count == 0, $"the wall that was named comes first ({turn})");
+    Check(Names(Through(all, layers: "thin1 thin2")) == "full1 full2 thin1 thin2" && Through(["thin1", "thin2"], layers: "thin1 thin2").Count == 0, $"a layer opens with its wall, never by itself ({turn})");
+    Check(!Seen("corner", doorAt).Faces && Seen("thin1", doorAt).Faces && Seen("across", doorAt).Faces, $"a corner wall is no layer ({turn})");
+    Check(Names(Through(all, At(-1.5f, .1f))) == "full1 thin1" && Names(Through(["full1", "full2", "across"])) == "full1 full2", $"only the modules in the way, not the wall across the corridor ({turn})");
+    // Two full walls back to back: the opening comes out on the far side.
+    stands["back"] = At(1.5f, .24f); var pair = Through(["full1", "full2", "back"]); var deep = WallFit.Deepened(opening, doorAt, pair);
+    Check(Names(pair) == "back full1 full2" && deep.HalfSize.Z > .34f && WallFit.Deepened(opening, doorAt, Through(["full1", "full2"])) == opening, $"as deep as the layers ({turn})");
+
+    var document = new EditorDocument(ProjectData.Create("Layers"));
+    AuthoredPlacement New(string id, ulong mesh, PlacementTransform at) => new("a:" + id, id, new(mesh, $@"base\{mesh}.mesh"), at);
+    var plain = CollisionShape.Box(new(1.5f, .1f, 2), new(-1.5f, .1f, 2));
+    string[] walls = ["full1", "full2", "thin1", "thin2", "across"];
+    // full1 has its box attached, the others' stand loose in their place, one with its rotation written the other way round.
+    AuthoredCollision Of(string id) => new("c:" + id, id + " collision", id == "thin1" ? stands[id] with { Rotation = -stands[id].Rotation } : stands[id], [plain]) { AttachedTo = id == "full1" ? "a:full1" : null };
+    var edited = Of("across") with { Id = "c:edited", Name = "a crate", Transform = At(.3f, -.3f) with { Scale = new(.2f, 1, .5f) } };
+    document.AddBatch([.. walls.Select(w => New(w, 7, stands[w]))], [], [.. walls.Select(Of), edited], "Walls");
+    var before = document.Project.Changes;
+    (string, CutBoxOp)[] Cuts(PlacementTransform at) { var opened = Through(walls, at); var cut = WallFit.Deepened(opening, at, opened); return [.. opened.Select(w => ("a:" + w.Id, OpeningLink.Of("piece", at, cut, at).Cut(at, stands[w.Id], true) with { Link = null }))]; }
+    string Open() => string.Join(' ', document.OpeningsOf(["a:door"]).Select(o => o.Wall[2..]).Order());
+    float Shut(string id, PlacementTransform at, float near = -.19f, float far = .13f) => OpeningCollision.Blocked(document.Project.Changes.Collisions["c:" + id], opening, at, near, far);
+    Check(Shut("full1", doorAt) is > .3f and < .7f && Shut("thin1", doorAt) > .5f && Shut("across", doorAt) == 0 && Shut("across", doorAt, -1.9f) > .9f && Shut("edited", doorAt) == 0 && Shut("edited", doorAt, -.19f, .5f) > .1f, $"what a collision closes ({turn})");
+    var cuts = Cuts(doorAt); document.PlaceInWall(cuts[0].Item1, New("door", 9, doorAt), null, doorAt, cuts[0].Item2, "Place door", beside: cuts[1..]);
+    var state = document.Project.Changes;
+    Check(Open() == "full1 full2 thin1 thin2" && walls[..4].All(w => Shut(w, doorAt) == 0 && state.Collisions["c:" + w] is { Whole: not null } c && c.AttachedTo == "a:" + w), $"the boxes open too, attached or loose ({turn})");
+    Check(state.Added["a:across"].MeshEdit is null && state.Collisions["c:across"] == before.Collisions["c:across"] && state.Collisions["c:edited"] == before.Collisions["c:edited"], $"the wall across the corridor and what stands elsewhere are left alone ({turn})");
+    var slid = At(-1.2f, .1f); var ahead = Cuts(slid); document.PlaceInWall(ahead[0].Item1, null, "a:door", slid, ahead[0].Item2, "Move door", beside: ahead[1..]);
+    state = document.Project.Changes;
+    Check(Open() == "full1 thin1" && Shut("full1", slid) == 0 && Shut("thin1", slid) == 0 && new[] { "full2", "thin2" }.All(w => state.Added["a:" + w].MeshEdit is null && state.Collisions["c:" + w].Shapes.Single() == plain), $"moved, every layer left closes ({turn})");
+    document.Undo(); Check(Open() == "full1 full2 thin1 thin2" && Shut("thin2", doorAt) == 0, $"one undo brings them back ({turn})");
+    document.Delete("a:door"); state = document.Project.Changes;
+    Check(walls.All(w => state.Added["a:" + w].MeshEdit is null && state.Collisions["c:" + w] is { Whole: null } c && c.Shapes.Single() == plain), $"deleted, every layer and box is whole ({turn})");
+    document.Undo(); document.Undo(); state = document.Project.Changes;
+    Check(walls.All(w => state.Added["a:" + w].MeshEdit is null && state.Collisions["c:" + w].Shapes.Single() == plain && state.Collisions["c:" + w].AttachedTo == before.Collisions["c:" + w].AttachedTo), $"undone, the loose boxes are loose again ({turn})");
+    // Two pieces in one place: the box may be the other's.
+    document.AddBatch([New("twin", 8, stands["thin1"])], [], [], "Twin"); cuts = Cuts(doorAt);
+    document.PlaceInWall(cuts[0].Item1, New("door", 9, doorAt), null, doorAt, cuts[0].Item2, "Place door", beside: cuts[1..]);
+    Check(document.Project.Changes.Collisions["c:thin1"].AttachedTo is null && Shut("thin1", doorAt) > .5f, $"a box that may be another piece's stays, and shows as closed ({turn})");
+}
+
+// A collision that follows its wall from another place opens where the wall does.
+{
+    var wall = new AuthoredPlacement("a:w", "wall", new(1, "wall.mesh"), new(new(5, 6, 7), new EulerAngles(40, 0, 0).ToQuaternion(), new(1.2f, .3f, 1)));
+    var middle = wall.Transform.Position + Vector3.Transform(new(-1.8f, .03f, 2), wall.Transform.Rotation);
+    var document = new EditorDocument(ProjectData.Create("collision"));
+    document.AddBatch([wall], [], [new("c:wall", "box", new(middle, wall.Transform.Rotation, Vector3.One), [CollisionShape.Box(new(1.8f, .03f, 2))]) { AttachedTo = "a:w" }], "add");
+    var at = new PlacementTransform(wall.Transform.Position + Vector3.Transform(new(-1, .03f, 0), wall.Transform.Rotation), wall.Transform.Rotation, Vector3.One); var hole = new CutBoxOp(new(0, 1.05f, 0), Quaternion.Identity, new(.5f, 1.05f, .3f));
+    document.PlaceInWall("a:w", new("a:door", "door", new(2, "door.mesh"), at), null, at, OpeningLink.Of("piece", at, hole, at).Cut(at, wall.Transform, true) with { Link = null }, "door");
+    var box = document.Project.Changes.Collisions["c:wall"]; var beside = at with { Position = at.Position + Vector3.Transform(new(-1.2f, 0, 0), at.Rotation) };
+    Check(OpeningCollision.Blocked(box, hole, at, -.1f, .1f) == 0 && OpeningCollision.Blocked(box, hole, beside, -.1f, .1f) > .9f, "a collision set elsewhere opens where the door is");
+    document.Delete("a:door"); Check(document.Project.Changes.Collisions["c:wall"] is { Whole: null, Shapes.Length: 1 }, "and closes with it");
+}
+
 // A piece on the cursor (PlaceFit): what it rests on, and that it touches it without entering it.
 {
     var sofa = new Bounds3(new(-1, -.4f, 0), new(1, .5f, .9f)); var picture = new Bounds3(new(-.02f, -.5f, -.4f), new(.02f, .5f, .4f)); var lamp = new Bounds3(new(-.2f, -.2f, -.6f), new(.2f, .2f, 0));

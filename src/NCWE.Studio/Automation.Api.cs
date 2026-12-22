@@ -93,8 +93,8 @@ internal sealed partial class Automation
                     default: throw new ArgumentException("action: info, room, turn, move, duplicate, delete, height, look, colour, copy_finish, paste_finish or exchange");
                 }
                 await Task.Delay(120);
-                var now = s.Picked;
-                return new { ok = ok && s.Error.Length == 0, error = s.Error, status = s.Status, kind = now?.Kind.ToString().ToLowerInvariant(), ids = now?.Ids, walls = now?.Walls, shared = now?.Room?.Shared, behind = now?.Room?.Behind, left_out = now?.LeftOut.Select(p => new { id = p.Id, name = p.Name, why = p.Why }), tiles = now?.Tiles, sides = now?.Sides.Count,
+                var now = s.Picked; var way = act == "exchange" && now is { Kind: StructureKind.Opening } ? s.ReportOpening(now.Ids[0]) : null;
+                return new { ok = ok && s.Error.Length == 0, error = s.Error, status = s.Status, still_closed = way is null ? null : StillClosed(way), kind = now?.Kind.ToString().ToLowerInvariant(), ids = now?.Ids, walls = now?.Walls, shared = now?.Room?.Shared, behind = now?.Room?.Behind, left_out = now?.LeftOut.Select(p => new { id = p.Id, name = p.Name, why = p.Why }), tiles = now?.Tiles, sides = now?.Sides.Count,
                     floor_z = now?.Level, height = now is null ? (float?)null : MathF.Round(now.Top - now.Level, 2), area = now?.Room is { } r ? MathF.Round(r.Area, 1) : (float?)null, inside = now?.Room is { } i ? new[] { i.Inside.X, i.Inside.Y } : null };
             }
             case "api.construction":
@@ -247,7 +247,8 @@ internal sealed partial class Automation
                 // As "Open the wall here" on the selection: the pieces stay, the wall they stand in opens.
                 var pieces = Ids(c); s.SelectMany(pieces, recordHistory: false);
                 if (!s.OpenWallForSelection()) return new { ok = false, error = s.Error };
-                return new { ok = true, openings = s.Document.OpeningsOf(pieces).Select(o => new { wall = o.Wall, piece = o.Piece }).ToArray() };
+                var opened = s.Document.OpeningsOf(pieces); var report = opened.Count > 0 ? s.ReportOpening(opened[0].Piece) : new([], [], []);
+                return new { ok = true, openings = opened.Select(o => new { wall = o.Wall, piece = o.Piece }).ToArray(), collisions = report.Collisions, still_closed = StillClosed(report), warning = ClosedWarning(report) };
             }
             case "api.elements.add": return AddElements(s, c);
             case "api.elements.edit":

@@ -4673,6 +4673,7 @@
   "The selection is still loading: try again.": "A seleção ainda está carregando: tente de novo.",
   "No wall found where the selection stands: move it into the wall first.": "Nenhuma parede onde a seleção está: encoste-a na parede primeiro.",
   "Wall opened for {0}: the opening follows it.": "Parede aberta para {0}: o recorte acompanha a peça.",
+  "Still closed by ({0}): {1}": "Ainda fechado por ({0}): {1}",
   "The opening stays where it is.": "O recorte fica onde está.",
   "Click the floor to build on: ground, a slab, a landing. Esc: cancel.": "Clique no chão onde vai construir: terreno, laje, patamar. Esc: cancelar.",
   "Floor at {0} m · click: build here · Esc: cancel": "Chão em {0} m · clique: construir aqui · Esc: cancelar",

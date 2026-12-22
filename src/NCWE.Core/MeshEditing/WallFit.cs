@@ -82,6 +82,54 @@ public static class WallFit
         return MathF.Abs(a.Max.Z + a.Min.Z - b.Max.Z - b.Min.Z) < .06f || MathF.Min(a.Max.Z, b.Max.Z) - MathF.Max(a.Min.Z, b.Min.Z) >= .7f * MathF.Min(deep, other);
     }
 
+    // A wall an opening may go through, seen from it (Span). Faces: it stands square to the way through
+    // (Across). Layer: taken only along with another one it stands against, never by itself.
+    public readonly record struct Crossed(string Id, (Vector3 Min, Vector3 Max) Span, bool Faces, bool Layer = false);
+
+    // Layers of one wall stand against each other, this much apart at most (metres): a lining, the back
+    // of the next room's wall. Further on is another wall, with a room or a shaft before it.
+    public const float LayerGap = .1f;
+
+    // Whether a wall's thin side lies along the way through an opening, whichever way it faces.
+    public static bool Across(Bounds3 wall, PlacementTransform wallAt, CutBoxOp opening, PlacementTransform at)
+    {
+        var size = wall.Size; var thin = size.X <= size.Y && size.X <= size.Z ? Vector3.UnitX : size.Z <= size.Y ? Vector3.UnitZ : Vector3.UnitY;
+        // As the plane of the other two sides: a stretched wall turns its thin side otherwise.
+        Vector3 Way(Vector3 v, PlacementTransform by) => Vector3.TransformNormal(v, (by with { Position = Vector3.Zero }).ViewMatrix);
+        var normal = Vector3.Cross(Way(new(thin.Y, thin.Z, thin.X), wallAt), Way(new(thin.Z, thin.X, thin.Y), wallAt)); var through = Way(Vector3.Transform(Vector3.UnitZ, opening.Rotation), at);
+        return normal.LengthSquared() > 1e-12f && MathF.Abs(Vector3.Dot(Vector3.Normalize(normal), Vector3.Normalize(through))) > .985f;
+    }
+
+    // Which walls an opening opens, the likeliest first in `walls`: the first that is as wide as the piece,
+    // by itself or with its neighbours in the row, then every layer that stands against what is opened,
+    // wherever its own modules meet. Empty: none.
+    public static IReadOnlyList<Crossed> Through(IReadOnlyList<Crossed> walls, Vector2 half, string? only = null)
+    {
+        // As tall as the piece at least (a picture, a curtain or a pipe is not), and the piece takes something off it.
+        var fit = walls.Where(w => w.Span.Max.Y - w.Span.Min.Y >= half.Y * 1.9f && Taken(w.Span, half) > 0).ToList();
+        foreach (var wall in fit)
+        {
+            if (wall.Layer || only is not null && wall.Id != only) continue;
+            var row = fit.Where(w => w.Id == wall.Id || SameRow(wall.Span, w.Span) && (!w.Layer || w.Faces)).OrderByDescending(w => w.Id == wall.Id).ToList();
+            if (wall.Span.Max.X - wall.Span.Min.X < half.X * 1.9f && row.Sum(w => Taken(w.Span, half)) < half.X * 1.9f) continue;
+            float near = row.Min(w => w.Span.Min.Z), far = row.Max(w => w.Span.Max.Z);
+            while (fit.FindIndex(w => w.Faces && !row.Contains(w) && w.Span.Min.Z <= far + LayerGap && w.Span.Max.Z >= near - LayerGap) is >= 0 and var next)
+            {
+                row.Add(fit[next]); near = MathF.Min(near, fit[next].Span.Min.Z); far = MathF.Max(far, fit[next].Span.Max.Z);
+            }
+            return row;
+        }
+        return [];
+    }
+
+    // An opening deep enough to come out on both sides of these walls.
+    public static CutBoxOp Deepened(CutBoxOp opening, PlacementTransform at, IReadOnlyList<Crossed> walls)
+    {
+        float half = Vector3.TransformNormal(Vector3.Transform(new Vector3(0, 0, opening.HalfSize.Z), opening.Rotation), at.ViewMatrix).Length();
+        float need = walls.Count == 0 ? 0 : walls.Max(w => MathF.Max(-w.Span.Min.Z, w.Span.Max.Z)) + .05f;
+        return need <= half ? opening : opening with { HalfSize = opening.HalfSize with { Z = opening.HalfSize.Z * need / half } };
+    }
+
     // The nearest triangle a ray (view axes, world space) meets, whichever way it faces: the
     // distance and the face's normal in game axes, on the ray's side.
     public static (float Distance, Vector3 Normal)? Hit(EditableMesh mesh, Matrix4x4 model, Ray3 ray, float maximum = float.PositiveInfinity)

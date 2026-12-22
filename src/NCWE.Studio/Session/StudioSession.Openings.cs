@@ -67,9 +67,9 @@ internal sealed partial class StudioSession
         return float.IsFinite(min.X) ? new(min, max) : null;
     }
 
-    // The wall an opening (in the piece's mesh space) goes through, with each module of it that the
-    // opening reaches, and the cut in each: the nearest wall, or the one that already has the piece.
-    // Empty: no wall there.
+    // The wall an opening (in the piece's mesh space) goes through, with each module and each layer of it
+    // that the opening reaches (a lining on it, the next room's wall against it), and the cut in each: the
+    // nearest wall, or the one that already has the piece. Empty: no wall there.
     internal List<(string Wall, CutBoxOp Cut)> WallAt(CutBoxOp opening, PlacementTransform at, IReadOnlySet<string> pieces, IReadOnlyCollection<string>? has = null, string? only = null)
     {
         var model = at.ViewMatrix; var half = WallFit.HalfOf(opening, at);
@@ -92,20 +92,73 @@ internal sealed partial class StudioSession
                     if (!found.TryGetValue(hit.Id, out float known) || hit.Distance < known) found[hit.Id] = hit.Distance;
                 }
             }
-        // A wall is as tall as the piece at least (a picture, a curtain or a pipe is not), and the piece takes something off it.
         var walls = found.OrderBy(f => f.Value).Select(f => Document.TryGetObject(f.Key)).Where(w => w is { Mesh: not null, Deleted: false } && !IsStandIn(w.Id) && Document.CanEditMesh(w.Id, out _) && _assets.ContainsKey(MeshKeyFor(w.Id, w.Mesh)))
-            .Select(w => (Wall: w!, Span: WallFit.Span(_assets[MeshKeyFor(w!.Id, w.Mesh!)].Bounds, w.Transform, opening, at)))
-            .Where(w => w.Span.Max.Y - w.Span.Min.Y >= half.Y * 1.9f && WallFit.Taken(w.Span, half) > 0).ToList();
-        foreach (var wall in walls.OrderByDescending(w => has?.Contains(w.Wall.Id) == true))
-        {
-            if (only is not null && wall.Wall.Id != only) continue;
-            var row = walls.Where(w => w.Wall.Id == wall.Wall.Id || WallFit.SameRow(wall.Span, w.Span)).OrderByDescending(w => w.Wall.Id == wall.Wall.Id).ToList();
-            // As wide as the piece, by itself or with its neighbours.
-            if (wall.Span.Max.X - wall.Span.Min.X < half.X * 1.9f && row.Sum(w => WallFit.Taken(w.Span, half)) < half.X * 1.9f) continue;
-            return [.. row.Select(w => (w.Wall.Id, OpeningLink.Of("piece", at, opening, at).Cut(at, w.Wall.Transform, opening.Jambs) with { Link = null }))];
-        }
-        return [];
+            .Select(w => Crossed(w!, opening, at)).OrderByDescending(w => has?.Contains(w.Id) == true).ToList();
+        // The layers a ray may miss: a narrow piece, one seen from its back.
+        walls.AddRange(NamedWalls(opening, at, pieces).Where(w => !found.ContainsKey(w.Id) && Document.CanEditMesh(w.Id, out _)).Select(w => w with { Layer = true }));
+        var opened = WallFit.Through(walls, half, only); var deep = WallFit.Deepened(opening, at, opened);
+        return [.. opened.Select(w => (w.Id, OpeningLink.Of("piece", at, deep, at).Cut(at, Document.GetObject(w.Id).Transform, opening.Jambs) with { Link = null }))];
     }
+
+    // Only what is called a wall is taken for a layer: a wardrobe or a curtain against the wall is not cut.
+    private WallFit.Crossed Crossed(ScenePlacement wall, CutBoxOp opening, PlacementTransform at)
+    {
+        var bounds = _assets[MeshKeyFor(wall.Id, wall.Mesh!)].Bounds;
+        return new(wall.Id, WallFit.Span(bounds, wall.Transform, opening, at), BuildCatalog.NamedWall(wall.Mesh!.Path) && WallFit.Across(bounds, wall.Transform, opening, at));
+    }
+
+    // The project's pieces called walls (or the others) that are in the way of an opening, a metre before and behind it.
+    private IEnumerable<WallFit.Crossed> NamedWalls(CutBoxOp opening, PlacementTransform at, IReadOnlySet<string> pieces, bool named = true)
+    {
+        var half = WallFit.HalfOf(opening, at);
+        foreach (var item in Document.Project.Changes.Added.Values)
+        {
+            if (pieces.Contains(item.Id) || Vector3.Distance(item.Transform.Position, at.Position) > 30 || BuildCatalog.NamedWall(item.Mesh.Path) != named || !IsShown(item.Id)
+                || Document.TryGetObject(item.Id) is not { Mesh: not null } wall || !_assets.ContainsKey(MeshKeyFor(wall.Id, wall.Mesh))) continue;
+            if (Crossed(wall, opening, at) is var seen && WallFit.Taken(seen.Span, half) > 0 && seen.Span.Min.Z < 1 && seen.Span.Max.Z > -1) yield return seen;
+        }
+    }
+
+    // What an opening opened, and what still closes the way through it (for a script: why, in English).
+    public sealed record OpeningReport(IReadOnlyList<string> Walls, IReadOnlyList<string> Collisions, IReadOnlyList<(string Id, string Name, string Why)> Closed);
+
+    public OpeningReport ReportOpening(string piece)
+    {
+        var linked = Document.OpeningsOf([piece]);
+        if (linked.Count == 0 || Document.TryGetObject(piece) is not { } stands) return new([], [], []);
+        var changes = Document.Project.Changes; var ours = linked.Select(l => l.Wall).ToHashSet(StringComparer.Ordinal); var at = stands.Transform; var link = linked[0].Link;
+        var opening = new CutBoxOp(link.Center, link.Rotation, link.HalfSize); var half = WallFit.HalfOf(opening, at); var closed = new List<(string, string, string)>();
+        var open = ours.Select(Document.TryGetObject).OfType<ScenePlacement>().Where(w => w.Mesh is not null && _assets.ContainsKey(MeshKeyFor(w.Id, w.Mesh))).Select(w => Crossed(w, opening, at)).ToArray();
+        float near = open.Length == 0 ? -.3f : open.Min(w => w.Span.Min.Z), far = open.Length == 0 ? .3f : open.Max(w => w.Span.Max.Z);
+        var known = new HashSet<string>(ours, StringComparer.Ordinal) { piece };
+        // What is no wall but covers the way through: a panel, a wardrobe. What fits in it is the door's own (a leaf, a frame).
+        foreach (var other in NamedWalls(opening, at, known, named: false))
+        {
+            float high = MathF.Min(other.Span.Max.Y, half.Y) - MathF.Max(other.Span.Min.Y, -half.Y);
+            if (WallFit.Taken(other.Span, half) * high > half.X * half.Y * 2 && MathF.Max(other.Span.Min.Z - far, near - other.Span.Max.Z) <= WallFit.LayerGap
+                && (other.Span.Max.X - other.Span.Min.X > half.X * 2.4f || other.Span.Max.Y - other.Span.Min.Y > half.Y * 2.4f))
+                closed.Add((other.Id, changes.Added[other.Id].Name, "not a wall by its mesh's name, so it was not opened"));
+        }
+        foreach (var wall in NamedWalls(opening, at, known))
+        {
+            // Beside the way through, or a corner of it, closes nothing.
+            float high = MathF.Min(wall.Span.Max.Y, half.Y) - MathF.Max(wall.Span.Min.Y, -half.Y);
+            if (!wall.Faces || WallFit.Taken(wall.Span, half) * high < half.X * half.Y * 4 * .05f) continue;
+            float gap = MathF.Max(wall.Span.Min.Z - far, near - wall.Span.Max.Z);
+            closed.Add((wall.Id, changes.Added[wall.Id].Name, gap > WallFit.LayerGap ? FormattableString.Invariant($"another wall, {gap:0.##} m from the one opened")
+                : wall.Span.Max.Y - wall.Span.Min.Y < half.Y * 1.9f ? "lower than the opening" : !Document.CanEditMesh(wall.Id, out var why) ? "its mesh cannot be opened: " + why : "not opened"));
+        }
+        foreach (var box in changes.Collisions.Values)
+        {
+            if (box.AttachedTo == piece || Vector3.Distance(box.Transform.Position, at.Position) > 30 || OpeningCollision.Blocked(box, opening, at, near - .02f, far + .02f) < .1f) continue;
+            closed.Add((box.Id, box.Name, box.AttachedTo is null ? "a collision that follows no wall and does not stand in the place of one: attach it to its wall (edit_collision attach_to), then open the wall again"
+                : ours.Contains(box.AttachedTo) ? "a collision whose shapes were edited by hand, or that is no plain box" : "the collision of something else"));
+        }
+        return new([.. ours], [.. changes.Collisions.Values.Where(c => c.Whole is not null && c.AttachedTo is { } owner && ours.Contains(owner)).Select(c => c.Id)], closed);
+    }
+
+    // For the status line, after what was done.
+    private string StillClosed(string piece) => ReportOpening(piece).Closed is { Count: > 0 } closed ? " " + Loc.F("Still closed by ({0}): {1}", closed.Count, string.Join(", ", closed.Take(3).Select(c => c.Name))) : "";
 
     // A distant stand-in of a building: loaded with it, not drawn this close, and often before its real wall.
     private bool IsStandIn(string id) => Document.TryGetObject(id)?.Original is { } game && NodeFamilies.IsProxy(game.Source.NodeType);
@@ -137,7 +190,7 @@ internal sealed partial class StudioSession
             if (RefuseRemoteLocked(walls.Select(w => w.Wall))) throw new InvalidOperationException(Error);
             Document.PlaceInWall(walls[0].Wall, null, lead.Id, lead.Transform, walls[0].Cut, Loc.T("Open the wall"), beside: walls[1..]);
         });
-        if (done) Status = Loc.F("Wall opened for {0}: the opening follows it.", name);
+        if (done) Status = Loc.F("Wall opened for {0}: the opening follows it.", name) + StillClosed(lead.Id);
         return done;
     }
 
