@@ -4,26 +4,24 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
-## 2026-12-22 — Porta e janela abrem todas as camadas da parede
+## 2026-12-22 — Portas em parede de camadas e cômodos em casca montada à mão
 
-- **Corrigido:** abrir a parede abria só uma das peças quando ela é feita de camadas (a parede e o forro fino, ou a parede da sala ao lado encostada
-  nela). Agora abre todas as camadas encostadas, mesmo com as emendas dos módulos em lugares diferentes. Vale para "Abrir a parede aqui", colocar
-  com o cursor, trocar a porta, mover e o MCP. Parede afastada (do outro lado do corredor) e móvel encostado não são cortados.
-- **Colisão:** a caixa solta que está no lugar exato da parede passa a acompanhá-la e abre junto. Mover, apagar ou desfazer devolve parede e colisão.
+- **Corrigido, porta e janela:** abrir a parede abria só uma das peças quando ela é feita de camadas (a parede e o forro fino, ou a parede da sala ao
+  lado encostada nela). Agora abre todas as camadas encostadas, mesmo com as emendas dos módulos em lugares diferentes. Vale para "Abrir a parede
+  aqui", colocar com o cursor, trocar a porta, mover e o MCP. Parede afastada (do outro lado do corredor) e móvel encostado não são cortados.
+- **Colisão da porta:** a caixa solta que está no lugar exato da parede passa a acompanhá-la e abre junto. Mover, apagar ou desfazer devolve parede e
+  colisão.
 - **Aviso do que continua fechado:** a barra de status diz o que ainda fecha o vão. No MCP, `open_wall`, `place_in_wall` e o `exchange` do
   `structure` devolvem `still_closed` (id, nome e motivo). A colisão do próprio jogo não é conferida.
-- **Provado:** 558 testes, e no Studio com dois mapas reais (raios dos dois lados, mover, trocar, apagar e desfazer). Falta no jogo.
-
-## 2026-12-22 — Cômodo lido em casca montada à mão
-
-- **Corrigido:** parede afinada, engrossada ou cortada curta pela escala agora conta como parede (ao pegar a parede ou o cômodo, puxar e desenhar).
-  Antes era ignorada sem aviso, a sala não fechava e o forro fino entrava como objeto dela.
+- **Corrigido, cômodo:** parede afinada, engrossada ou cortada curta pela escala agora conta como parede (ao pegar a parede ou o cômodo, puxar e
+  desenhar). Antes era ignorada sem aviso, a sala não fechava e o forro fino entrava como objeto dela.
 - **Forro na frente de parede cheia:** a parede do cômodo é o forro, que é o que se vê. A de trás vai junto quando o cômodo muda de lugar, mas não
   muda de aparência; se for de outro cômodo, fica com ele.
 - **Trocar estilo ou altura** mantém a espessura de parede afinada ou engrossada.
 - **MCP `structure`:** quando a sala não fecha, o erro diz onde está aberta, a largura do vão, entre quais peças, e quais peças dali não contam como
   parede e por quê. A resposta ganhou `behind` (paredes atrás do forro) e `left_out` (peças que ficaram de fora).
-- **Provado:** 511 testes, e no Studio com um mapa real: salas que eram recusadas são lidas, a altura muda sem engrossar o forro. Falta no jogo.
+- **Provado:** 558 testes, e no Studio com mapas reais: portas (raios dos dois lados, mover, trocar, apagar e desfazer), salas que eram recusadas são
+  lidas, e a altura muda sem engrossar o forro. Falta testar no jogo.
 
 ## 2026-12-22 — Cômodos como objetos, parede a parede, escadas e móveis por cômodo
 
