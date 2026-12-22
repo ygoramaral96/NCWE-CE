@@ -275,15 +275,24 @@ internal sealed partial class Automation : IDisposable
                 }
                 if (c.TryGetProperty("fit", out var fit)) _window.SetFitWalls(fit.GetBoolean());
                 if (c.TryGetProperty("preview", out var preview)) _window.SetPlacePreview(preview.GetBoolean());
-                if (c.TryGetProperty("press", out var key)) { switch (key.GetString()) { case "R": s.FlipBuild(); break; case "Z": s.TurnBuild(45); break; case "C": s.TurnBuild(-45); break; default: s.NextBuildKind(); break; } v.HoverNow(); }
+                if (c.TryGetProperty("press", out var key)) { switch (key.GetString()) { case "R": s.FlipBuild(); break; case "Z": s.TurnBuild(45); break; case "C": s.TurnBuild(-45); break; case "F": s.NextDrawSurfaces(); break; default: s.NextBuildKind(); break; } v.HoverNow(); }
                 if (c.TryGetProperty("x", out _)) v.SimulatePointer(new(F("x"), F("y")));
                 if (c.TryGetProperty("leave", out _)) v.SimulatePointer(null);
                 if (c.TryGetProperty("notches", out _)) { s.BuildWheel(F("notches"), c.TryGetProperty("fine", out var fine) && fine.GetBoolean()); v.HoverNow(); }
                 await Task.Delay(Int(c, "wait_ms", 400));
+                // Draws with a kit's wall: from a pixel to another; hold: the button stays down.
+                IReadOnlyList<string>? drawn = null;
+                if (c.TryGetProperty("draw", out var draws))
+                {
+                    s.BeginDraw(new(draws[0].GetSingle(), draws[1].GetSingle()), v.ViewportPixels); s.UpdateDraw(new(draws[2].GetSingle(), draws[3].GetSingle()), v.ViewportPixels);
+                    await Task.Delay(Int(c, "wait_ms", 400));
+                    if (!c.TryGetProperty("hold", out _)) drawn = s.EndDraw();
+                }
+                if (c.TryGetProperty("release", out _)) drawn = s.EndDraw();
                 string? made = null; bool free = c.TryGetProperty("free", out var isFree) && isFree.GetBoolean();
                 if (free) s.UpdateBuild(v.PointerPixels, v.ViewportPixels, true);
                 if (c.TryGetProperty("click", out _) && s.UpdateBuild(v.PointerPixels, v.ViewportPixels, free)) made = s.PlaceBuild();
-                return new { ok = s.Error.Length == 0, error = s.Error, status = s.Status, made, build = s.BuildState, viewport = new[] { v.ViewportPixels.X, v.ViewportPixels.Y } };
+                return new { ok = s.Error.Length == 0, error = s.Error, status = s.Status, made, drawn, build = s.BuildState, viewport = new[] { v.ViewportPixels.X, v.ViewportPixels.Y } };
             }
             case "preferences":
                 if (c.TryGetProperty("blenderKeys", out var blenderKeys)) _window.SetBlenderKeys(blenderKeys.GetBoolean());

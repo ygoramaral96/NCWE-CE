@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Numerics;
+using System.Text.RegularExpressions;
+using NCWE.Core;
+using NCWE.Core.MeshEditing;
+using NCWE.Render;
+
+namespace NCWE.Studio.Session;
+
+// Drawing walls and rooms: with a wall piece of a building kit on the cursor, a drag over the floor
+// draws a room (or one straight wall) made of the kit's whole pieces (RoomPlan), with a floor and a
+// ceiling if wanted. Shown while the button is held; letting go adds it, one undo step.
+internal sealed partial class StudioSession
+{
+    // More pieces than this in one drag: it stops growing.
+    private const int MostRoomPieces = 600;
+
+    private sealed record KitPiece(MeshReference Mesh, int Length, int Width);
+    // What the piece on the cursor draws with: its lengths, and the tiles for the floor and the ceiling.
+    private sealed record WallKit(IReadOnlyList<KitPiece> Walls, IReadOnlyList<KitPiece> Floors, IReadOnlyList<KitPiece> Ceilings, bool Outside);
+    private sealed class RoomDraw
+    {
+        public required Vector3 Start;
+        public required float Yaw;
+        public required bool Joined;            // starts at a wall already there, at its height
+        public Vector2 Pixel;
+        public Vector3 To;
+        public RoomPlan.Plan? Plan;
+        public List<(MeshReference Mesh, PlacementTransform At)> Pieces = [];
+    }
+
+    private static readonly Regex WallPiece = new(@"^(?<kit>.*?)_?wall(?<rest>_.*)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex LengthToken = new(@"_l(\d+)(?=_|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // Not a straight run of wall: turned pieces, corners, trims, what hangs on walls.
+    private static readonly Regex NotRun = new(@"corner|_a\d+(_|$)|_c\d+(_|$)|floor|ceiling|light|pipe|cable|trim|skirting|ledge|lamp|decal|wallpaper|shelf|_dmg", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private const string CommonKit = @"base\environment\architecture\common\int\int_common_a\int_common_a";
+
+    private string? _kitPath;
+    private WallKit? _kit;
+    private RoomDraw? _draw;
+    private bool _drawLine, _drawFlip;
+
+    // A wall piece of a kit is on the cursor: a drag draws with it.
+    public bool DrawsWalls => BuildArmed && Settings.PlacePreview && _armedMesh is not null && _buildKind is null && Kit is not null;
+    public bool Drawing => _draw is not null;
+
+    private WallKit? Kit
+    {
+        get
+        {
+            string? path = _armedMesh?.Path;
+            if (path != _kitPath) { _kitPath = path; _kit = path is null ? null : KitOf(path); }
+            return _kit;
+        }
+    }
+
+    private WallKit? KitOf(string path)
+    {
+        if (Index is not { } index) return null;
+        int slash = path.LastIndexOf('\\'); string folder = path[..(slash + 1)], name = Path.GetFileNameWithoutExtension(path);
+        if (WallPiece.Match(name) is not { Success: true } wall || NotRun.IsMatch(name) || !LengthToken.IsMatch(name)) return null;
+        string family = LengthToken.Replace(name, "_l#"), kit = wall.Groups["kit"].Value;
+        var walls = new List<KitPiece>(); var beside = new List<(string Name, MeshReference Mesh)>(); var common = new List<(string Name, MeshReference Mesh)>();
+        string commonFolder = CommonKit[..(CommonKit.LastIndexOf('\\') + 1)];
+        foreach (var mesh in index.Meshes)
+        {
+            bool own = mesh.Path.StartsWith(folder, StringComparison.OrdinalIgnoreCase), shared = mesh.Path.StartsWith(commonFolder, StringComparison.OrdinalIgnoreCase);
+            if (!own && !shared) continue;
+            string file = Path.GetFileNameWithoutExtension(mesh.Path); var reference = new MeshReference(mesh.Hash, mesh.Path);
+            if (own && mesh.Path.LastIndexOf('\\') == slash)
+            {
+                if (LengthToken.Match(file) is { Success: true } length && string.Equals(LengthToken.Replace(file, "_l#"), family, StringComparison.OrdinalIgnoreCase)) walls.Add(new(reference, int.Parse(length.Groups[1].Value), 0));
+                else beside.Add((file, reference));
+            }
+            if (shared) common.Add((file, reference));
+        }
+        if (walls.Count == 0) return null;
+        // The kit's own tiles when they can fill any room, else the common ones.
+        IReadOnlyList<KitPiece> Tiles(string kind) => TilesOf(beside, kit + "_" + kind) is { Count: > 0 } own ? own : TilesOf(common, "int_common_a_" + kind);
+        bool inside = path.Contains(@"\int\", StringComparison.OrdinalIgnoreCase) || name.StartsWith("int_", StringComparison.OrdinalIgnoreCase) || name.Contains("drywall", StringComparison.OrdinalIgnoreCase);
+        return new(walls, Tiles("floor"), Tiles("ceiling"), !inside);
+    }
+
+    // Tiles named `<stem>_l300_w200_a`, all of one look (the last letters), sizes in whole metres. A
+    // look without a tile of one metre cannot fill every room and is passed over.
+    private static List<KitPiece> TilesOf(IEnumerable<(string Name, MeshReference Mesh)> meshes, string stem)
+    {
+        var tile = new Regex("^" + Regex.Escape(stem) + @"_l(?<l>\d+)(_w(?<w>\d+))?(?<look>(_[a-z]{1,2})?)$", RegexOptions.IgnoreCase);
+        var looks = new SortedDictionary<string, List<KitPiece>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, mesh) in meshes)
+        {
+            if (tile.Match(name) is not { Success: true } m) continue;
+            int l = int.Parse(m.Groups["l"].Value), w = m.Groups["w"].Success ? int.Parse(m.Groups["w"].Value) : l;
+            if (l % 100 != 0 || w % 100 != 0 || l == 0 || w == 0 || l > 1000 || w > 1000) continue;
+            if (!looks.TryGetValue(m.Groups["look"].Value, out var set)) looks[m.Groups["look"].Value] = set = [];
+            set.Add(new(mesh, l / 100, w / 100));
+        }
+        return looks.Values.FirstOrDefault(set => set.Any(t => t is { Length: 1, Width: 1 })) ?? [];
+    }
+
+    // The kit's meshes, for the streamer.
+    private IEnumerable<ScenePlacement> KitMeshes()
+    {
+        if (!DrawsWalls || Kit is not { } kit) return [];
+        var at = PlacementTransform.Identity with { Position = Coordinates.ViewToGame(Camera.Eye) };
+        return kit.Walls.Concat(Settings.DrawSurfaces >= 1 ? kit.Floors : []).Concat(Settings.DrawSurfaces >= 2 ? kit.Ceilings : [])
+            .Select((piece, i) => new ScenePlacement($"{BuildGhostId}kit{i}", "", piece.Mesh, at, null, false, false, null)).ToArray();
+    }
+
+    private Bounds3? MeshBox(MeshReference mesh)
+    {
+        if (!_assets.TryGetValue(mesh.Hash, out var asset)) return null;
+        var a = Coordinates.ViewToGame(asset.Bounds.Min); var b = Coordinates.ViewToGame(asset.Bounds.Max);
+        return new(Vector3.Min(a, b), Vector3.Max(a, b));
+    }
+
+    // Where a kit piece starts along an axis: its origin is at one end (or the middle), whatever its trims stick out.
+    private static float KitStart(float min, float length) =>
+        new[] { -length, 0, -length / 2 }.OrderBy(s => MathF.Abs(s - min)).First() is var near && MathF.Abs(near - min) < .12f ? near : min;
+
+    // The wall pieces that are loaded and are what their name says: a straight run along X.
+    private List<(KitPiece Piece, RoomPlan.Wall Wall)> KitWalls()
+    {
+        var walls = new List<(KitPiece, RoomPlan.Wall)>();
+        foreach (var piece in Kit?.Walls ?? [])
+        {
+            if (MeshBox(piece.Mesh) is not { } box) continue;
+            float length = piece.Length / 100f;
+            if (box.Size.X < box.Size.Y || length <= 0) continue;
+            if (MathF.Abs(box.Size.X - length) > .15f) length = box.Size.X;
+            float back = box.Min.Y;
+            walls.Add((piece, new(length, KitStart(box.Min.X, length), back <= .05f && box.Max.Y >= -.05f ? 0 : back, box.Max.Y)));
+        }
+        return walls;
+    }
+
+    // The button went down on the floor and the cursor moves: a room starts there.
+    public bool BeginDraw(Vector2 pixel, Vector2 viewport)
+    {
+        if (!DrawsWalls || KitWalls().Count == 0) return false;
+        // Where the drag starts, on the floor: before a wall, at its foot.
+        var surface = SurfaceUnder(pixel, viewport, NotBuilding);
+        var point = surface?.Point ?? PlacementPoint(pixel, viewport);
+        if (surface is { } on && on.Normal.Z < .35f && GroundBelow(point + on.Normal * .05f, 0, 40, new HashSet<string>(StringComparer.Ordinal) { BuildGhostId }) is { } ground) point.Z = ground.Z;
+        float yaw = _buildTurn; bool joined = false; float nearest = float.PositiveInfinity; var start = point;
+        // Beside a wall of the project: on its grid, at its height, so that rooms join. Looked for where the
+        // cursor is on that wall's own level: on a slope the ground under the cursor is somewhere else.
+        foreach (var added in Document.Project.Changes.Added.Values)
+        {
+            if (Vector3.Distance(added.Transform.Position, point) > 16 || OnLevel(pixel, viewport, added.Transform.Position.Z) is not { } here || Vector3.Distance(here, point) > 6) continue;
+            string name = Path.GetFileNameWithoutExtension(added.Mesh.Path);
+            if (!WallPiece.IsMatch(name) || NotRun.IsMatch(name) || LengthToken.Match(name) is not { Success: true } token || MeshBox(added.Mesh) is not { } box || box.Size.X < box.Size.Y) continue;
+            float length = int.Parse(token.Groups[1].Value) / 100f, turn = EulerAngles.FromQuaternion(added.Transform.Rotation).Yaw;
+            if (RoomPlan.Join(here, added.Transform, turn, KitStart(box.Min.X, length), length) is not { } corner) continue;
+            float away = Vector2.Distance(new(corner.X, corner.Y), new(here.X, here.Y));
+            if (away < nearest) { nearest = away; start = corner; yaw = turn; joined = true; }
+        }
+        if (!joined && Snapping.StudioSnapOn && Snapping.TranslateStep is > 0 and var step) start = new(MathF.Round(start.X / step) * step, MathF.Round(start.Y / step) * step, start.Z);
+        ClearBuild(); CancelDraw();
+        _draw = new() { Start = start, Yaw = yaw, Joined = joined, To = start };
+        UpdateDraw(pixel, viewport);
+        return true;
+    }
+
+    public void UpdateDraw(Vector2 pixel, Vector2 viewport)
+    {
+        if (_draw is not { } draw) return;
+        draw.Pixel = pixel;
+        // On the level the room stands on, whatever is in the way; above the horizon the last point stands.
+        if (OnLevel(pixel, viewport, draw.Start.Z) is { } to) draw.To = to;
+        PlanDraw();
+    }
+
+    // Where the cursor meets a height (game axes), or null above the horizon.
+    private Vector3? OnLevel(Vector2 pixel, Vector2 viewport, float height)
+    {
+        if (_renderer.RenderedWorldCamera is not { } frame) return null;
+        var ray = ScenePicking.ViewRay(pixel, viewport, frame.View, frame.Projection);
+        float down = ray.Direction.Y, drop = Coordinates.GameToView(new Vector3(0, 0, height)).Y - (ray.Origin.Y + frame.Origin.Y);
+        return MathF.Abs(down) > 1e-4f && drop / down is > 0 and < 400 and var distance ? Coordinates.ViewToGame(ray.Origin + frame.Origin + ray.Direction * distance) : null;
+    }
+
+    private void PlanDraw()
+    {
+        if (_draw is not { } draw || Kit is not { } kit) return;
+        var walls = KitWalls(); if (walls.Count == 0) return;
+        var sizes = walls.Select(w => w.Wall).ToArray(); var viewer = Coordinates.ViewToGame(Camera.Eye);
+        var drag = (draw.To - draw.Start) with { Z = 0 };
+        // A floor on the ground would flicker with it: a little above, unless it goes on from a wall.
+        float level = draw.Start.Z + _buildLift + (draw.Joined || Settings.DrawSurfaces == 0 ? 0 : .02f);
+        var corner = draw.Start with { Z = level };
+        RoomPlan.Plan plan;
+        if (_drawLine)
+        {
+            var along = drag.LengthSquared() < 1e-6f ? RoomPlan.Eighth(Vector3.UnitX, draw.Yaw) : RoomPlan.Eighth(drag, draw.Yaw);
+            plan = RoomPlan.Line(sizes, corner, along, Vector3.Dot(drag, along), _drawFlip, viewer);
+        }
+        else
+        {
+            var turn = new EulerAngles(draw.Yaw, 0, 0).ToQuaternion();
+            plan = RoomPlan.Room(sizes, corner, draw.Yaw, Vector3.Dot(drag, Vector3.Transform(Vector3.UnitX, turn)), Vector3.Dot(drag, Vector3.Transform(Vector3.UnitY, turn)), kit.Outside != _drawFlip, viewer);
+        }
+        var pieces = plan.Walls.Select(p => (walls[p.Index].Piece.Mesh, p.At)).ToList();
+        void Fill(IReadOnlyList<KitPiece> set, float height)
+        {
+            var loaded = set.Select(t => (Tile: t, Box: MeshBox(t.Mesh))).Where(t => t.Box is { } b && MathF.Abs(b.Size.X - t.Tile.Length) < .1f && MathF.Abs(b.Size.Y - t.Tile.Width) < .1f).ToArray();
+            var tiles = loaded.Select(t => new RoomPlan.Tile(t.Tile.Length, t.Tile.Width, KitStart(t.Box!.Value.Min.X, t.Tile.Length), KitStart(t.Box!.Value.Min.Y, t.Tile.Width))).ToArray();
+            pieces.AddRange(RoomPlan.Fill(plan, tiles, height).Select(p => (loaded[p.Index].Tile.Mesh, p.At)));
+        }
+        if (Settings.DrawSurfaces >= 1) Fill(kit.Floors, level);
+        // The ceiling lies on the walls: the height most of a wall reaches, to the next ten centimetres under it.
+        if (Settings.DrawSurfaces >= 2 && walls.Min(w => MeshBox(w.Piece.Mesh)!.Value.Max.Z) is var top) Fill(kit.Ceilings, level + MathF.Floor(top * 10 + .1f) / 10);
+        if (pieces.Count > MostRoomPieces) return;
+        if (!pieces.SequenceEqual(draw.Pieces)) { draw.Pieces = pieces; _buildMoved = true; }
+        draw.Plan = plan;
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        string size = plan.Depth > 0 ? Loc.F("Room {0} × {1} m", plan.Width.ToString("0.##", culture), plan.Depth.ToString("0.##", culture)) : Loc.F("Wall {0} m", plan.Width.ToString("0.##", culture));
+        Status = Loc.F("{0} · {1} pieces · let go: build · T: {2} · F: {3} · R: turn the faces · wheel: height · Esc: cancel", size, pieces.Count, _drawLine ? Loc.T("wall") : Loc.T("room"), SurfacesName);
+    }
+
+    private string SurfacesName => Settings.DrawSurfaces switch { 0 => Loc.T("walls only"), 1 => Loc.T("with a floor"), _ => Loc.T("with floor and ceiling") };
+
+    // What a drag will draw, for the piece's status line.
+    private string DrawHint => Loc.F("drag: draw a {0}, {1} (T, F)", _drawLine ? Loc.T("wall") : Loc.T("room"), SurfacesName);
+
+    public void NextDrawShape() { _drawLine = !_drawLine; PlanDraw(); }
+    public void NextDrawSurfaces() { Settings.DrawSurfaces = (Settings.DrawSurfaces + 1) % 3; Settings.Save(); _nextPlan = 0; PlanDraw(); }
+    public void FlipDraw() { _drawFlip = !_drawFlip; PlanDraw(); }
+
+    public void CancelDraw() { if (_draw is null) return; _draw = null; _buildMoved = true; }
+
+    // The button is let go: the room as shown, one undo step, in a folder of its own.
+    public IReadOnlyList<string> EndDraw()
+    {
+        if (_draw is not { Plan: { } plan, Pieces.Count: > 0 } draw) { CancelDraw(); return []; }
+        var objects = new List<AuthoredPlacement>(); var collisions = new List<AuthoredCollision>();
+        foreach (var (mesh, at) in draw.Pieces)
+        {
+            var item = new AuthoredPlacement(EditorDocument.NewObjectId(), Path.GetFileNameWithoutExtension(mesh.Path), mesh, at);
+            objects.Add(item);
+            // The box every placed mesh gets, in the same step.
+            if (DefaultCollision.Enabled && MeshBox(mesh) is { } box)
+                collisions.Add(new(AuthoredCollision.NewId(), item.Name + " collision", at, [CollisionShape.Box(Vector3.Max(box.Size / 2, new(.02f)), box.Center)]) { AttachedTo = item.Id });
+        }
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        string name = plan.Depth > 0 ? Loc.F("Room {0} × {1} m", plan.Width.ToString("0.##", culture), plan.Depth.ToString("0.##", culture)) : Loc.F("Wall {0} m", plan.Width.ToString("0.##", culture));
+        IReadOnlyList<string> made = [];
+        if (Apply(() => made = Document.AddBatch(objects, [], collisions, plan.Depth > 0 ? Loc.T("Draw a room") : Loc.T("Draw a wall"), name)))
+        {
+            Select(null, recordHistory: false); _nextPlan = 0;
+            Status = Loc.F("{0} built with {1} pieces. Drag again for another; a door or a window opens its walls.", name, objects.Count);
+        }
+        CancelDraw();
+        return made;
+    }
+
+    private void AddDrawInstances(List<RenderPlacement> instances)
+    {
+        if (_draw is not { } draw) return;
+        for (int i = 0; i < draw.Pieces.Count; i++) AddInstance(instances, $"{BuildGhostId}{i}", draw.Pieces[i].Mesh, draw.Pieces[i].At, true);
+    }
+
+    // The outline on the floor, through what hides it.
+    private void DrawOverlay()
+    {
+        if (_draw is not { Plan: { } plan }) return;
+        var colour = new Vector4(.35f, .85f, 1, .8f); float depth = MathF.Max(plan.Depth, .02f);
+        var turn = Matrix4x4.CreateTranslation(Coordinates.GameToView(plan.Corner + plan.U * plan.Width / 2 + plan.V * plan.Depth / 2));
+        var rotation = new PlacementTransform(Vector3.Zero, new EulerAngles(MathF.Atan2(plan.U.Y, plan.U.X) * 180 / MathF.PI, 0, 0).ToQuaternion(), Vector3.One).ViewMatrix;
+        var half = Vector3.Abs(Coordinates.GameToView(new Vector3(plan.Width / 2, depth / 2, .01f)));
+        D3DRenderer.AddBox(_renderer.OverlayLines, new(-half, half), rotation * turn, colour);
+    }
+}

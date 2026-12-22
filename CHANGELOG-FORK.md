@@ -4,6 +4,21 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — Desenhar paredes e cômodos arrastando no chão
+
+- **Novo:** com um módulo de parede da biblioteca no cursor (nome com `wall` e `_l300`, por exemplo), **arrastar com o botão esquerdo no chão**
+  desenha um cômodo com as peças inteiras do próprio kit (1, 2, 3, 6 m...), cantos fechados, prévia e medida na barra de status.
+  Soltar constrói num passo só de desfazer, numa pasta própria do Outliner. O clique simples continua colocando uma peça.
+- **Piso e teto:** o cômodo ganha piso e, se quiser, teto. Usa os do kit quando ele tem peças para fechar qualquer medida; senão, os comuns do jogo.
+- **Controles:** T = cômodo ou parede reta (ângulos de 45°) · F = só paredes, com piso, com piso e teto · R = virar as faces · roda = altura ·
+  Esc = cancelar · Z e C, antes de arrastar = girar. O botão direito continua girando a câmera.
+- Começar perto de uma parede do projeto continua dela: mesmo ângulo, mesma altura e a grade de 1 m dela, para os cômodos se juntarem.
+- **Mudou:** a caixa de colisão que acompanha uma parede do projeto abre junto com a porta ou janela encaixada nela, e fecha se a peça for
+  apagada. Antes a passagem aparecia aberta, mas a caixa continuava inteira. Colisão editada à mão não é tocada.
+- **Limites:** lado de até 40 m, em módulos inteiros (a medida vai para a mais próxima). Paredes vizinhas de dois cômodos ficam as duas.
+  Kits sem peças `_l` no nome não desenham. Desliga junto com a prévia de peças nas Preferences.
+- **Provado:** testes novos no `tests/NCWE.Tests` e conferência num Studio do build com sete kits. Não testado no jogo.
+
 ## 2026-12-22 — A peça aparece no cursor antes do clique
 
 - **Novo:** malhas e entidades da biblioteca aparecem sob o cursor antes de colocar, e o clique as deixa onde a prévia mostrou.

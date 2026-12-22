@@ -162,7 +162,28 @@ public sealed partial class EditorDocument
             }
             if (ops != wall.MeshEdit.Ops) walls = walls.SetItem(wall.Id, WithOps(wall, ops));
         }
-        return ReferenceEquals(walls, after.Added) ? after : after with { Added = walls };
+        return SettleCollisions(before, ReferenceEquals(walls, after.Added) ? after : after with { Added = walls });
+    }
+
+    // The box that follows a wall opens and closes with it. One whose shapes were edited by hand is left alone.
+    private static ChangeSet SettleCollisions(ChangeSet before, ChangeSet after)
+    {
+        static CutBoxOp[] Cuts(AuthoredPlacement wall) => wall.MeshEdit is { Ops.IsDefaultOrEmpty: false } edit ? [.. edit.Ops.OfType<CutBoxOp>()] : [];
+        if (ReferenceEquals(before.Added, after.Added)) return after;
+        var collisions = after.Collisions;
+        foreach (var collision in after.Collisions.Values)
+        {
+            if (collision.AttachedTo is not { } owner || !after.Added.TryGetValue(owner, out var wall) || !before.Added.TryGetValue(owner, out var stood) || ReferenceEquals(wall.MeshEdit, stood.MeshEdit)) continue;
+            var cuts = Cuts(wall); var had = Cuts(stood);
+            if (cuts.Length == 0 && had.Length == 0) continue;
+            if (collision.Whole is null && collision.Shapes.Length != 1) continue;
+            var whole = collision.Whole ?? collision.Shapes[0];
+            if (!OpeningCollision.IsPlain(whole) || collision.Whole is not null && !collision.Shapes.SequenceEqual(OpeningCollision.Around(whole, had))) continue;
+            var shapes = OpeningCollision.Around(whole, cuts);
+            if (shapes.SequenceEqual(collision.Shapes)) continue;
+            collisions = collisions.SetItem(collision.Id, collision with { Shapes = shapes, Whole = shapes.Length == 1 && shapes[0] == whole ? null : whole });
+        }
+        return ReferenceEquals(collisions, after.Collisions) ? after : after with { Collisions = collisions };
     }
 
     // The piece a new wall's opening belongs to: one that came with the wall and fits the opening,

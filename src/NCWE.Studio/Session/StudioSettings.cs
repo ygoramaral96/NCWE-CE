@@ -65,6 +65,8 @@ internal sealed class StudioSettings
     public bool FitWalls { get; set; } = true;
     // What is being placed is shown under the cursor before the click, resting on what is there.
     public bool PlacePreview { get; set; } = true;
+    // A room drawn with a kit's wall gets: 0 nothing more, 1 a floor, 2 a floor and a ceiling (StudioSession.Rooms).
+    public int DrawSurfaces { get; set; } = 1;
     // Blender shortcuts: G, R and S move, turn and scale the selection with the mouse alone
     // (Edit ▸ Preferences). Null: not asked yet (the first G over a selected object asks).
     public bool? BlenderKeys { get; set; }

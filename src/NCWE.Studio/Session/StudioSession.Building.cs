@@ -101,13 +101,15 @@ internal sealed partial class StudioSession
 
     private void SetBuildKind(WallPieceKind? kind) { _buildKind = kind; _buildHeight = kind == WallPieceKind.Window ? WallFit.WindowSill : 0; _buildWanted = true; ClearBuild(); }
 
-    public void FlipBuild() { if (BuildTurns) TurnBuild(180); else if (_buildKind is not null) _buildFlip = !_buildFlip; }
+    public void FlipBuild() { if (Drawing) FlipDraw(); else if (BuildTurns) TurnBuild(180); else if (_buildKind is not null) _buildFlip = !_buildFlip; }
 
     public void TurnBuild(float degrees) { if (BuildTurns) _buildTurn = ((_buildTurn + degrees) % 360 + 360) % 360; }
 
     // Window, door, neither: for meshes whose name does not say it.
     public void NextBuildKind()
     {
+        // A wall piece of a kit: what a drag draws.
+        if (DrawsWalls) { NextDrawShape(); return; }
         SetBuildKind(_buildKind switch { WallPieceKind.Window => WallPieceKind.Door, WallPieceKind.Door => null, _ => WallPieceKind.Window });
         Status = _buildKind switch
         {
@@ -120,6 +122,7 @@ internal sealed partial class StudioSession
     // The wheel over a piece being placed: its height. False: the wheel keeps its usual use.
     public bool BuildWheel(float notches, bool fine)
     {
+        if (Drawing) { _buildLift = Math.Clamp(MathF.Round(_buildLift + notches * (fine ? .01f : .05f), 3), -20, 20); PlanDraw(); return true; }
         if (_buildGhost is null) return false;
         if (_buildGhost.Wall is null) { _buildLift = Math.Clamp(MathF.Round(_buildLift + notches * (fine ? .01f : .05f), 3), -20, 20); return true; }
         _buildHeight = Math.Clamp(MathF.Round(_buildHeight + notches * (fine ? .01f : .05f), 3), 0, 20);
@@ -137,7 +140,7 @@ internal sealed partial class StudioSession
     private IEnumerable<ScenePlacement> BuildMeshes()
     {
         if (!BuildArmed || BuildPiece(PlacementTransform.Identity with { Position = Coordinates.ViewToGame(Camera.Eye) }) is not { } piece) return [];
-        if (piece.Element is not { } element) return [piece];
+        if (piece.Element is not { } element) return KitMeshes().Prepend(piece);
         var parts = ElementParts(element);
         return parts.IsDefaultOrEmpty ? [] : parts.Select((part, i) => new ScenePlacement($"{BuildGhostId}#{i}", "", part.Mesh, element.Transform.Apply(part.Local), null, false, false, null)).ToArray();
     }
@@ -146,6 +149,8 @@ internal sealed partial class StudioSession
     // free (Alt): its origin exactly where the cursor is, fitted to nothing.
     public bool UpdateBuild(Vector2? pixel, Vector2 viewport, bool free)
     {
+        // A room being drawn: nothing else is on the cursor.
+        if (Drawing) return true;
         if (pixel is not { } cursor || !BuildArmed) { ClearBuild(); return false; }
         _buildReading = false;
         return !free && BuildFits && UpdateInWall(cursor, viewport) || !_buildReading && Settings.PlacePreview && UpdateResting(cursor, viewport, free) || Hidden();
@@ -182,7 +187,8 @@ internal sealed partial class StudioSession
         {
             PlaceSurface.Floor => Loc.T("On the surface"), PlaceSurface.AgainstWall => Loc.T("Against the wall"), PlaceSurface.OnWall => Loc.T("On the wall"), _ => Loc.T("Under the ceiling")
         };
-        Status = Loc.F("{0} · turn {1}° · raised {2} m · click: place · Z, C: turn · wheel: height · Shift: finely · Alt: free", where, _buildTurn.ToString("0", culture), _buildLift.ToString("0.00", culture));
+        if (DrawsWalls) Status = Loc.F("{0} · turn {1}° · click: place one · {2} · Z, C: turn · wheel: height · Alt: free", where, _buildTurn.ToString("0", culture), DrawHint);
+        else Status = Loc.F("{0} · turn {1}° · raised {2} m · click: place · Z, C: turn · wheel: height · Shift: finely · Alt: free", where, _buildTurn.ToString("0", culture), _buildLift.ToString("0.00", culture));
         _buildOn = on;
         if (_buildWall is not null) DropBuildWall();
         _buildNext = null;
@@ -390,6 +396,7 @@ internal sealed partial class StudioSession
     private void UpdateBuildWall()
     {
         if (_buildGhost is not null && !BuildArmed) ClearBuild();
+        if (Drawing && !DrawsWalls) CancelDraw();
         if (_buildGhost is not { Cut: { } hole } ghost || (_buildNext ?? _buildWall) is not { } wall || wall.Id != ghost.Wall) return;
         if (wall.Work is { } work)
         {
@@ -428,6 +435,7 @@ internal sealed partial class StudioSession
 
     private void AddBuildInstances(List<RenderPlacement> instances)
     {
+        AddDrawInstances(instances);
         if (_buildWall is { Key: not 0 } wall) instances.Add(SpaceMode.Placement(wall.Id, wall.Key, wall.At.ViewMatrix, false, appearance: wall.Appearance));
         if (_buildGhost is not { } ghost || BuildPiece(ghost.At) is not { } piece) return;
         AddInstance(instances, piece.Id, piece.Mesh, ghost.At, true, parts: piece.Element is { } element ? ElementParts(element) : default);
