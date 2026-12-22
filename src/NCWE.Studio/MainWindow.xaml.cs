@@ -412,6 +412,12 @@ public sealed partial class MainWindow : Window
             if (!e.KeyStatus.WasKeyDown) { if (e.Key == VirtualKey.R) v.Session.FlipBuild(); else v.Session.NextBuildKind(); v.HoverNow(); }
             e.Handled = true; return;
         }
+        // A kit's wall on the cursor (StudioSession.Rooms): F says what a drawn room gets besides its walls.
+        if (!alt && !v.IsLooking && v.PointerOverViewport && e.Key == VirtualKey.F && v.Session.DrawsWalls)
+        {
+            if (!e.KeyStatus.WasKeyDown) { v.Session.NextDrawSurfaces(); v.HoverNow(); }
+            e.Handled = true; return;
+        }
         // Any piece being placed: Z and C turn it by an eighth, Shift finely (held: goes on turning).
         if (!alt && !v.IsLooking && v.PointerOverViewport && e.Key is VirtualKey.Z or VirtualKey.C && v.Session.BuildTurns)
         {
@@ -455,6 +461,8 @@ public sealed partial class MainWindow : Window
                 break;
             case "Drop": if (v.Session.SelectedRoad is not null) v.Session.SnapRoadToGround(); else v.Session.DropSelectedToGround(); break;
             case "Deselect":
+                // A room being drawn: only that is dropped.
+                if (v.Session.Drawing) { v.Session.CancelDraw(); break; }
                 v.EndInteractions();
                 if (v.Tool == EditorTool.Place) SetTool(EditorTool.Select);
                 else if (v.Session.PopulationLinking is not null) v.Session.CancelPopulationLink();

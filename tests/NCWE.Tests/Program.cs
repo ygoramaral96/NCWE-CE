@@ -168,6 +168,78 @@ catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
     Check(house.UnlinkOpening("a:window") && house.WallOf("a:window") is null && Ops("a:wall").Length == 1, "unlink keeps the opening");
 }
 
+// Rooms drawn with a kit (RoomPlan): whole pieces, closed corners, faces the right way, a floor without gaps.
+{
+    var kit = new[] { new RoomPlan.Wall(3, -3, 0, .2f), new(2, -2, 0, .2f), new(1, -1, 0, .2f), new(6, -6, 0, .2f) };
+    float[] Lengths(float span) => [.. RoomPlan.Fit(span, kit).Pieces.Select(i => kit[i].Length)];
+    Check(Lengths(8.1f).SequenceEqual([6f, 2]) && Lengths(.1f).SequenceEqual([1f]) && Lengths(4.6f).SequenceEqual([3f, 2]), "a side is the nearest sum of whole pieces, the fewest");
+    Check(RoomPlan.Fit(4.2f, [new(3, -3, 0, .2f)]).Total == 3, "a kit of one length keeps to it");
+    var corner = new Vector3(100, 50, 7);
+    foreach (float yaw in new[] { 0f, 30, 135 })
+        foreach (var (a, b) in new[] { (5f, 4f), (-7f, 3f), (-4f, -8f) })
+            foreach (bool outside in new[] { false, true })
+            {
+                var plan = RoomPlan.Room(kit, corner, yaw, a, b, outside, default);
+                var middle = plan.Corner + plan.U * plan.Width / 2 + plan.V * plan.Depth / 2;
+                // Each side in the room's frame: every piece's two ends on the outline, their lengths adding up to it.
+                float run = 0; bool on = true, looks = true;
+                foreach (var set in plan.Walls)
+                {
+                    var w = kit[set.Index]; float plane = outside ? w.Outer : w.Inner;
+                    foreach (float x in new[] { w.Start, w.Start + w.Length })
+                    {
+                        var end = set.At.Position + Vector3.Transform(new(x, plane, 0), set.At.Rotation) - plan.Corner;
+                        float p = Vector3.Dot(end, plan.U), q = Vector3.Dot(end, plan.V);
+                        on &= p > -.001f && p < plan.Width + .001f && q > -.001f && q < plan.Depth + .001f
+                            && MathF.Min(MathF.Min(MathF.Abs(p), MathF.Abs(p - plan.Width)), MathF.Min(MathF.Abs(q), MathF.Abs(q - plan.Depth))) < .001f;
+                    }
+                    run += w.Length;
+                    looks &= Vector3.Dot(Vector3.Transform(Vector3.UnitY, set.At.Rotation), middle - set.At.Position) > 0 != outside;
+                }
+                Check(on && looks && MathF.Abs(run - 2 * (plan.Width + plan.Depth)) < .001f && MathF.Abs(plan.Width - MathF.Abs(a)) < .001f && MathF.Abs(plan.Depth - MathF.Abs(b)) < .001f,
+                    $"a closed room ({a} x {b}, turned {yaw}, {(outside ? "outside" : "inside")})");
+            }
+    var line = RoomPlan.Room(kit, corner, 0, 5, .2f, false, corner + new Vector3(0, 9, 0));
+    Check(line.Depth == 0 && line.Walls.Count == 2 && Vector3.Transform(Vector3.UnitY, line.Walls[0].At.Rotation).Y > .99f, "a drag along one side is a wall facing the viewer");
+    var tiles = new[] { new RoomPlan.Tile(6, 3, -6, -3), new(3, 3, -3, -3), new(3, 2, -3, -2), new(3, 1, -3, -1), new(1, 1, -1, -1) };
+    foreach (float yaw in new[] { 0f, 135 })
+    {
+        var room = RoomPlan.Room(kit, corner, yaw, 8, 5, false, default); var seen = new int[8, 5]; bool level = true;
+        foreach (var set in RoomPlan.Fill(room, tiles, 7.5f))
+        {
+            var t = tiles[set.Index]; level &= set.At.Position.Z == 7.5f;
+            for (int i = 0; i < t.Length; i++) for (int j = 0; j < t.Width; j++)
+            {
+                var c = set.At.Position + Vector3.Transform(new(t.StartX + i + .5f, t.StartY + j + .5f, 0), set.At.Rotation) - room.Corner;
+                seen[(int)MathF.Floor(Vector3.Dot(c, room.U)), (int)MathF.Floor(Vector3.Dot(c, room.V))]++;
+            }
+        }
+        Check(level && seen.Cast<int>().All(n => n == 1), $"the floor covers the room once (turned {yaw})");
+    }
+    Check(RoomPlan.Fill(RoomPlan.Room(kit, corner, 0, 3, 3, false, default), [tiles[0]], 0).Count == 0, "no floor when the kit cannot fill it");
+    var first = RoomPlan.Room(kit, corner, 30, 3, 3, false, default); var side = first.Walls[0];
+    var near = first.Corner + first.U * 3.1f - first.V * .2f;
+    Check(RoomPlan.Join(near, side.At, 30, -3, 3) is { } joined && Vector3.Distance(joined, first.Corner + first.U * 3) < .001f && RoomPlan.Join(near + first.U * 3, side.At, 30, -3, 3) is null, "the next room starts at the corner of the last");
+}
+
+// A wall's collision opens with it (OpeningCollision).
+{
+    var wall = new AuthoredPlacement(EditorDocument.NewObjectId(), "wall", new(1, "wall.mesh"), new(new(5, 6, 7), new EulerAngles(40, 0, 0).ToQuaternion(), Vector3.One));
+    var box = CollisionShape.Box(new(1.5f, .1f, 2), new(-1.5f, .1f, 2));
+    var document = new EditorDocument(ProjectData.Create("collision"));
+    document.AddBatch([wall], [], [new(AuthoredCollision.NewId(), "wall collision", wall.Transform, [box]) { AttachedTo = wall.Id }], "add");
+    AuthoredCollision Now() => document.Project.Changes.Collisions.Values.Single(c => c.AttachedTo == wall.Id);
+    bool Solid(Vector3 p) => Now().Shapes.Any(s => { var d = Vector3.Abs(p - s.Position); return d.X < s.Size.X && d.Y < s.Size.Y && d.Z < s.Size.Z; });
+    // A door 1 x 2.1 m in the middle of the wall, on the floor.
+    CutBoxOp Hole(float x) => new(Coordinates.GameToView(new Vector3(x, .1f, 1.05f)), Quaternion.Identity, new(.5f, 1.05f, .3f));
+    var at = wall.Transform with { Position = wall.Transform.Position + Vector3.Transform(new(-1.5f, .1f, 0), wall.Transform.Rotation) };
+    var door = document.PlaceInWall(wall.Id, new(EditorDocument.NewObjectId(), "door", new(2, "door.mesh"), at), null, at, Hole(-1.5f), "door").Piece;
+    Check(!Solid(new(-1.5f, .1f, 1)) && Solid(new(-.5f, .1f, 1)) && Solid(new(-2.5f, .1f, 1)) && Solid(new(-1.5f, .1f, 3)) && Now().Whole == box, "a door's way through is open in the wall's collision");
+    document.Undo(); Check(Now().Shapes.Single() == box && Now().Whole is null, "undo closes it");
+    document.Redo(); document.Delete(door);
+    Check(Now().Shapes.Single() == box && Now().Whole is null, "deleting the door closes the collision too");
+}
+
 // A piece on the cursor (PlaceFit): what it rests on, and that it touches it without entering it.
 {
     var sofa = new Bounds3(new(-1, -.4f, 0), new(1, .5f, .9f)); var picture = new Bounds3(new(-.02f, -.5f, -.4f), new(.02f, .5f, .4f)); var lamp = new Bounds3(new(-.2f, -.2f, -.6f), new(.2f, .2f, 0));
