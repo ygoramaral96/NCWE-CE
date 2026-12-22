@@ -412,6 +412,13 @@ public sealed partial class MainWindow : Window
             if (!e.KeyStatus.WasKeyDown) { if (e.Key == VirtualKey.R) v.Session.FlipBuild(); else v.Session.NextBuildKind(); v.HoverNow(); }
             e.Handled = true; return;
         }
+        // Any piece being placed: Z and C turn it by an eighth, Shift finely (held: goes on turning).
+        if (!alt && !v.IsLooking && v.PointerOverViewport && e.Key is VirtualKey.Z or VirtualKey.C && v.Session.BuildTurns)
+        {
+            bool fine = NativeInput.IsVirtualKeyDown(NativeInput.VkShift);
+            if (fine || !e.KeyStatus.WasKeyDown) { v.Session.TurnBuild((e.Key == VirtualKey.Z ? 1 : -1) * (fine ? 5 : 45)); v.HoverNow(); }
+            e.Handled = true; return;
+        }
         // Blender shortcuts (MainWindow.Preferences): G, R and S on the selection, before the keys' usual actions.
         if (!alt && OnBlenderKey(e.Key, e.KeyStatus.WasKeyDown)) { e.Handled = true; return; }
         if (ActionFor(e.Key) == "Radial") { if (e.KeyStatus.WasKeyDown || OnRadialKey(e.Key)) e.Handled = true; return; }

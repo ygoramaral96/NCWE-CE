@@ -39,7 +39,7 @@ internal sealed partial class StudioSession
 
     // The box of loaded pieces together, in the axes of the first (unscaled), or null. An entity
     // counts by the parts its opening is measured by.
-    private Bounds3? PieceBox(IReadOnlyList<ScenePlacement> pieces, PlacementTransform frame)
+    private Bounds3? PieceBox(IReadOnlyList<ScenePlacement> pieces, PlacementTransform frame, bool whole = false)
     {
         if (!Matrix4x4.Invert((frame with { Position = Vector3.Zero }).ViewMatrix, out var inverse)) return null;
         Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
@@ -60,7 +60,7 @@ internal sealed partial class StudioSession
                 var loaded = parts.Where(part => _assets.ContainsKey(part.Mesh.Hash)).ToArray();
                 // Half a door says nothing of its opening.
                 if (loaded.Length < parts.Length && piece.Id == BuildGhostId) return null;
-                foreach (int i in WallFit.OpeningParts([.. loaded.Select(part => (part.Mesh.Path, PartSize(part)))])) Add(_assets[loaded[i].Mesh.Hash].Bounds, loaded[i].Local.ViewMatrix, piece.Transform);
+                foreach (int i in whole ? Enumerable.Range(0, loaded.Length) : WallFit.OpeningParts([.. loaded.Select(part => (part.Mesh.Path, PartSize(part)))])) Add(_assets[loaded[i].Mesh.Hash].Bounds, loaded[i].Local.ViewMatrix, piece.Transform);
             }
             else if (piece.Mesh is not null && _assets.TryGetValue(MeshKeyFor(piece.Id, piece.Mesh), out var mesh)) Add(mesh.Bounds, Matrix4x4.Identity, piece.Transform);
         }

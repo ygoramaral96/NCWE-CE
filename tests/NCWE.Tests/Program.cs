@@ -168,6 +168,33 @@ catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
     Check(house.UnlinkOpening("a:window") && house.WallOf("a:window") is null && Ops("a:wall").Length == 1, "unlink keeps the opening");
 }
 
+// A piece on the cursor (PlaceFit): what it rests on, and that it touches it without entering it.
+{
+    var sofa = new Bounds3(new(-1, -.4f, 0), new(1, .5f, .9f)); var picture = new Bounds3(new(-.02f, -.5f, -.4f), new(.02f, .5f, .4f)); var lamp = new Bounds3(new(-.2f, -.2f, -.6f), new(.2f, .2f, 0));
+    (Vector3 Min, Vector3 Max) Box(Bounds3 b, PlacementTransform t)
+    {
+        Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
+        for (int i = 0; i < 8; i++) { var c = t.Position + Vector3.Transform(new((i & 1) == 0 ? b.Min.X : b.Max.X, (i & 2) == 0 ? b.Min.Y : b.Max.Y, (i & 4) == 0 ? b.Min.Z : b.Max.Z), t.Rotation); min = Vector3.Min(min, c); max = Vector3.Max(max, c); }
+        return (min, max);
+    }
+    bool Near(float a, float b) => MathF.Abs(a - b) < .002f;
+    Check(PlaceFit.On(Vector3.UnitZ, sofa.Size) == PlaceSurface.Floor && PlaceFit.On(Vector3.UnitX, sofa.Size) == PlaceSurface.AgainstWall
+        && PlaceFit.On(Vector3.UnitX, picture.Size) == PlaceSurface.OnWall && PlaceFit.On(-Vector3.UnitZ, lamp.Size) == PlaceSurface.Ceiling, "what a piece rests on");
+    var point = new Vector3(10, 20, 5);
+    Check(Near(Box(lamp, PlaceFit.Rest(lamp, point, Vector3.UnitZ, 45, 0)).Min.Z, 5) && Near(Box(lamp, PlaceFit.Rest(lamp, point, -Vector3.UnitZ, 0, 0)).Max.Z, 5), "on the floor by its underside, under the ceiling by its top");
+    foreach (float turn in new[] { 0f, 45, 90, 200 })
+    {
+        var (min, _) = Box(sofa, PlaceFit.Rest(sofa, point, Vector3.UnitX, turn, 0, floor: 4));
+        Check(Near(min.X, 10) && Near(min.Z, 4), $"against the wall, on the floor, turned {turn}");
+    }
+    var (low, high) = Box(picture, PlaceFit.Rest(picture, point, Vector3.UnitY, 0, 0, floor: 3));
+    Check(Near(low.Y, 20) && Near(high.Y, 20.04f) && Near((low.X + high.X) / 2, 10) && Near((low.Z + high.Z) / 2, 5), "a picture flat on the wall, its middle at the cursor");
+    Check(Near(Box(sofa, PlaceFit.Rest(sofa, point, Vector3.UnitX, 0, .25f, floor: -9)).Min.Z, 5.25f), "a floor storeys below is not its floor; raised by hand");
+    Check(PlaceFit.Rest(sofa, new(10.3f, 20.2f, 5), Vector3.UnitZ, 0, 0, step: .5f).Position is { X: 10.5f, Y: 20 }, "by steps of the grid");
+    var corner = new Bounds3(new(-2, 0, 0), new(0, 1, 1)); var (a, b) = Box(corner, PlaceFit.Rest(corner, point, Vector3.UnitZ, 30, 0, centred: true));
+    Check(Near((a.X + b.X) / 2, 10) && Near((a.Y + b.Y) / 2, 20), "furniture turns about its middle, wherever its origin is");
+}
+
 // Windows and doors placed with the cursor (WallFit): what they are, the wall under the ray, where they stand.
 {
     Check(WallFit.KindOf(@"base\doors\window_frame_w100_a.mesh") == WallPieceKind.Window && WallFit.KindOf(@"base\x\door_frame_single_a.mesh") == WallPieceKind.Door

@@ -4,6 +4,18 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — A peça aparece no cursor antes do clique
+
+- **Novo:** malhas e entidades da biblioteca aparecem sob o cursor antes de colocar, e o clique as deixa onde a prévia mostrou.
+  A peça pousa no chão ou numa mesa, encosta na parede com os pés no chão, pendura na parede quando é fina (quadro, placa) ou fica sob o teto.
+- **Controles:** Z e C = girar 45° (Shift: 5°) · R = meia-volta · roda = altura (Shift: 1 cm) · Alt = exatamente no cursor, sem encaixe.
+  O giro e a altura valem para as próximas cópias da mesma peça. Com o Snap ligado, a peça anda pelo passo da grade.
+- **Mudou:** móveis se alinham com o que está ao lado, não mais com a laje em que estão apoiados (antes podiam afundar no piso).
+  Móvel com a origem num canto fica centrado no cursor. Peças de construção (`architecture`) continuam pela origem.
+- Desliga em Edit ▸ Preferences ▸ **Mostrar a peça no cursor antes de colocar**.
+- **Limites:** prefabs, luzes, decalques e efeitos ainda não têm prévia. A frente de um móvel vem do modelo: se ele encostar virado, use Z ou C.
+- **Provado:** testes novos no `tests/NCWE.Tests` e conferência num Studio do build (piso, parede, quadro, teto, entidade no mundo do jogo). Não testado no jogo.
+
 ## 2026-12-21 — Janelas e portas encaixam na parede sob o cursor
 
 - **Novo:** ao colocar uma janela ou porta (ferramenta Place ou uma porta funcional da biblioteca), ela gruda na parede sob o cursor,
