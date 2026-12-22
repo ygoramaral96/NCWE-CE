@@ -406,6 +406,12 @@ public sealed partial class MainWindow : Window
         { v.Session.ResizeTerrainBrush((int)e.Key == 221 ? 1.15f : 1 / 1.15f); e.Handled = true; return; }
         // Mesh edit mode (MainWindow.MeshEdit): M starts or ends it; V, B, C, Delete and Esc are its own.
         if (OnMeshEditKey(e.Key)) { e.Handled = true; return; }
+        // A window or a door being placed (StudioSession.Building): R turns it round, T says what it is.
+        if (!alt && !v.IsLooking && v.PointerOverViewport && v.Session.BuildArmed && e.Key is VirtualKey.R or VirtualKey.T)
+        {
+            if (!e.KeyStatus.WasKeyDown) { if (e.Key == VirtualKey.R) v.Session.FlipBuild(); else v.Session.NextBuildKind(); v.HoverNow(); }
+            e.Handled = true; return;
+        }
         // Blender shortcuts (MainWindow.Preferences): G, R and S on the selection, before the keys' usual actions.
         if (!alt && OnBlenderKey(e.Key, e.KeyStatus.WasKeyDown)) { e.Handled = true; return; }
         if (ActionFor(e.Key) == "Radial") { if (e.KeyStatus.WasKeyDown || OnRadialKey(e.Key)) e.Handled = true; return; }
@@ -502,6 +508,7 @@ public sealed partial class MainWindow : Window
             if (tool == EditorTool.Terrain && _viewport.Tool != EditorTool.Terrain) ShowTab("Inspector");
         }
         _viewport.Tool = tool;
+        if (Session is { } building) building.ArmedMesh = tool == EditorTool.Place && _armedPrefab is null ? _selectedAsset : null;
         SelectTool.IsChecked = tool == EditorTool.Select; MoveTool.IsChecked = tool == EditorTool.Move;
         RotateTool.IsChecked = tool == EditorTool.Rotate; ScaleTool.IsChecked = tool == EditorTool.Scale; PlaceTool.IsChecked = tool == EditorTool.Place;
         RoadTool.IsChecked = tool == EditorTool.Road; ElementTool.IsChecked = tool == EditorTool.Element; TrafficTool.IsChecked = tool == EditorTool.Traffic;

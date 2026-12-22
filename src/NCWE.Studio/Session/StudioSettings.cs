@@ -61,6 +61,8 @@ internal sealed class StudioSettings
     public bool SnapObjects { get; set; } = true;
     // An object placed beside another turns parallel to it and slides until their edges meet (Edit ▸ Preferences).
     public bool AlignPlaced { get; set; } = true;
+    // Windows and doors being placed fit into the wall under the cursor and open it (StudioSession.Building).
+    public bool FitWalls { get; set; } = true;
     // Blender shortcuts: G, R and S move, turn and scale the selection with the mouse alone
     // (Edit ▸ Preferences). Null: not asked yet (the first G over a selected object asks).
     public bool? BlenderKeys { get; set; }
