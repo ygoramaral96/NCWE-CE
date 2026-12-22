@@ -283,6 +283,64 @@ catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
     Check(RoomPlan.Join(near, side.At, 30, -3, 3) is { } joined && Vector3.Distance(joined, first.Corner + first.U * 3) < .001f && RoomPlan.Join(near + first.U * 3, side.At, 30, -3, 3) is null, "the next room starts at the corner of the last");
 }
 
+// Rooms read from the walls that stand (RoomShape), and their pieces exchanged (WallRefit).
+foreach (float turn in new[] { 0f, 30, 90, 200 })
+{
+    var kit = new[] { 3f, 2, 1 }.Select(l => new RoomPlan.Wall(l, -l, 0, .2f)).ToArray(); int next = 0; string of = $"({turn})";
+    var spin = new EulerAngles(turn, 0, 0).ToQuaternion(); var origin = new Vector3(100, 50, 7);
+    Vector3 W(float x, float y) => origin + Vector3.Transform(new Vector3(x, y, .5f), spin);
+    List<WallPull.Wall> Room(float x, float y, float w, float d) => [.. RoomPlan.Room(kit, W(x, y) with { Z = 7 }, turn, w, d, false, default).Walls.Select(p => new WallPull.Wall($"w{next++}", p.At, kit[p.Index].Length, kit[p.Index].Start, 0, .2f, 0, false))];
+    var one = Room(0, 0, 6, 4); var found = RoomShape.Find(one, W(3, 2));
+    Check(found is not null && found.Walls.Count == one.Count && found.Shared.Count == 0 && found.Contains(W(1, 1)) && !found.Contains(W(7, 2)) && found.Area is > 17 and < 25, $"a room is found from a point in it {of}: {found?.Walls.Count} of {one.Count}, {found?.Area}");
+    Check(found!.Contains(new(found.Inside, 7)), $"its inside is in it {of}");
+    Check(RoomShape.Find(one, W(9, 2)) is null && RoomShape.Find(one, W(3, -1.5f)) is null, $"outside is no room {of}");
+    Check(RoomShape.Find([.. one.Skip(1)], W(3, 2)) is null, $"a room with a wall missing is open {of}");
+    // A neighbour against its right side: that wall is of both.
+    float Across(WallPull.Wall w) => Vector3.Dot(w.At.Position - W(6, 0), Vector3.Transform(Vector3.UnitX, spin));
+    var both = one.Concat(Room(6, 0, 3, 4).Where(b => MathF.Abs(Across(b)) > .3f || MathF.Abs(Vector3.Dot(Vector3.Transform(Vector3.UnitX, b.At.Rotation), Vector3.Transform(Vector3.UnitX, spin))) > .5f)).ToList();
+    var first = RoomShape.Find(both, W(3, 2)); var second = RoomShape.Find(both, W(7.5f, 2));
+    Check(first is not null && second is not null && first.Shared.Count > 0 && first.Shared.All(second.Walls.Contains), $"a wall between two rooms is shared {of}: {first?.Shared.Count}, {second?.Shared.Count}");
+
+    // The same lengths: the pieces are exchanged one for one, where they stand.
+    WallPull.Wall S(float l, float start, float back) => new("", default, l, start, back, back + .2f, 0, false);
+    var sizes = new[] { S(1, -1, 0), S(2, -2, 0), S(3, -3, 0) }; var same = WallRefit.Walls(one, sizes, 1.5f);
+    Check(same.Swaps.Count == one.Count && same.Added.Count == 0 && same.Dropped.Count == 0 && same.Missing == 0 && one.All(w => Vector3.Distance(same.Swaps[w.Id].At.Position, w.At.Position) < .002f && same.Swaps[w.Id].At.Scale.Z == 1.5f), $"pieces of the same lengths go one for one {of}");
+    // A kit that starts at its origin and has 1 m pieces alone.
+    var ones = new[] { S(1, 0, 0) }; var laid = WallRefit.Walls(one, ones, 1);
+    var ends = laid.Swaps.Values.Select(v => v.At).Concat(laid.Added.Select(a => a.At)).ToList();
+    Check(laid.Missing == 0 && ends.Count == 20 && laid.Swaps.Count == one.Count, $"other lengths lay the run again {of}: {ends.Count}");
+    var again = ends.Select((at, i) => new WallPull.Wall($"n{i}", at, 1, 0, 0, .2f, 0, false)).ToList();
+    Check(RoomShape.Find(again, W(3, 2)) is { } still && still.Walls.Count == 20, $"and it is still a room {of}");
+    var back = WallRefit.Walls(again, sizes, 1);
+    Check(back.Missing == 0 && back.Swaps.Count == 20, $"back again {of}");
+    Check(WallRefit.Walls(one, [S(5, -5, 0)], 1).Missing > 0, $"pieces that do not make it up are refused {of}");
+
+    var tile = new WallPull.Tile("t", new(W(0, 0) with { Z = 7 }, spin, Vector3.One), 4, 4, -4, 0, 0);
+    var tiles = WallRefit.Tiles([(tile, 0)], [(new RoomPlan.Tile(2, 2, -2, 0), .1f)]);
+    Check(tiles.Swaps.Count == 1 && tiles.Added.Count == 3 && tiles.Added.All(t => MathF.Abs(t.At.Position.Z - 6.9f) < .001f), $"a tile of 4 m by four of 2 m, tops level {of}");
+}
+
+// A wall that gets another mesh keeps its opening, its collision and its id; a window gives its place to another.
+{
+    var refit = new EditorDocument(ProjectData.Create("Refit")); var stand = PlacementTransform.Identity; var small = new Bounds3(new(-3, 0, 0), new(0, .2f, 3)); var tall = new Bounds3(new(-3, 0, 0), new(0, .3f, 4));
+    refit.AddBatch([new("a:w", "w", new(7, @"base\7.mesh"), stand)], [], [new AuthoredCollision(AuthoredCollision.NewId(), "c", stand, [CollisionShape.Box(small.Size / 2, small.Center)]) { AttachedTo = "a:w" }], "Wall");
+    var at = stand with { Position = new(-1.5f, 0, 1) };
+    refit.PlaceInWall("a:w", new("a:p", "p", new(9, @"base\9.mesh"), at), null, at, new CutBoxOp(new(-1.5f, 1.5f, -.1f), Quaternion.Identity, new(.5f, .5f, .3f)), "Place window");
+    int solids = refit.Project.Changes.Collisions.Values.Single().Shapes.Length;
+    refit.Reshape(new Dictionary<string, PlacementTransform>(), [], [], [], "Change the look", new Dictionary<string, MeshSwap> { ["a:w"] = new(new(8, @"base\8.mesh"), stand with { Scale = new(1, 1, 1.25f) }, tall) });
+    var now = refit.Project.Changes.Added["a:w"]; var cut = now.MeshEdit!.Ops.OfType<CutBoxOp>().Single();
+    Check(now.Mesh.Hash == 8 && now.MeshEdit.Source.Hash == 8 && refit.WallOf("a:p") == "a:w" && MathF.Abs(cut.Center.Y * 1.25f - 1.5f) < .001f && MathF.Abs(cut.HalfSize.Y * 1.25f - .5f) < .001f, $"another mesh in the wall's place keeps the opening where the window is: {now.Mesh.Hash} {now.MeshEdit.Source.Hash} {refit.WallOf("a:p")} {cut.Center} {cut.HalfSize}");
+    var solid = refit.Project.Changes.Collisions.Values.Single();
+    Check(solids > 1 && solid.Shapes.Length > 1 && solid.Whole!.Size.Y == .15f && solid.Transform.Scale.Z == 1.25f, "and its collision, with the hole");
+    refit.PlaceInWall("a:w", new("a:q", "q", new(10, @"base\10.mesh"), at), null, at, new CutBoxOp(new(-1.5f, 1.5f, -.1f), Quaternion.Identity, new(.8f, .5f, .3f)), "Exchange a piece", insteadOf: "a:p");
+    Check(!refit.Project.Changes.Added.ContainsKey("a:p") && refit.WallOf("a:q") == "a:w" && refit.Project.Changes.Added["a:w"].MeshEdit!.Ops.Length == 1, "a window takes the place of another, with one opening");
+    refit.Undo(); Check(refit.WallOf("a:p") == "a:w" && !refit.Project.Changes.Added.ContainsKey("a:q"), "one undo takes the exchange back");
+    refit.Undo(); Check(refit.Project.Changes.Added["a:w"].Mesh.Hash == 7, "and one the look");
+    var copies = refit.DuplicateMany(["a:w", "a:p", refit.Project.Changes.Collisions.Keys.Single()], t => t with { Position = t.Position + new Vector3(10, 0, 0) });
+    Check(refit.WallOf(copies.Single(id => refit.Project.Changes.Added.TryGetValue(id, out var c) && c.Mesh.Hash == 9)) is { } theirs && theirs != "a:w" && refit.Project.Changes.Added[theirs].Transform.Position.X == 10
+        && refit.Project.Changes.Collisions.Values.Count(c => c.AttachedTo == theirs) == 1, "a wall copied beside comes with its window, opening and collision");
+}
+
 // A wall pulled along its normal (WallPull): the walls that end at it and the tiles follow.
 foreach (float turn in new[] { 0f, 30, 90, 200 })
 foreach (bool outside in new[] { false, true })
@@ -550,6 +608,119 @@ foreach (float turn in new[] { 0f, .7f, 2.4f })
     Check(doc2.WallOf(made.Piece) == "a:w" && doc2.Project.Changes.Elements.ContainsKey(made.Piece), "a working door opens the wall");
     doc2.Undo();
     Check(doc2.Project.Changes.Elements.IsEmpty && doc2.WallOf(made.Piece) is null, "and one undo takes it back");
+}
+
+// Walls drawn corner by corner (RoomPlan.Chain, Cover, Crosses).
+{
+    var kit = new RoomPlan.Wall[] { new(3, -3, 0, .2f), new(2, -2, 0, .2f), new(1, -1, 0, .2f) };
+    // Where a wall piece really is, from above: its body's corners.
+    static (Vector3 A, Vector3 B, Vector3 Face) Body(RoomPlan.Wall wall, PlacementTransform at)
+    {
+        Vector3 Of(float x, float y) => at.Position + Vector3.Transform(new Vector3(x * at.Scale.X, y, 0), at.Rotation);
+        return (Of(wall.Start, wall.Inner), Of(wall.Start + wall.Length, wall.Inner), Vector3.Transform(Vector3.UnitY, at.Rotation));
+    }
+    var square = new Vector3[] { new(0, 0, 5), new(6, 0, 5), new(6, 4, 5), new(0, 4, 5) };
+    var closed = RoomPlan.Chain(kit, square, true, false, false);
+    Check(closed.Sides.Count == 4 && closed.Width == 6 && closed.Depth == 4, "Chain: a closed outline is a room of its size");
+    Check(closed.Walls.All(w => { var b = Body(kit[w.Index], w.At); return Vector3.Dot(new Vector3(3, 2, 5) - b.A, b.Face) > 0; }), "Chain: the faces of a closed one look in");
+    var other = RoomPlan.Chain(kit, [.. square.Reverse()], true, false, false);
+    Check(other.Walls.All(w => { var b = Body(kit[w.Index], w.At); return Vector3.Dot(new Vector3(3, 2, 5) - b.A, b.Face) > 0; }), "Chain: also when drawn the other way round");
+    var outside = RoomPlan.Chain(kit, square, true, true, false);
+    Check(outside.Walls.All(w => Vector3.Dot(new Vector3(3, 2, 5) - w.At.Position, Vector3.Transform(Vector3.UnitY, w.At.Rotation)) < 0), "Chain: facades look out");
+    var open = RoomPlan.Chain(kit, [new(0, 0, 0), new(4, 0, 0), new(4, 3, 0)], false, false, false);
+    Check(open.Depth == 0 && open.Sides.Count == 2 && open.Walls.Sum(w => kit[w.Index].Length * w.At.Scale.X) is > 6.99f and < 7.01f, "Chain: an open one has its walls and no room");
+    var askew = RoomPlan.Chain(kit, [new(0, 0, 0), new(2.5f, 0, 0)], false, false, false);
+    Check(MathF.Abs(askew.Walls.Sum(w => kit[w.Index].Length * w.At.Scale.X) - 2.5f) < .001f, "Chain: a length the kit does not have is stretched to end there");
+    var turned = RoomPlan.Chain(kit, [new(0, 0, 0), new(4, 0, 0), new(4, -3, 0)], false, false, false);
+    Check(turned.Walls.Sum(w => kit[w.Index].Length * w.At.Scale.X) is > 7.39f and < 7.41f, "Chain: turning away from their side, both walls go on by their depth");
+    var ell = RoomPlan.Cover([new(0, 0), new(6, 0), new(6, 3), new(3, 3), new(3, 5), new(0, 5)]);
+    Check(ell is { Count: 2 } && MathF.Abs(ell.Sum(r => (r.X1 - r.X0) * (r.Y1 - r.Y0)) - 24) < .01f, "Cover: an L is two rectangles of its area");
+    Check(RoomPlan.Cover([new(0, 0), new(4, 0), new(4, 4), new(0, 4)]) is { Count: 1 }, "Cover: a square is one");
+    Check(RoomPlan.Cover([new(0, 0), new(4, 0), new(2, 3)]) is null, "Cover: slanted walls have none");
+    Check(RoomPlan.Crosses([new(0, 0, 0), new(4, 0, 0), new(4, 4, 0), new(2, 4, 0), new(2, -1, 0)]), "Crosses: through the first wall");
+    Check(!RoomPlan.Crosses([new(0, 0, 0), new(4, 0, 0), new(4, 4, 0), new(2, 4, 0), new(2, 1, 0)]), "Crosses: not when it stops before it");
+    Check(!RoomPlan.Crosses([.. square, square[0]]), "Crosses: not when it closes the outline");
+    Check(RoomPlan.Crosses([new(0, 0, 0), new(4, 0, 0), new(1, 0, 0)]), "Crosses: straight back over itself");
+}
+{
+    // Furniture told from the names of the game's files: kinds, rooms, and words that only look alike.
+    const string deco = @"base\environment\decoration\", furniture = deco + @"furniture\";
+    foreach (var (file, kind) in new (string, FurnitureKind)[]
+    {
+        (furniture + @"bedroom\x\neokitsch_double_bed_a.mesh", FurnitureKind.Bed),
+        (furniture + @"bedroom\x\poor_furniture_wardrobe_a.mesh", FurnitureKind.Wardrobe),
+        (furniture + @"living_room\x\sofa_01_a.mesh", FurnitureKind.Sofa),
+        (furniture + @"living_room\x\kitsch_sofa_b_armchair.mesh", FurnitureKind.Armchair),
+        (furniture + @"living_room\x\rich_asian_side_table_a.mesh", FurnitureKind.Nightstand),
+        (furniture + @"living_room\x\poor_residential_chair_a.mesh", FurnitureKind.Chair),
+        (furniture + @"office\x\corpo_office_chair_a.mesh", FurnitureKind.OfficeChair),
+        (furniture + @"office\x\entropy_file_cabinet_a.mesh", FurnitureKind.FilingCabinet),
+        (furniture + @"kitchen\x\kitsch_fridge_a.mesh", FurnitureKind.Fridge),
+        (furniture + @"kitchen\x\kitchen_table_a.mesh", FurnitureKind.Table),
+        (furniture + @"bathroom\x\rich_toilet_a.mesh", FurnitureKind.Toilet),
+        (furniture + @"bathroom\x\neokitsch_shower_a.mesh", FurnitureKind.Shower),
+        (furniture + @"outdoor\x\neokitsch_deck_chair_a.mesh", FurnitureKind.Lounger),
+        (deco + @"textiles\bedding\x\sofa_pillow_b.mesh", FurnitureKind.Bedding),
+        (deco + @"lighting\residential\x\poor_desk_lamp_a.mesh", FurnitureKind.Lamp),
+        (deco + @"lighting\street\x\street_lamp_c.mesh", FurnitureKind.StreetLamp),
+        (deco + @"misc\music\x\keyboard_a.mesh", FurnitureKind.Music),
+        (deco + @"electronics\devices\x\entropy_keyboard_a.mesh", FurnitureKind.Computer),
+        (deco + @"garbage\bins\x\poor_trash_can_small_a.mesh", FurnitureKind.Bin),
+        (deco + @"containers\packaging\x\cardboard_box_01_a.mesh", FurnitureKind.Box),
+        (furniture + @"lab\x\morgue_sink_a.mesh", FurnitureKind.Lab)
+    }) Check(FurnitureCatalog.Of(file) == kind, $"{file[(file.LastIndexOf('\\') + 1)..]} is furniture of kind {kind}");
+    foreach (var file in new[]
+    {
+        furniture + @"x\embedded_panel_a.mesh", furniture + @"x\metal_tube_a.mesh", furniture + @"x\horse_stable_a.mesh", furniture + @"x\tablet_a.mesh",
+        furniture + @"x\poor_sofa_a_destroyed.mesh", furniture + @"x\chair_proxy.mesh", deco + @"electronics\devices\x\electric_box_a.mesh", deco + @"garbage\trash\x\chair_leftovers.mesh",
+        @"base\environment\architecture\x\wall_shelf_a.mesh", @"base\vehicles\x\seat_bed_a.mesh", deco + @"food\x\table_snack_a.mesh"
+    }) Check(FurnitureCatalog.Of(file) is null, $"{file[(file.LastIndexOf('\\') + 1)..]} is not furniture");
+
+    Check(FurnitureCatalog.Rooms(FurnitureKind.Chair).SequenceEqual([FurnitureRoom.Living, FurnitureRoom.Kitchen, FurnitureRoom.Office]), "a chair is in several rooms");
+    Check(Enum.GetValues<FurnitureKind>().All(k => FurnitureCatalog.Rooms(k).Count > 0), "every kind of furniture has a room");
+    Check(FurnitureCatalog.IsPart(furniture + @"x\entropy_fridge_a_door_l.mesh") && !FurnitureCatalog.IsPart(furniture + @"x\entropy_fridge_a.mesh"), "a door of a fridge is a part of it");
+    Check(!FurnitureCatalog.IsPart(furniture + @"x\rich_asian_side_table_a.mesh"), "a side table is a whole table");
+    Check(FurnitureCatalog.Names(["fri"], "Fridge") && FurnitureCatalog.Names(["door"], "Doors") && !FurnitureCatalog.Names(["door"], "Outdoors"), "typed words name a category by the start of its words");
+}
+
+// The way up a stair and the floor over it (StairFit), and the hole in that floor's collision.
+{
+    // 4 m up along +Y over 6 m, 2 m wide, 20 steps, with a handrail 5 cm wide a metre over them; view axes.
+    static MeshAsset Stair(bool rail)
+    {
+        var at = new List<MeshVertex>(); var index = new List<uint>();
+        void Level(float x0, float y0, float x1, float y1, float z)
+        {
+            uint n = (uint)at.Count;
+            foreach (var (x, y) in new[] { (x0, y0), (x1, y0), (x1, y1), (x0, y1) }) at.Add(new(Coordinates.GameToView(new Vector3(x, y, z)), Vector3.UnitY));
+            index.AddRange([n, n + 1, n + 2, n, n + 2, n + 3]);
+        }
+        for (int i = 0; i < 20; i++) { Level(0, i * .3f, 2, (i + 1) * .3f, (i + 1) * .2f); if (rail) Level(0, i * .3f, .05f, (i + 1) * .3f, (i + 1) * .2f + 1); }
+        var part = new MeshPart("stair", 1, [.. at], [.. index]);
+        return new("", "", [part], Bounds3.From(at.Select(v => v.Position)), "", 0);
+    }
+    var up = StairFit.Of(Stair(true));
+    Check(up is not null && MathF.Abs(up.Top - 4) < .25f && up.Bottom < .5f, $"Stairs: the handrail is no step ({up?.Bottom} to {up?.Top})");
+    var open = up!.Opening(3.8f)!.Value;
+    Check(open.Y0 is > 2.1f and < 2.8f && MathF.Abs(open.Y1 - 6) < .11f && MathF.Abs(open.X1 - 2) < .11f, $"Stairs: the floor goes over the steps that leave less than the headroom (from {open.Y0})");
+    Check(up.Opening(7) is null, "Stairs: a high ceiling stays whole");
+    var slope = StairFit.Of(Stair(false))!.Slope();
+    Check(slope is { } s && Vector3.Transform(Vector3.UnitY, s.Rotation).Z > .5f && MathF.Abs(s.Size.X - 1) < .06f && MathF.Abs(s.Position.Y - 3) < .2f, "Stairs: a slope to walk on goes up the way the steps do");
+    Check(StairFit.Of(Stair(false) with { Parts = [new("flat", 1, [new(new(0, 0, 0), Vector3.UnitY), new(new(2, 0, 0), Vector3.UnitY), new(new(0, 0, 2), Vector3.UnitY)], [0, 1, 2])] }) is null, "Stairs: a landing goes nowhere");
+    var origin = PlacementTransform.Identity; var turned = origin with { Position = new(5, 0, 0), Rotation = new EulerAngles(90, 0, 0).ToQuaternion() };
+    Check(StairFit.Overlap(new(0, 0, 2, 6), origin, new(0, 0, 3, 4), turned) && !StairFit.Overlap(new(0, 0, 1, 6), origin, new(0, 0, 3, 4), turned), "Stairs: over each other from above, whatever way they are turned");
+
+    // A floor tile of 6 by 3 m, 20 cm thick, with a hole of 2 by 3.6 m that goes past its edge.
+    var tile = CollisionShape.Box(new(3, 1.5f, .1f), new(3, 1.5f, -.1f));
+    var hole = new CutBoxOp(Coordinates.GameToView(new Vector3(2, 2.2f, 0)), Quaternion.Identity, Vector3.Abs(Coordinates.GameToView(new Vector3(1, 1.8f, 1))));
+    var left = OpeningCollision.Around(tile, [hole]); float area = left.Sum(b => b.Size.X * b.Size.Y * 4);
+    Check(left.Length == 3 && MathF.Abs(area - (18 - 2 * 2.6f)) < .01f && left.All(b => MathF.Abs(b.Size.Z - .1f) < .001f && MathF.Abs(b.Position.Z + .1f) < .001f), $"Floor collision: open where the stair comes up ({left.Length} boxes, {area} m2)");
+    Check(OpeningCollision.Around(tile, [hole with { Center = Coordinates.GameToView(new Vector3(20, 2, 0)) }]) is [var same] && same == tile, "Floor collision: a hole elsewhere leaves it");
+    var all = OpeningCollision.Around(tile, [hole with { Center = Coordinates.GameToView(tile.Position), HalfSize = new(9, 9, 9) }]);
+    Check(all.Length == 1 && all[0].Size.Length() < .05f, "Floor collision: a tile that is all hole is not in the way");
+    var plate = new EditableMesh { Parts = [new EditablePart { Positions = [new(0, 0, 0), new(1, 0, 0), new(1, 0, 1), new(0, 0, 1)], Normals = [Vector3.UnitY, Vector3.UnitY, Vector3.UnitY, Vector3.UnitY], Uv0 = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)], Indices = [0, 1, 2, 0, 2, 3] }] };
+    var speck = plate.Speck(); var speckSize = speck.Bounds.Size;
+    Check(speck.TriangleCount == 1 && speckSize.X > 0 && speckSize.Y > 0 && speckSize.Z > 0 && speckSize.Length() < .005f && plate.TriangleCount == 2, "Floor mesh: a tile that is all hole leaves a speck, for the export");
 }
 
 sealed class RecordingStudio : IStudio

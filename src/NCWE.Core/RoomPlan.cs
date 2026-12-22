@@ -142,6 +142,79 @@ public static class RoomPlan
         return new(pieces, floor.Max(r => r.X1) - x0, floor.Max(r => r.Y1) - y0, origin + u * x0 + v * y0, u, v) { Sides = sides };
     }
 
+    // Walls from corner to corner, stretched where they do not add up. Closed: the faces look in (out: outside);
+    // open: to the left of the way they were drawn. flip: the other side. Where the line turns away from the side
+    // the walls stand on, they go on by their depth and close the corner.
+    public static Plan Chain(IReadOnlyList<Wall> walls, IReadOnlyList<Vector3> points, bool closed, bool outside, bool flip)
+    {
+        var made = new List<Piece>(); var sides = new List<(Vector3, Vector3)>(); int count = closed ? points.Count : points.Count - 1; float thick = walls.Max(w => MathF.Abs(w.Outer - w.Inner));
+        float area = 0; if (closed) for (int i = 0; i < points.Count; i++) { var (a, b) = (points[i] - points[0], points[(i + 1) % points.Count] - points[0]); area += a.X * b.Y - a.Y * b.X; }
+        // Which side of the way the walls stand on, and where they look.
+        float body = closed && area < 0 ? -1 : 1; if (!closed && flip) body = -body;
+        bool outer = closed && outside != flip;
+        Vector3 Way(int i) => Vector3.Normalize((points[(i + 1) % points.Count] - points[i]) with { Z = 0 });
+        // How far the walls at a corner go on: nothing where they turn towards their side.
+        float Beyond(int before, int after)
+        {
+            var (a, b) = (Way(before), Way(after)); float turn = MathF.Atan2(a.X * b.Y - a.Y * b.X, Vector3.Dot(a, b)) * body;
+            return turn < -.01f ? thick * MathF.Tan(MathF.Min(-turn, 2.4f) / 2) : 0;
+        }
+        for (int i = 0; i < count; i++)
+        {
+            var way = Way(i); var inward = Vector3.Cross(Vector3.UnitZ, way) * body; Vector3 from = points[i], to = points[(i + 1) % points.Count]; sides.Add((from, to));
+            if (closed || i > 0) from -= way * Beyond((i + count - 1) % count, i);
+            if (closed || i < count - 1) to += way * Beyond(i, (i + 1) % count);
+            float length = Vector3.Distance(from, to); int parts = Math.Max(1, (int)MathF.Ceiling(length / Longest)); length /= parts; var (total, fit) = Fit(length, walls);
+            for (int k = 0; k < parts; k++) Run(made, walls, fit, from + way * (length * k), way, outer ? -inward : inward, outer, MathF.Abs(length - total) < .002f ? 1 : length / total);
+        }
+        float x0 = points.Min(p => p.X), y0 = points.Min(p => p.Y);
+        return new(made, points.Max(p => p.X) - x0, closed ? points.Max(p => p.Y) - y0 : 0, new(x0, y0, points[0].Z), Vector3.UnitX, Vector3.UnitY) { Sides = sides };
+    }
+
+    // The rectangles an outline of right angles is made of, along its own axes; null when it has other angles.
+    public static IReadOnlyList<Rect>? Cover(IReadOnlyList<Vector2> outline)
+    {
+        const float same = .02f; int n = outline.Count;
+        for (int i = 0; i < n; i++) { var d = Vector2.Abs(outline[(i + 1) % n] - outline[i]); if (MathF.Min(d.X, d.Y) > same) return null; }
+        static float[] Lines(IEnumerable<float> values) { var lines = new List<float>(); foreach (float v in values.Order()) if (lines.Count == 0 || v - lines[^1] > same) lines.Add(v); return [.. lines]; }
+        float[] xs = Lines(outline.Select(p => p.X)), ys = Lines(outline.Select(p => p.Y));
+        bool Inside(Vector2 at)
+        {
+            bool inside = false;
+            for (int i = 0, j = n - 1; i < n; j = i++) { var (a, b) = (outline[i], outline[j]); if (a.Y > at.Y != b.Y > at.Y && at.X < (b.X - a.X) * (at.Y - a.Y) / (b.Y - a.Y) + a.X) inside = !inside; }
+            return inside;
+        }
+        var rects = new List<Rect>();
+        for (int y = 0; y + 1 < ys.Length; y++)
+            for (int x = 0; x + 1 < xs.Length; x++)
+            {
+                if (!Inside(new((xs[x] + xs[x + 1]) / 2, (ys[y] + ys[y + 1]) / 2))) continue;
+                int from = x; while (x + 2 < xs.Length && Inside(new((xs[x + 1] + xs[x + 2]) / 2, (ys[y] + ys[y + 1]) / 2))) x++;
+                // The row under it, as wide: one rectangle with it.
+                int above = rects.FindIndex(r => r.X0 == xs[from] && r.X1 == xs[x + 1] && r.Y1 == ys[y]);
+                if (above >= 0) rects[above] = rects[above] with { Y1 = ys[y + 1] }; else rects.Add(new(xs[from], ys[y], xs[x + 1], ys[y + 1]));
+            }
+        return rects;
+    }
+
+    // Whether the last stretch of a line meets an earlier one, other than where they join.
+    public static bool Crosses(IReadOnlyList<Vector3> points)
+    {
+        if (points.Count < 4) return points.Count == 3 && Back(points[0], points[1], points[2]);
+        var (a, b) = (points[^2], points[^1]); bool closing = points[^1] == points[0];
+        if (Back(points[^3], a, b)) return true;
+        static float Side(Vector3 p, Vector3 q, Vector3 r) => (q.X - p.X) * (r.Y - p.Y) - (q.Y - p.Y) * (r.X - p.X);
+        for (int i = closing ? 1 : 0; i < points.Count - 3; i++)
+        {
+            var (c, d) = (points[i], points[i + 1]); float s = Side(a, b, c), t = Side(a, b, d), u = Side(c, d, a), v = Side(c, d, b);
+            if (MathF.Abs(s) < .01f && MathF.Abs(t) < .01f) { var way = Vector3.Normalize(b - a); float x = Vector3.Dot(c - a, way), y = Vector3.Dot(d - a, way); if (MathF.Max(x, y) > .01f && MathF.Min(x, y) < Vector3.Distance(a, b) - .01f) return true; continue; }
+            if (s * t <= 0 && u * v <= 0) return true;
+        }
+        return false;
+        // Straight back over itself.
+        static bool Back(Vector3 p, Vector3 q, Vector3 r) => Vector3.Dot(Vector3.Normalize(q - p), Vector3.Normalize(r - q)) < -.99f;
+    }
+
     // A single wall: its face looks to the viewer's side, or away from it.
     public static Plan Line(IReadOnlyList<Wall> walls, Vector3 from, Vector3 along, float length, bool away, Vector3 viewer)
     {

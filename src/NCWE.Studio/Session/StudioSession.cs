@@ -284,7 +284,7 @@ internal sealed partial class StudioSession : IDisposable
                 var added = Document.Project.Changes.Added;
                 // Authored objects remain available even if their source sector is evicted.
                 // Held: meshes keep the order they had from the hold's centre, so none is swapped out as the camera moves.
-                _streamer.SetDesired(desired, held ? HoldCentre : position, added.Values.Select(a => new ScenePlacement(a.Id, a.Name, a.Mesh, a.Transform, null, false, false, null)).Concat(DoorElementMeshes()).Concat(ElevatorMeshes()).Concat(BuildMeshes()).Concat(PullMeshes()).ToArray());
+                _streamer.SetDesired(desired, held ? HoldCentre : position, added.Values.Select(a => new ScenePlacement(a.Id, a.Name, a.Mesh, a.Transform, null, false, false, null)).Concat(DoorElementMeshes()).Concat(ElevatorMeshes()).Concat(BuildMeshes()).Concat(PullMeshes()).Concat(RefitMeshes()).ToArray());
                 _buildWanted = false;
                 _plannedAt = position; _plannedAdded = added; _plannedElements = Document.Project.Changes.Elements; _plannedDoorVisuals = _doorVisualsVersion; _plannedElevators = Document.Project.Changes.Elevators;
                 _nextPlan = now + .25;
@@ -367,6 +367,7 @@ internal sealed partial class StudioSession : IDisposable
         }
         LineUpPending();
         UpdateConstruction();
+        UpdateStructure();
         UpdateHold(now);
         AutoPreflight(now);
         UpdateRoadAssets(now);
@@ -1101,12 +1102,14 @@ internal sealed partial class StudioSession : IDisposable
     public void DeleteSelected()
     {
         if (SelectedElevator is not null) { DeleteSelectedElevator(); return; }
+        if (Picked is not null) { DeleteStructure(); return; }
         var targets = EditableSelection(Loc.T("removed")).Select(o => o.Id).ToArray();
         if (targets.Length != 0 && Apply(() => Document.DeleteMany(targets))) Select(null, recordHistory: false);
     }
 
     public void DuplicateSelected()
     {
+        if (Picked is { Kind: StructureKind.Room }) { DuplicateStructure(); return; }
         // Ctrl+D repeats the last copy's offset when it can.
         if (DuplicateRepeat.Handle(this)) return;
         if (SelectedElevator is not null) { DuplicateSelectedElevator(); return; }

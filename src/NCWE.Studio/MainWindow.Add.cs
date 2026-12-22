@@ -66,7 +66,7 @@ public sealed partial class MainWindow
         PropCategoryFilter.Visibility = category == "Props" ? Visibility.Visible : Visibility.Collapsed;
         KitAddButton.Visibility = category == "Kits" ? Visibility.Visible : Visibility.Collapsed;
         if (category != "Kits") KitMatchButton.Visibility = Visibility.Collapsed;
-        KitFilter.Visibility = category == "Kits" ? Visibility.Visible : Visibility.Collapsed;
+        KitFilter.Visibility = KitExtras.Visibility = category == "Kits" ? Visibility.Visible : Visibility.Collapsed;
         AddLibraryButton.Visibility = category is "Props" or "Door" ? Visibility.Visible : Visibility.Collapsed;
         ImportModelButton.Visibility = category == "Custom" ? Visibility.Visible : Visibility.Collapsed;
         ImportSoundButton.Visibility = category == "Sound" ? Visibility.Visible : Visibility.Collapsed;
@@ -74,7 +74,7 @@ public sealed partial class MainWindow
         AddSearch.PlaceholderText = category switch
         {
             "Props" => Loc.T("Search props: chair, neon sign, vending machine…"),
-            "Kits" => Loc.T("Search: industrial, apartment, office, Kitsch…"),
+            "Kits" => Loc.T("Search: industrial, sofa, fridge, Kitsch…"),
             "Door" => Loc.T("Search doors: single, double, gate, garage, shutter…"),
             "Roads" => Loc.T("Search: 2x2, sidewalk, highway, dirt…"),
             "Elevators" => Loc.T("Search elevators: industrial, open, megabuilding…"),

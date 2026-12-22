@@ -548,6 +548,7 @@
                         <TextBlock Text="Draw:" FontSize="11.5" VerticalAlignment="Center" Margin="4,0" Foreground="{StaticResource TextSecondaryBrush}" />
                         <ToggleButton x:Name="DrawRoom" Style="{StaticResource BarToggleStyle}" Content="Room" Tag="Room" Click="OnDrawShape" ToolTipService.ToolTip="Drag on the floor from corner to corner  (T: next)" />
                         <ToggleButton x:Name="DrawWall" Style="{StaticResource BarToggleStyle}" Content="One wall" Tag="Wall" Click="OnDrawShape" ToolTipService.ToolTip="Drag on the floor from end to end  (T: next)" />
+                        <ToggleButton x:Name="DrawChain" Style="{StaticResource BarToggleStyle}" Content="Wall by wall" Tag="Chain" Click="OnDrawShape" ToolTipService.ToolTip="Click corner after corner; back at the first one the room closes  (T: next)" />
                         <ToggleButton x:Name="DrawAround" Style="{StaticResource BarToggleStyle}" Content="Around a floor" Tag="Around" Click="OnDrawShape" ToolTipService.ToolTip="Click a floor you placed: its whole edge gets walls  (T: next)" />
                         <Rectangle Width="1" Height="20" Fill="{StaticResource HairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
                         <TextBlock Text="Pieces:" FontSize="11.5" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" />
@@ -558,6 +559,7 @@
                         <ComboBox x:Name="DrawWithBox" MinWidth="130" SelectionChanged="OnDrawWith" ToolTipService.ToolTip="What a drawn room gets besides its walls  (F)">
                             <ComboBoxItem Content="Walls only" /><ComboBoxItem Content="With a floor" /><ComboBoxItem Content="With floor and ceiling" />
                         </ComboBox>
+                        <ToggleButton x:Name="DrawInheritCheck" Style="{StaticResource BarToggleStyle}" Click="OnDrawInherit" AutomationProperties.Name="As the wall it starts at" ToolTipService.ToolTip="One wall, or wall by wall, started at a standing wall takes its look and height"><FontIcon Glyph="&#xE71B;" FontSize="14" /></ToggleButton>
                         <Rectangle Width="1" Height="20" Fill="{StaticResource HairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
                         <TextBlock Text="Look:" FontSize="11.5" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" />
                         <Button Style="{StaticResource BarButtonStyle}" Content="Wall" Tag="Walls" Click="OnBuildCatalog" ToolTipService.ToolTip="Choose the look of the walls in the catalog" />
@@ -603,6 +605,7 @@
                             <ToggleButton x:Name="BuildSnap" Style="{StaticResource BarToggleStyle}" Click="OnBuildSnap" ToolTipService.ToolTip="Snap moves and rotations to steps">
                                 <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE80A;" FontSize="14" /><TextBlock Text="Snap" /></StackPanel>
                             </ToggleButton>
+                            <ToggleButton x:Name="BuildHints" Style="{StaticResource BarToggleStyle}" Click="OnBuildHints" ToolTipService.ToolTip="Sizes, keys and what is wrong, beside the cursor"><FontIcon Glyph="&#xE946;" FontSize="14" /></ToggleButton>
                             <Button Style="{StaticResource BarButtonStyle}" Click="OnConstructionView" ToolTipService.ToolTip="Leave the construction mode  (B, Esc)">
                                 <FontIcon Glyph="&#xE711;" FontSize="12" />
                             </Button>
@@ -610,6 +613,33 @@
                     </ScrollViewer>
                 </Border>
                 </StackPanel>
+
+                <!-- Beside a wall, a room, a door or a window picked in the construction mode (MainWindow.Structure). -->
+                <Border x:Name="StructureBar" Style="{StaticResource FloatingCardStyle}" Padding="2" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <TextBlock x:Name="StructureName" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,6,0" />
+                        <Button x:Name="StructureSelectRoom" Style="{StaticResource BarButtonStyle}" Content="Its room" Click="OnStructureRoom" ToolTipService.ToolTip="Pick the whole room (or click the wall again)" />
+                        <Button Style="{StaticResource BarButtonStyle}" Click="OnStructureMove" ToolTipService.ToolTip="Move it with the arrows"><FontIcon Glyph="&#xE7C2;" FontSize="14" /></Button>
+                        <Button Style="{StaticResource BarButtonStyle}" Click="OnStructureTurn" ToolTipService.ToolTip="Turn a quarter; a door or a window: the other face out  (Z, C)"><FontIcon Glyph="&#xE7AD;" FontSize="14" /></Button>
+                        <Button Style="{StaticResource BarButtonStyle}" Click="OnStructureCopy" ToolTipService.ToolTip="Duplicate; a room goes beside this one  (Ctrl+D)"><FontIcon Glyph="&#xE8C8;" FontSize="14" /></Button>
+                        <Rectangle Width="1" Height="20" Fill="{StaticResource HairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="StructureHeightLabel" Text="Height:" FontSize="11.5" VerticalAlignment="Center" Margin="4,0" Foreground="{StaticResource TextSecondaryBrush}" />
+                        <NumberBox x:Name="StructureHeight" Width="92" Minimum="0.5" Maximum="20" SmallChange="0.1" LargeChange="0.5" SpinButtonPlacementMode="Compact" ValueChanged="OnStructureHeight" ToolTipService.ToolTip="Metres from the floor to the top of the walls" />
+                        <Button x:Name="StructureLook" Style="{StaticResource BarButtonStyle}" Click="OnStructureLook" ToolTipService.ToolTip="Another look or colour for the walls, the floor or the ceiling">
+                            <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE790;" FontSize="14" /><TextBlock Text="Look" /></StackPanel>
+                        </Button>
+                        <Button x:Name="StructureExchange" Style="{StaticResource BarButtonStyle}" Click="OnStructureExchange" ToolTipService.ToolTip="Another door or window in its place; the opening gets the new size">
+                            <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE8AB;" FontSize="14" /><TextBlock Text="Exchange" /></StackPanel>
+                        </Button>
+                        <StackPanel x:Name="StructureFinish" Orientation="Horizontal" Spacing="2">
+                            <Button Style="{StaticResource BarButtonStyle}" Click="OnStructureCopyFinish" ToolTipService.ToolTip="Copy the finish: the looks of its walls, floor and ceiling"><FontIcon Glyph="&#xEF3C;" FontSize="14" /></Button>
+                            <Button x:Name="StructurePaste" Style="{StaticResource BarButtonStyle}" Click="OnStructurePaste" ToolTipService.ToolTip="Paste the finish copied before"><FontIcon Glyph="&#xE77F;" FontSize="14" /></Button>
+                        </StackPanel>
+                        <Rectangle Width="1" Height="20" Fill="{StaticResource HairlineBrush}" Margin="4,0" VerticalAlignment="Center" />
+                        <Button Style="{StaticResource BarButtonStyle}" Click="OnStructureKeep" ToolTipService.ToolTip="Keep it as a prefab, for this and other projects"><FontIcon Glyph="&#xE734;" FontSize="14" /></Button>
+                        <Button Style="{StaticResource BarButtonStyle}" Click="OnStructureDelete" ToolTipService.ToolTip="Delete it; walls shared with another room stay  (Del)"><FontIcon Glyph="&#xE74D;" FontSize="12" /></Button>
+                    </StackPanel>
+                </Border>
 
                 <!-- Navigation hint -->
                 <Border x:Name="HintCard" Background="#B3141518" Padding="8,4" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0" IsHitTestVisible="False">
@@ -1947,6 +1977,11 @@
                                 <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE8B9;" FontSize="12" /><TextBlock Text="Import…" FontSize="12" /></StackPanel>
                             </Button>
                             <TextBlock x:Name="AddCount" Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource HintStyle}" />
+                            <!-- Building catalog: the kinds of a room's furniture, and where else the words are found -->
+                            <StackPanel x:Name="KitExtras" Grid.Row="2" Grid.ColumnSpan="3" Spacing="4" Visibility="Collapsed">
+                                <ComboBox x:Name="KitKindFilter" SelectionChanged="OnKitKindFilter" HorizontalAlignment="Stretch" Visibility="Collapsed" ToolTipService.ToolTip="Kind of furniture" />
+                                <StackPanel x:Name="KitSuggestions" Spacing="2" />
+                            </StackPanel>
                             <!-- Your decals: the bank (MainWindow.Decals.cs), above the game's list -->
                             <StackPanel x:Name="DecalBank" Grid.Row="2" Grid.ColumnSpan="3" Spacing="4" Margin="0,4,0,0" Visibility="Collapsed">
                                 <TextBlock x:Name="DecalBankTitle" Text="Your decals" FontSize="12" FontWeight="SemiBold" />

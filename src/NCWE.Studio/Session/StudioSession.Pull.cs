@@ -29,6 +29,9 @@ internal sealed partial class StudioSession
         public HashSet<string> Dropped = [];
         public List<(MeshReference Mesh, PlacementTransform At, string Like)> Pieces = [];
         public string? Locked;
+        // What stands where the wall goes: it stays, half in it.
+        public List<string> InWay = [];
+        public float Want;
     }
 
     private static readonly Regex TilePiece = new(@"^(?<stem>.*_(?<kind>floor|ceiling))_l(?<l>\d+)(_w(?<w>\d+))?(?<look>(_[a-z]{1,2})?)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -61,7 +64,7 @@ internal sealed partial class StudioSession
     // A wall piece as its kit names it: a straight run, stretched in height at most, whose mesh is loaded.
     private (KitPiece Piece, RoomPlan.Wall Wall)? StraightWall(AuthoredPlacement item)
     {
-        if (BuildCatalog.RunLength(item.Mesh.Path) is not { } length || Vector3.Distance(item.Transform.Scale with { Z = 1 }, Vector3.One) > .002f) return null;
+        if (BuildCatalog.RunLength(item.Mesh.Path) is not { } length || item.Transform.Scale is not { X: > .4f and < 2.5f } scale || MathF.Abs(scale.Y - 1) > .002f) return null;
         if (MathF.Abs(Vector3.Transform(Vector3.UnitZ, item.Transform.Rotation).Z) < .9999f) return null;
         return WallsOf([new(item.Mesh, length, 0)]) is [var one] ? one : null;
     }
@@ -104,7 +107,7 @@ internal sealed partial class StudioSession
     // The meshes a pull of the wall under the cursor may need, for the streamer.
     private IEnumerable<ScenePlacement> PullMeshes()
     {
-        if ((_pull?.Id ?? _pullHover) is not { } id || !Document.Project.Changes.Added.TryGetValue(id, out var wall)) return [];
+        if ((_pull?.Id ?? _pullHover ?? (Picked is { Kind: not StructureKind.Opening } taken ? taken.Walls[0] : null)) is not { } id || !Document.Project.Changes.Added.TryGetValue(id, out var wall)) return [];
         var at = PlacementTransform.Identity with { Position = wall.Transform.Position };
         var near = Document.Project.Changes.Added.Values.Where(a => Vector3.Distance(a.Transform.Position, at.Position) < PullReach).Select(a => a.Mesh.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return near.Where(p => BuildCatalog.RunLength(p) is not null).SelectMany(p => KitFor(p)?.Walls ?? []).Concat(near.SelectMany(TileKitFor)).DistinctBy(p => p.Mesh.Hash)
@@ -152,7 +155,7 @@ internal sealed partial class StudioSession
                 if (KitFor(item.Mesh.Path) is { } own && !kitOf.TryGetValue(own, out kit)) { kitOf[own] = kit = kits.Count; kits.Add([.. WallsOf(own.Walls).Select(w => w.Piece)]); }
                 if (kit < 0) { kit = kits.Count; kits.Add([]); }
                 var box = MeshBox(item.Mesh)!.Value;
-                walls.Add(new(item.Id, item.Transform, wall.Length, wall.Start, box.Min.Y, box.Max.Y, kit, item.MeshEdit is { Ops.IsDefaultOrEmpty: false } || item.Template is not null || IsLocked(item.Id)));
+                walls.Add(new(item.Id, item.Transform, wall.Length, wall.Start, box.Min.Y, box.Max.Y, kit, MathF.Abs(item.Transform.Scale.X - 1) > .002f || item.MeshEdit is { Ops.IsDefaultOrEmpty: false } || item.Template is not null || IsLocked(item.Id)));
             }
             else if (TileSize(item.Mesh.Path) is var (_, length, width) && MeshBox(item.Mesh) is { } tile && item.MeshEdit is not { Ops.IsDefaultOrEmpty: false } && !IsLocked(item.Id) && TileKitFor(item.Mesh.Path) is { Count: > 0 } set)
             {
@@ -180,6 +183,7 @@ internal sealed partial class StudioSession
     private void PlanPull(float want)
     {
         if (_pull is not { } pull) return;
+        pull.Want = want;
         var sizes = pull.Kits.Select(k => WallsOf(k)).ToArray();
         var plan = WallPull.Pull(pull.Walls, pull.Id, want, [.. sizes.Select(k => (IReadOnlyList<WallPull.Size>)[.. k.Select(s => new WallPull.Size(s.Wall.Length, s.Wall.Start))])]);
         if (plan is null) return;
@@ -191,6 +195,7 @@ internal sealed partial class StudioSession
                 if (Document.TryGetObject(id) is { } item) pull.Moves[id] = item.Transform with { Position = item.Transform.Position + plan.Move };
             PullTiles(pull, plan);
         }
+        pull.InWay = InTheWay(pull, plan);
         pull.Locked = pull.Moves.Keys.FirstOrDefault(IsLocked);
         _sceneDirty = true; DescribePull(want);
     }
@@ -239,11 +244,26 @@ internal sealed partial class StudioSession
         return carried;
     }
 
+    private List<string> InTheWay(WallDrag pull, WallPull.Plan plan)
+    {
+        var found = new List<string>(); if (plan.Distance == 0) return found;
+        float near = plan.Near + MathF.Min(plan.Distance, 0), far = plan.Far + MathF.Max(plan.Distance, 0), floor = pull.Walls.First(w => w.Id == pull.Id).At.Position.Z;
+        var built = pull.Walls.Select(w => w.Id).Concat(pull.Tiles.Select(t => t.Id)).ToHashSet(StringComparer.Ordinal);
+        foreach (var item in Document.Project.Changes.Added.Values)
+        {
+            if (built.Contains(item.Id) || pull.Moves.ContainsKey(item.Id) || !IsShown(item.Id) || Document.WallOf(item.Id) is not null || !_assets.TryGetValue(item.Mesh.Hash, out var asset)) continue;
+            var centre = Coordinates.ViewToGame(InstanceBounds.From(asset.Bounds, item.Transform.ViewMatrix).Center); var at = plan.Frame.Of(centre);
+            if (at.X > plan.Left && at.X < plan.Right && at.Y > near && at.Y < far && centre.Z > floor + .02f && centre.Z < floor + 4) found.Add(item.Id);
+        }
+        return found;
+    }
+
     private void DescribePull(float want)
     {
         if (_pull is not { Plan: { } plan } pull) return;
         string distance = MathF.Abs(plan.Distance).ToString("0.##", System.Globalization.CultureInfo.CurrentCulture);
         Status = pull.Locked is { } locked ? LockedMessage(locked)
+            : plan.Distance != 0 && pull.InWay.Count > 0 ? Loc.F("Wall pulled {0} m · {1} objects are in its way and stay where they are", distance, pull.InWay.Count)
             : plan.Distance != 0 ? Loc.F("Wall pulled {0} m · let go: build · Esc: cancel", distance)
             : MathF.Abs(want) > .6f ? Loc.T("The wall cannot go that way: a door, another wall or a piece the kit does not have holds it.") : Loc.T("Drag the wall. Esc: cancel.");
     }
@@ -307,9 +327,11 @@ internal sealed partial class StudioSession
     // The wall a drag would take, and the way it goes.
     private void PullOverlay()
     {
-        if (!PullArmed || (_pull?.Id ?? _pullHover) is not { } id || !Document.Project.Changes.Added.TryGetValue(id, out var wall) || !_assets.TryGetValue(wall.Mesh.Hash, out var asset)) return;
+        if (!PullArmed && _pull is null || (_pull?.Id ?? _pullHover) is not { } id || !Document.Project.Changes.Added.TryGetValue(id, out var wall) || !_assets.TryGetValue(wall.Mesh.Hash, out var asset)) return;
         var colour = new Vector4(.35f, .85f, 1, .9f); var at = _pull?.Moves.TryGetValue(id, out var moved) == true ? moved : wall.Transform;
         D3DRenderer.AddBox(_renderer.OverlayLines, asset.Bounds, at.ViewMatrix, colour);
+        foreach (string stays in _pull?.InWay ?? [])
+            if (Document.TryGetObject(stays) is { Mesh: { } mesh } other && _assets.TryGetValue(mesh.Hash, out var shape)) D3DRenderer.AddBox(_renderer.OverlayLines, shape.Bounds, other.Transform.ViewMatrix, new(1, .3f, .25f, 1));
         var centre = Vector3.Transform(asset.Bounds.Center, at.ViewMatrix); var n = Vector3.Normalize(Vector3.TransformNormal(Coordinates.GameToView(Vector3.UnitY), at.ViewMatrix)); var up = Vector3.UnitY * .15f;
         foreach (float way in new[] { 1f, -1 })
         {

@@ -109,7 +109,7 @@ internal sealed partial class StudioSession
 
     private void SetBuildKind(WallPieceKind? kind) { _buildKind = kind; _buildHeight = kind == WallPieceKind.Window ? WallFit.WindowSill : 0; _buildWanted = true; ClearBuild(); }
 
-    public void FlipBuild() { if (Drawing) FlipDraw(); else if (BuildTurns) TurnBuild(180); else if (_buildKind is not null) _buildFlip = !_buildFlip; }
+    public void FlipBuild() { if (Drawing || _draw is { Around: true }) FlipDraw(); else if (BuildTurns) TurnBuild(180); else if (_buildKind is not null) _buildFlip = !_buildFlip; }
 
     public void TurnBuild(float degrees) { if (BuildTurns) _buildTurn = ((_buildTurn + degrees) % 360 + 360) % 360; }
 
@@ -159,14 +159,20 @@ internal sealed partial class StudioSession
     {
         // A room being drawn: nothing else is on the cursor.
         if (Drawing) return true;
-        if (pixel is not { } cursor || !BuildArmed) { _drawAt = null; CancelDraw(); ClearBuild(); return false; }
+        _chainAt = pixel is { } seen ? (seen, viewport) : null;
+        if (pixel is not { } cursor || !BuildArmed) { _drawAt = null; _noFit = ""; CancelDraw(); ClearBuild(); return false; }
         _drawAt = DrawsWalls && WorkFloor is { } floor ? OnLevel(cursor, viewport, floor.Level) : null;
         if (DrawsWalls && Drawn == DrawShape.Around) { ClearBuild(); UpdateAround(cursor, viewport); return true; }
+        if (DrawsWalls && Drawn == DrawShape.Chain) { UpdateChain(cursor, viewport); return true; }
+        _noFit = "";
         CancelDraw();
         _buildReading = false;
         return !free && BuildFits && UpdateInWall(cursor, viewport) || !_buildReading && Settings.PlacePreview && UpdateResting(cursor, viewport, free) || Hidden();
         bool Hidden() { ClearBuild(); return false; }
     }
+
+    // Where the cursor was looked at last, for the click.
+    private (Vector2 Pixel, Vector2 Viewport)? _chainAt;
 
     // The piece resting on what is under the cursor.
     private bool UpdateResting(Vector2 pixel, Vector2 viewport, bool free)
@@ -206,7 +212,7 @@ internal sealed partial class StudioSession
         else Status = Loc.F("{0} · turn {1}° · raised {2} m · click: place · Z, C: turn · wheel: height · Shift: finely · Alt: free", where, _buildTurn.ToString("0", culture), _buildLift.ToString("0.00", culture));
         _buildOn = on;
         if (_buildWall is not null) DropBuildWall();
-        _buildNext = null;
+        _buildNext = null; UpdateStairs(at);
         if (_buildGhost is { Wall: null } same && Vector3.Distance(same.At.Position, at.Position) < .002f && MathF.Abs(Quaternion.Dot(same.At.Rotation, at.Rotation)) > .99999f && same.At.Scale == at.Scale) return true;
         _buildGhost = new(null, at, null, _buildLift); _buildMoved = true;
         return true;
@@ -249,7 +255,7 @@ internal sealed partial class StudioSession
         var opening = OpeningFor(box, Vector3.One, gap, door && _buildHeight == 0, MathF.Max(CutDepth, MathF.Max(thickness, thin) + .2f), CutJambs);
         var cut = OpeningLink.Of(BuildGhostId, stands, opening, stands).Cut(stands, wall.At, CutJambs) with { Link = null };
         if (_buildGhost is { } same && same.Wall == wall.Id && Vector3.Distance(same.At.Position, stands.Position) < .002f && MathF.Abs(Quaternion.Dot(same.At.Rotation, stands.Rotation)) > .99999f && same.Height == _buildHeight) return true;
-        _buildGhost = new(wall.Id, stands, cut, _buildHeight); _buildMoved = true;
+        _buildGhost = new(wall.Id, stands, cut, _buildHeight); _buildMoved = true; _noFit = ""; FindTaken(wall.Id, cut);
         // Another wall: the one left closes at once.
         if (_buildWall?.Id != wall.Id) { DropBuildWall(); _buildNext = wall; } else _buildNext = null;
         string height = _buildHeight.ToString("0.00", System.Globalization.CultureInfo.CurrentCulture);
@@ -294,8 +300,13 @@ internal sealed partial class StudioSession
         if (_buildNext is { } next && next.Id == id) return next;
         if (_buildLeft is { } left && left.Wall.Id == id) return left.Wall;
         if (Document.TryGetObject(id) is not { Mesh: { } mesh, Deleted: false } item || !Document.CanEditMesh(id, out _) || RemoteLockOwner?.Invoke(id) is not null || IsLocked(id)) return null;
-        if (GameBounds(item) is not { } bounds || bounds.Size.Z < piece.Size.Z * .95f
-            || new Vector2(bounds.Size.X, bounds.Size.Y).Length() < MathF.Max(piece.Size.X, piece.Size.Y) * .95f) return null;
+        if (GameBounds(item) is not { } bounds) return null;
+        float across = new Vector2(bounds.Size.X, bounds.Size.Y).Length(), wide = MathF.Max(piece.Size.X, piece.Size.Y);
+        if (bounds.Size.Z < piece.Size.Z * .95f || across < wide * .95f)
+        {
+            if (BuildCatalog.RunLength(mesh.Path) is not null) _noFit = Loc.F("It does not fit: the wall is {0} × {1} m, the piece {2} × {3} m", Short(across), Short(bounds.Size.Z), Short(wide), Short(piece.Size.Z));
+            return null;
+        }
         var reading = EditSource(mesh.Hash);
         KeepBuildSource(mesh.Hash);
         if (!reading.IsCompleted || reading.IsCompletedSuccessfully && MeshEditPending(id)) _buildReading = true;
@@ -333,6 +344,7 @@ internal sealed partial class StudioSession
     // The click: the piece and its opening, one undo step.
     public string? PlaceBuild()
     {
+        if (DrawsWalls && Drawn == DrawShape.Chain) return _chainAt is { } click ? ClickChain(click.Pixel, click.Viewport).FirstOrDefault() : null;
         if (_draw is { Around: true }) return EndDraw().FirstOrDefault();
         if (_buildGhost is not { } ghost || BuildPiece(ghost.At) is not { } piece) return null;
         if (ghost.Wall is null || ghost.Cut is null) return PlaceResting(ghost.At);
@@ -363,6 +375,7 @@ internal sealed partial class StudioSession
     // The click on a piece that rests on something: added as any other, where it is shown.
     private string? PlaceResting(PlacementTransform at)
     {
+        if (PlaceStairs(at, out var stairs)) return stairs;
         string? id = null; string name;
         if (_armedMesh is { } resource)
         {
@@ -414,7 +427,9 @@ internal sealed partial class StudioSession
     private void UpdateBuildWall()
     {
         if (_buildGhost is not null && !BuildArmed) ClearBuild();
-        if (_draw is not null && !DrawsWalls) CancelDraw();
+        if ((_draw ?? (object?)_chain) is not null && !DrawsWalls) { DropChain(); CancelDraw(); }
+        // The look of the wall it started at was not loaded yet.
+        if (_draw is { Around: false, Plan: null }) PlanDraw();
         if (PullArmed && BuildArmed) SetPullArmed(false);
         if (FloorArmed && BuildArmed) SetFloorArmed(false);
         if (_buildGhost is not { Cut: { } hole } ghost || (_buildNext ?? _buildWall) is not { } wall || wall.Id != ghost.Wall) return;

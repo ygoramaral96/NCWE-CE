@@ -57,6 +57,46 @@ internal sealed partial class Automation
                 float moved = await s.PullWall(pulled, want) ?? throw new ArgumentException($"wall: {pulled} is not a straight, unscaled wall piece of a kit (…wall…_lNNN…) placed in the project.");
                 return new { ok = s.Error.Length == 0 && moved != 0, error = s.Error, distance = MathF.Round(moved, 3), status = s.Status, note = moved == 0 ? "Nothing moved: a door, another wall or a missing size of the kit holds it." : null };
             }
+            // Rooms and walls as one thing: taken by a point, a wall or a pixel; then what is done to them.
+            case "api.structure":
+            {
+                string act = Str(c, "action") ?? "info"; bool ok = true;
+                if (!s.Constructing) s.EnterConstruction(OptV3(c, "at")?.Z);
+                // Just undone or placed: the walls are read once their meshes are there.
+                async Task<bool> Taken(Func<bool> take) { for (int i = 0; i < 25; i++) { if (take()) return true; await Task.Delay(120); } return false; }
+                if (c.TryGetProperty("pixel", out var pixel)) ok = s.ClickStructure(new(pixel[0].GetSingle(), pixel[1].GetSingle()), _window.Controller!.ViewportPixels);
+                else if (OptV3(c, "at") is { } at) ok = await Taken(() => s.SelectRoom(at with { Z = at.Z + .5f }, at.Z));
+                else if (Str(c, "wall") is { } side) ok = await Taken(() => s.SelectWall(side));
+                else if (Str(c, "opening") is { } hole) ok = s.SelectOpening(hole);
+                if (!ok) throw new ArgumentException("No room or wall there: the walls around the point must close (their loose ends within 0.2 m) and be pieces of a building kit, placed in the project; the meshes must be loaded (wait_for_streaming).");
+                if (act != "info" && s.Picked is null) throw new ArgumentException("Give at (a point on the room's floor), wall or opening first.");
+                MeshReference Look(string key) { string path = Str(c, key) ?? throw new ArgumentException($"{key}: the path of a mesh of the look (build_catalog lists them)"); return s.Resource(path) is { } mesh ? new(mesh.Hash, mesh.Path, Str(c, "colour") ?? "default") : throw new ArgumentException($"{key}: not in the game's archives."); }
+                switch (act)
+                {
+                    case "info": break;
+                    case "room": ok = s.RoomOf(s.Picked!); break;
+                    case "turn": s.TurnStructure(OptFloat(c, "degrees") ?? 90); break;
+                    case "duplicate": ok = s.DuplicateStructure(); break;
+                    case "delete": s.DeleteStructure(); break;
+                    case "move":
+                        var by = OptV3(c, "by") ?? throw new ArgumentException("by: [x, y, z] metres"); var lead = s.Selected!.Transform;
+                        s.SetTransform(lead with { Position = lead.Position + by }); break;
+                    case "height": ok = await s.SetStructureHeight(OptFloat(c, "height") ?? throw new ArgumentException("height: metres")); break;
+                    case "look":
+                        ok = await s.Restyle(Enum.TryParse<BuildCatalog.Kind>(Str(c, "part") ?? "Wall", true, out var part) ? part : throw new ArgumentException("part: wall, floor or ceiling"), Look("mesh")); break;
+                    case "colour": ok = s.Recolour(Str(c, "part") is { } of ? Enum.Parse<BuildCatalog.Kind>(of, true) : null, Str(c, "colour") ?? throw new ArgumentException("colour: the name of an appearance")); break;
+                    case "copy_finish": s.CopyFinish(); break;
+                    case "paste_finish": ok = await s.PasteFinish(); break;
+                    case "exchange":
+                        string opened = s.Picked is { Kind: StructureKind.Opening } door ? door.Ids[0] : throw new ArgumentException("opening: the id of a door or window in a wall");
+                        ok = await _window.Exchange(opened, Str(c, "mesh") ?? throw new ArgumentException("mesh: the path of the new door or window (.mesh or .ent)"), Str(c, "colour") ?? ""); break;
+                    default: throw new ArgumentException("action: info, room, turn, move, duplicate, delete, height, look, colour, copy_finish, paste_finish or exchange");
+                }
+                await Task.Delay(120);
+                var now = s.Picked;
+                return new { ok = ok && s.Error.Length == 0, error = s.Error, status = s.Status, kind = now?.Kind.ToString().ToLowerInvariant(), ids = now?.Ids, walls = now?.Walls, shared = now?.Room?.Shared, tiles = now?.Tiles, sides = now?.Sides.Count,
+                    floor_z = now?.Level, height = now is null ? (float?)null : MathF.Round(now.Top - now.Level, 2), area = now?.Room is { } r ? MathF.Round(r.Area, 1) : (float?)null, inside = now?.Room is { } i ? new[] { i.Inside.X, i.Inside.Y } : null };
+            }
             case "api.construction":
             {
                 // on: a floor (floor_z, or the one the view is centred on).
@@ -201,7 +241,7 @@ internal sealed partial class Automation
             case "api.place": return await Place(s, c);
             case "api.place_in_wall": return await PlaceInWall(s, v, c);
             case "api.build_catalog":
-                return _window.BuildCatalogApi(s, Str(c, "action") ?? "list", Str(c, "category"), [.. Ids(c, "ids")], Str(c, "asset"), Str(c, "appearance"), Str(c, "name"), Str(c, "query"), Int(c, "limit", 60));
+                return _window.BuildCatalogApi(s, Str(c, "action") ?? "list", Str(c, "category"), [.. Ids(c, "ids")], Str(c, "asset"), Str(c, "appearance"), Str(c, "name"), Str(c, "query"), Int(c, "limit", 60), Str(c, "room"), Str(c, "kind"));
             case "api.open_wall":
             {
                 // As "Open the wall here" on the selection: the pieces stay, the wall they stand in opens.

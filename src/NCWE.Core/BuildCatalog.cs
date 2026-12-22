@@ -192,6 +192,17 @@ public static class BuildCatalog
         return path.Contains(@"\fences\", StringComparison.OrdinalIgnoreCase) ? Part.Railing : null;
     }
 
+    // The flights of stairs that go up, by how much (metres), measured on the meshes (StairFit): the other
+    // pieces named after stairs are landings, edges and sides.
+    private static readonly Lazy<Dictionary<string, float>> Rises = new(() =>
+    {
+        using var stream = typeof(BuildCatalog).Assembly.GetManifestResourceStream("NCWE.Core.Data.stairs.tsv") ?? throw new InvalidOperationException("The table of stairs is missing.");
+        using var reader = new StreamReader(stream); var rises = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        while (reader.ReadLine() is { } line) if (line.Split('\t') is [var path, var rise]) rises[path] = float.Parse(rise, CultureInfo.InvariantCulture);
+        return rises;
+    });
+    public static float? RiseOf(string path) => Rises.Value.TryGetValue(path, out float rise) ? rise : null;
+
     // Its title with the size its name gives: "Kabuki building D window (3 × 4 m)".
     public static string TitleOf(string path)
     {

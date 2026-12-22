@@ -126,6 +126,7 @@ internal sealed partial class StudioSession
         // The one that already has the opening keeps it.
         var lead = pieces.FirstOrDefault(p => Document.WallOf(p.Id) is not null) ?? pieces.FirstOrDefault(p => p.Id == SelectedId) ?? pieces[0];
         if (PieceBox(pieces, lead.Transform) is not { } box) { Error = Loc.T("The selection is still loading: try again."); return false; }
+        if (pieces.Count == 1 && lead.Mesh is { } stair && BuildCatalog.PartOf(stair.Path) == BuildCatalog.Part.Stairs) return OpenFloorForStair(lead.Id);
         var ids = pieces.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
         string name = lead.Name;
         bool done = Apply(() =>
@@ -152,6 +153,7 @@ internal sealed partial class StudioSession
     // moves the opening within its own wall.
     private void CommitTransforms(IReadOnlyDictionary<string, PlacementTransform> moves)
     {
+        if (MoveRoom(moves) || MoveStair(moves)) return;
         if (OtherWall(moves) is not { } other) { Document.TransformMany(moves); return; }
         Document.PlaceInWall(other.Walls[0].Wall, null, other.Piece, moves[other.Piece], other.Walls[0].Cut, Loc.T("Move to another wall"), moves, beside: other.Walls[1..]);
     }

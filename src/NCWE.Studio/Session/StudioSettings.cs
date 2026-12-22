@@ -69,6 +69,10 @@ internal sealed class StudioSettings
     public int DrawSurfaces { get; set; } = 1;
     // What it draws (DrawShape), how high (metres; 0: as the kit has it), with pieces of which length (centimetres; 0: any), and the wall last used.
     public int DrawShape { get; set; }
+    // Walls started at a standing wall take its look and height.
+    public bool DrawInherit { get; set; } = true;
+    // The keys of the moment, sizes and refusals beside the cursor.
+    public bool CursorHints { get; set; } = true;
     public float DrawHeight { get; set; }
     public int DrawLength { get; set; }
     public string DrawKit { get; set; } = @"base\environment\architecture\common\int\int_ent_industrial_a\int_ent_industrial_a_wall_gf_h400_l300_a.mesh";
