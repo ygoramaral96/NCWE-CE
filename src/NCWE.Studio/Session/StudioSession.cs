@@ -709,7 +709,7 @@ internal sealed partial class StudioSession : IDisposable
         FrameProfile.Record("pub.groups", prepare.Elapsed.TotalMilliseconds);
         FrameProfile.Record("pub.mb", (GC.GetAllocatedBytesForCurrentThread() - allocatedBefore) / 1048576.0);
         _publishSpare = _published; _published = sets;
-        if (structural) _gridDirty = true;
+        if (structural) { _gridDirty = true; if (_gridAtOnce) { _gridAtOnce = false; _gridBuilt = double.NegativeInfinity; } }
         _sceneDirty = false; _publishedRevision = Document.Revision;
         if (structural) { SceneRevision++; SceneChanged?.Invoke(); }
         return true;

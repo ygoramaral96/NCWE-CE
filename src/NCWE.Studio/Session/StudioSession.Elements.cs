@@ -98,7 +98,7 @@ internal sealed partial class StudioSession
 
     // The surface under a pixel: its point and the normal facing the camera (game space), from
     // the pixel's ray and two neighbours'. Null on an edge, or where there is nothing.
-    internal (Vector3 Point, Vector3 Normal)? SurfaceUnder(Vector2 pixel, Vector2 viewport)
+    internal (Vector3 Point, Vector3 Normal)? SurfaceUnder(Vector2 pixel, Vector2 viewport, Func<DrawnPlacement, bool>? accept = null)
     {
         if (_renderer.RenderedWorldCamera is not { } frame) return null;
         (Vector3 Point, float Distance)? Cast(Vector2 at)
@@ -107,7 +107,7 @@ internal sealed partial class StudioSession
             var world = new Ray3(ray.Origin + frame.Origin, ray.Direction);
             // What is drawn there first: a decal paints the surface seen, and a distant stand-in of
             // the building (loaded but hidden this close) may stand a metre in front of its real wall.
-            if (NearestDrawn(ray, frame) is { } drawn) return (world.Origin + world.Direction * drawn.Distance, drawn.Distance);
+            if (NearestDrawn(ray, frame, accept) is { } drawn) return (world.Origin + world.Direction * drawn.Distance, drawn.Distance);
             return Grid.Raycast(world, 400, frontOnly: PickFronts) is { } hit ? (world.Origin + world.Direction * hit, hit) : null;
         }
         if (Cast(pixel) is not { } p || Cast(pixel + new Vector2(3, 0)) is not { } a || Cast(pixel + new Vector2(0, 3)) is not { } b) return null;

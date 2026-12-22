@@ -1145,6 +1145,7 @@ public static partial class RenderMenu
 			P("studio.keep_texture_scale", L.T("Keep the texture scale when stretching"), "bool", () => TextureScale.On, v => _s.KeepTextureScale = TextureScale.On = v is true, () => true,
 				L.T("Stretched by more than 5 %, an object's UVs are rescaled so its texture does not stretch. Atlas parts and multilayer mask regions stay as they are."));
 			P("studio.align_placed", L.T("Line up placed objects with their neighbour"), "bool", () => S("AlignPlaced"), v => _studio!.Window.SetAlignPlaced(v is true), () => true, L.T("Hold Alt to place one freely."));
+			P("studio.place_preview", L.T("Show what you place under the cursor"), "bool", () => S("PlacePreview"), v => _studio!.Window.SetPlacePreview(v is true), () => true, L.T("Hold Alt to place one freely."));
 			P("studio.fit_walls", L.T("Fit windows and doors into walls"), "bool", () => S("FitWalls"), v => _studio!.Window.SetFitWalls(v is true), () => true, L.T("Hold Alt to place one freely."));
 			P("studio.prefab_group", L.T("Place prefabs as a linked group"), "bool", () => PrefabGroup.Enabled, v => PrefabGroup.Enabled = v is true, () => true);
 

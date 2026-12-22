@@ -8,7 +8,9 @@ using NCWE.Render;
 
 namespace NCWE.Studio.Session;
 
-// Building with the cursor: a window or a door chosen in the Library stands in the wall under the
+// Building with the cursor. Any mesh or entity chosen in the Library shows where it will go before the
+// click: resting on the floor or the table under the cursor, against a wall, on it, or under a ceiling
+// (PlaceFit), turned with Z and C. A window or a door chosen in the Library stands in the wall under the
 // cursor, facing out, a door on the floor and a window at its usual height, and the wall is drawn
 // with the hole it will get. The click makes the piece and its opening in one undo step
 // (EditorDocument.PlaceInWall). Nothing of the preview is in the project.
@@ -18,7 +20,8 @@ internal sealed partial class StudioSession
     // What stands before a wall within this distance of it (a curtain, a pipe) does not hide it (metres).
     private const float BeforeWall = .6f;
 
-    private sealed record BuildGhost(string Wall, PlacementTransform At, CutBoxOp Cut, float Height);
+    // Wall and Cut: a window or a door in its wall; null: a piece resting on something.
+    private sealed record BuildGhost(string? Wall, PlacementTransform At, CutBoxOp? Cut, float Height);
 
     // The mesh the Place tool holds (the window's asset list owns it), or null.
     public ArchiveResource? ArmedMesh
@@ -32,6 +35,10 @@ internal sealed partial class StudioSession
     private WallPieceKind? _buildKind;
     private float _buildHeight;
     private bool _buildFlip, _buildWanted, _buildMoved;
+    // A piece out of a wall: its turn (degrees) and what is added to its height. Kept from one click to the next.
+    private float _buildTurn, _buildLift;
+    private Vector3 _buildNormal = Vector3.UnitZ;
+    private PlaceSurface? _buildOn;
     private BuildGhost? _buildGhost;
     private string? _publishedOpening;
 
@@ -52,16 +59,27 @@ internal sealed partial class StudioSession
     // The wall under the cursor while its hole is not ready: still drawn as it is.
     private BuildWall? _buildNext;
     private int _buildGeneration;
+    // The wall drawn with a hole a moment ago. What the cursor's rays meet is made again once a second
+    // at most and may still lack it: without this the window would leave its wall for that second.
+    private (BuildWall Wall, double Until)? _buildLeft;
+    // After an edit it is made again with the next drawing: the wall just opened has its hole there too.
+    private bool _gridAtOnce;
+    // The wall under the cursor is still being read: the piece waits rather than rest on its face.
+    private bool _buildReading;
     private long _buildRevision = -1;
     // Walls read for the cursor alone: the last few are kept.
     private readonly List<ulong> _buildSources = [];
 
-    // A mesh or a door template is on the cursor, and fitting into walls is on.
-    public bool BuildArmed { get { SyncBuildPiece(); return _buildPath is not null && Settings.FitWalls && !MeshEditing; } }
+    // A mesh or an entity template is on the cursor, and it is shown there before the click.
+    public bool BuildArmed { get { SyncBuildPiece(); return _buildPath is not null && (Settings.PlacePreview || BuildFits) && !MeshEditing; } }
+    private bool BuildFits => _buildKind is not null && Settings.FitWalls;
+    // Z and C turn it: everywhere but in a wall, where R does.
+    public bool BuildTurns => BuildArmed && _buildGhost is { Wall: null };
     // For automation: what is on the cursor and where it would go.
     internal object BuildState => new
     {
         armed = BuildArmed, kind = _buildKind?.ToString().ToLowerInvariant(), height = _buildHeight, flipped = _buildFlip, wall = _buildGhost?.Wall,
+        shown = _buildGhost is not null, on = _buildGhost is { Wall: null } ? _buildOn?.ToString() : null, turn = _buildTurn, lift = _buildLift,
         position = _buildGhost is { } g ? new[] { g.At.Position.X, g.At.Position.Y, g.At.Position.Z } : null, yaw = _buildGhost is { } y ? EulerAngles.FromQuaternion(y.At.Rotation).Yaw : (float?)null,
         parts = BuildPiece(PlacementTransform.Identity) is { Element: { } e } && ElementParts(e) is { IsDefaultOrEmpty: false } own
             ? own.Select(p => new { mesh = Path.GetFileName(p.Mesh.Path), size = _assets.ContainsKey(p.Mesh.Hash) ? new[] { PartSize(p).X, PartSize(p).Y, PartSize(p).Z } : null }).ToArray() : null,
@@ -77,13 +95,15 @@ internal sealed partial class StudioSession
     {
         string? path = _armedMesh?.Path ?? BuildStamp?.Properties.Resource;
         if (path == _buildPath) return;
-        _buildPath = path; _buildFlip = false;
+        _buildPath = path; _buildFlip = false; _buildTurn = _buildLift = 0;
         SetBuildKind(path is null ? null : WallFit.KindOf(path) ?? (BuildStamp?.Properties.Kind == ElementKind.Door ? WallPieceKind.Door : null));
     }
 
     private void SetBuildKind(WallPieceKind? kind) { _buildKind = kind; _buildHeight = kind == WallPieceKind.Window ? WallFit.WindowSill : 0; _buildWanted = true; ClearBuild(); }
 
-    public void FlipBuild() { if (_buildKind is not null) _buildFlip = !_buildFlip; }
+    public void FlipBuild() { if (BuildTurns) TurnBuild(180); else if (_buildKind is not null) _buildFlip = !_buildFlip; }
+
+    public void TurnBuild(float degrees) { if (BuildTurns) _buildTurn = ((_buildTurn + degrees) % 360 + 360) % 360; }
 
     // Window, door, neither: for meshes whose name does not say it.
     public void NextBuildKind()
@@ -97,10 +117,11 @@ internal sealed partial class StudioSession
         };
     }
 
-    // The wheel over a piece standing in a wall. False: the wheel keeps its usual use.
+    // The wheel over a piece being placed: its height. False: the wheel keeps its usual use.
     public bool BuildWheel(float notches, bool fine)
     {
         if (_buildGhost is null) return false;
+        if (_buildGhost.Wall is null) { _buildLift = Math.Clamp(MathF.Round(_buildLift + notches * (fine ? .01f : .05f), 3), -20, 20); return true; }
         _buildHeight = Math.Clamp(MathF.Round(_buildHeight + notches * (fine ? .01f : .05f), 3), 0, 20);
         return true;
     }
@@ -115,22 +136,75 @@ internal sealed partial class StudioSession
     // Its meshes, for the streamer: asked for as soon as it is chosen.
     private IEnumerable<ScenePlacement> BuildMeshes()
     {
-        if (_buildKind is null || !BuildArmed || BuildPiece(PlacementTransform.Identity with { Position = Coordinates.ViewToGame(Camera.Eye) }) is not { } piece) return [];
+        if (!BuildArmed || BuildPiece(PlacementTransform.Identity with { Position = Coordinates.ViewToGame(Camera.Eye) }) is not { } piece) return [];
         if (piece.Element is not { } element) return [piece];
         var parts = ElementParts(element);
         return parts.IsDefaultOrEmpty ? [] : parts.Select((part, i) => new ScenePlacement($"{BuildGhostId}#{i}", "", part.Mesh, element.Transform.Apply(part.Local), null, false, false, null)).ToArray();
     }
 
-    // The cursor moved, or something of the piece changed. True while the piece stands in a wall.
+    // The cursor moved, or something of the piece changed. True while the piece is shown.
+    // free (Alt): its origin exactly where the cursor is, fitted to nothing.
     public bool UpdateBuild(Vector2? pixel, Vector2 viewport, bool free)
     {
-        if (free || pixel is not { } at || !BuildArmed || _buildKind is not { } kind || BuildPiece(PlacementTransform.Identity) is not { } piece) { ClearBuild(); return false; }
-        if (PieceBox([piece], PlacementTransform.Identity) is not { } box) { ClearBuild(); return false; }
+        if (pixel is not { } cursor || !BuildArmed) { ClearBuild(); return false; }
+        _buildReading = false;
+        return !free && BuildFits && UpdateInWall(cursor, viewport) || !_buildReading && Settings.PlacePreview && UpdateResting(cursor, viewport, free) || Hidden();
+        bool Hidden() { ClearBuild(); return false; }
+    }
+
+    // The piece resting on what is under the cursor.
+    private bool UpdateResting(Vector2 pixel, Vector2 viewport, bool free)
+    {
+        if (BuildPiece(PlacementTransform.Identity) is not { } piece || PieceBox([piece], PlacementTransform.Identity, whole: true) is not { } box) return false;
+        if (_renderer.RenderedWorldCamera is null) return _buildGhost is { Wall: null };
+        var surface = SurfaceUnder(pixel, viewport, NotBuilding);
+        // Across an edge the surface has no normal: the last one stands.
+        var point = surface?.Point ?? PlacementPoint(pixel, viewport); var normal = _buildNormal = surface?.Normal ?? _buildNormal;
+        var on = PlaceFit.On(normal, box.Size);
+        PlacementTransform at; string beside = "";
+        bool furniture = _armedMesh is { } own && !own.Path.Contains(@"\architecture\", StringComparison.OrdinalIgnoreCase);
+        if (free) at = new(point + new Vector3(0, 0, _buildLift), new EulerAngles(_buildTurn, 0, 0).ToQuaternion(), Vector3.One);
+        else
+        {
+            float? floor = null;
+            if (on is PlaceSurface.AgainstWall or PlaceSurface.OnWall)
+            {
+                var before = point + Vector3.Normalize(new Vector3(normal.X, normal.Y, 0)) * (MathF.Min(box.Size.X, box.Size.Y) / 2 + .05f);
+                floor = GroundBelow(before, 0, 40, new HashSet<string>(StringComparer.Ordinal) { BuildGhostId })?.Z;
+            }
+            at = PlaceFit.Rest(box, point, normal, _buildTurn, _buildLift, floor, Snapping.StudioSnapOn ? Snapping.TranslateStep : 0, centred: furniture);
+            // Beside another object, edges together; not once turned or raised by hand.
+            // Furniture lines up with what stands beside it, not with the slab it is on.
+            if (on == PlaceSurface.Floor && Settings.AlignPlaced && _armedMesh is { } mesh && _buildLift == 0 && _buildTurn % 90 == 0 && LinedUp(mesh.Hash, at, BuildGhostId, standing: furniture) is { } lined) { at = lined.Transform; beside = lined.With; }
+        }
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        string where = free ? Loc.T("Free") : beside.Length > 0 ? Loc.F("Lined up with {0}", beside) : on switch
+        {
+            PlaceSurface.Floor => Loc.T("On the surface"), PlaceSurface.AgainstWall => Loc.T("Against the wall"), PlaceSurface.OnWall => Loc.T("On the wall"), _ => Loc.T("Under the ceiling")
+        };
+        Status = Loc.F("{0} · turn {1}° · raised {2} m · click: place · Z, C: turn · wheel: height · Shift: finely · Alt: free", where, _buildTurn.ToString("0", culture), _buildLift.ToString("0.00", culture));
+        _buildOn = on;
+        if (_buildWall is not null) DropBuildWall();
+        _buildNext = null;
+        if (_buildGhost is { Wall: null } same && Vector3.Distance(same.At.Position, at.Position) < .002f && MathF.Abs(Quaternion.Dot(same.At.Rotation, at.Rotation)) > .99999f) return true;
+        _buildGhost = new(null, at, null, _buildLift); _buildMoved = true;
+        return true;
+    }
+
+    // What a piece can rest on: not itself, and not grass, which it goes through.
+    private bool NotBuilding(DrawnPlacement item) => !item.Id.StartsWith(BuildGhostId, StringComparison.Ordinal)
+        && Document.TryGetObject(item.Id)?.Original?.Source.NodeType != "worldFoliageNode";
+
+    // A window or a door standing in the wall under the cursor. False: no wall there for it.
+    private bool UpdateInWall(Vector2 at, Vector2 viewport)
+    {
+        if (_buildKind is not { } kind || BuildPiece(PlacementTransform.Identity) is not { } piece) return false;
+        if (PieceBox([piece], PlacementTransform.Identity) is not { } box) return false;
         // An edit, an undo: what was read of the walls may no longer hold.
-        if (_buildRevision != Document.Revision) { ClearBuild(); _buildRevision = Document.Revision; }
-        if (_renderer.RenderedWorldCamera is not { } frame) return _buildGhost is not null;
+        if (_buildRevision != Document.Revision) { ClearBuild(); _buildLeft = null; _gridAtOnce = true; _buildRevision = Document.Revision; }
+        if (_renderer.RenderedWorldCamera is not { } frame) return _buildGhost is { Wall: not null };
         var ray = ScenePicking.ViewRay(at, viewport, frame.View, frame.Projection);
-        if (WallUnder(new(ray.Origin + frame.Origin, ray.Direction), box) is not { } found) { ClearBuild(); return false; }
+        if (WallUnder(new(ray.Origin + frame.Origin, ray.Direction), box) is not { } found) return false;
         var (wall, point, normal) = found;
 
         bool door = kind == WallPieceKind.Door; const float gap = WallFit.Gap;
@@ -168,7 +242,8 @@ internal sealed partial class StudioSession
     {
         float reach = _renderer.DrawDistance > 0 ? MathF.Min(400, _renderer.DrawDistance) : 400;
         // The wall shown with its hole is looked at as it is without it.
-        var current = _buildWall;
+        if (_buildLeft is { } left && _now > left.Until) _buildLeft = null;
+        var current = _buildWall ?? _buildLeft?.Wall;
         (float Distance, Vector3 Normal)? own = current is null ? null : WallFit.Hit(current.Base, current.At.ViewMatrix, ray, reach);
         var ignore = new HashSet<string>(StringComparer.Ordinal) { BuildGhostId };
         if (current is not null) ignore.Add(current.Id);
@@ -194,11 +269,13 @@ internal sealed partial class StudioSession
     private BuildWall? WallOf(string id, Bounds3 piece)
     {
         if (_buildNext is { } next && next.Id == id) return next;
+        if (_buildLeft is { } left && left.Wall.Id == id) return left.Wall;
         if (Document.TryGetObject(id) is not { Mesh: { } mesh, Deleted: false } item || !Document.CanEditMesh(id, out _) || RemoteLockOwner?.Invoke(id) is not null || IsLocked(id)) return null;
         if (GameBounds(item) is not { } bounds || bounds.Size.Z < piece.Size.Z * .95f
             || new Vector2(bounds.Size.X, bounds.Size.Y).Length() < MathF.Max(piece.Size.X, piece.Size.Y) * .95f) return null;
         var reading = EditSource(mesh.Hash);
         KeepBuildSource(mesh.Hash);
+        if (!reading.IsCompleted || reading.IsCompletedSuccessfully && MeshEditPending(id)) _buildReading = true;
         if (!reading.IsCompletedSuccessfully || MeshEditPending(id)) return null;
         return new() { Id = id, Base = EditedCommitted(id) ?? reading.Result.Mesh, Source = reading.Result, At = item.Transform, Appearance = mesh.Appearance };
     }
@@ -233,8 +310,9 @@ internal sealed partial class StudioSession
     // The click: the piece and its opening, one undo step.
     public string? PlaceBuild()
     {
-        if (_buildGhost is not { } ghost || BuildPiece(ghost.At) is not { } piece || _buildKind is not { } kind) return null;
-        if (RefuseRemoteLocked([ghost.Wall])) return null;
+        if (_buildGhost is not { } ghost || BuildPiece(ghost.At) is not { } piece) return null;
+        if (ghost.Wall is null || ghost.Cut is null) return PlaceResting(ghost.At);
+        if (_buildKind is not { } kind || RefuseRemoteLocked([ghost.Wall])) return null;
         AuthoredPlacement? mesh = null; AuthoredElement? element = null; AuthoredCollision? collision = null; string name;
         if (_armedMesh is { } resource)
         {
@@ -258,11 +336,35 @@ internal sealed partial class StudioSession
         return id;
     }
 
+    // The click on a piece that rests on something: added as any other, where it is shown.
+    private string? PlaceResting(PlacementTransform at)
+    {
+        string? id = null; string name;
+        if (_armedMesh is { } resource)
+        {
+            name = CustomMeshes.ByHash(resource.Hash)?.Name ?? Path.GetFileNameWithoutExtension(resource.Path);
+            if (!Apply(() => id = Document.Add(new(resource.Hash, resource.Path), at, CustomMeshes.ByHash(resource.Hash)?.Name))) return null;
+        }
+        else
+        {
+            if (BuildStamp is not { } armed) return null;
+            var stamp = Resolved(armed); name = stamp.Name;
+            if (!Apply(() => id = Document.AddElement(new AuthoredElement(AuthoredElement.NewId(), UniqueName(stamp.Name), stamp.Properties, at)))) return null;
+            ElementVersion++;
+        }
+        ClearBuild();
+        Select(id, recordHistory: false); _nextPlan = 0;
+        if (_armedMesh is not null) DefaultCollision.Placed(this);
+        Status = Loc.F("{0} placed. Click again for another, Esc to stop.", name);
+        return id;
+    }
+
     // --- Preview ------------------------------------------------------------------------------------------
 
     private void ClearBuild()
     {
         if (_buildGhost is null && _buildWall is null && _buildNext is null) return;
+        if (_buildNext is { } waiting) { waiting.Work = null; _buildLeft = (waiting, _now + 1.5); }
         _buildGhost = null; _buildNext = null; _buildMoved = true;
         DropBuildWall();
     }
@@ -272,6 +374,9 @@ internal sealed partial class StudioSession
         if (_buildWall is not { } wall) return;
         _buildWall = null; _sceneDirty = true;
         ForgetBuildAsset(wall.Key);
+        // Whole again, for when the cursor comes back to it.
+        wall.Key = 0; wall.Asset = null; wall.Shown = null; wall.Work = null;
+        _buildLeft = (wall, _now + 1.5);
     }
 
     private void ForgetBuildAsset(ulong key)
@@ -285,7 +390,7 @@ internal sealed partial class StudioSession
     private void UpdateBuildWall()
     {
         if (_buildGhost is not null && !BuildArmed) ClearBuild();
-        if (_buildGhost is not { } ghost || (_buildNext ?? _buildWall) is not { } wall || wall.Id != ghost.Wall) return;
+        if (_buildGhost is not { Cut: { } hole } ghost || (_buildNext ?? _buildWall) is not { } wall || wall.Id != ghost.Wall) return;
         if (wall.Work is { } work)
         {
             if (!work.Task.IsCompleted) return;
@@ -294,8 +399,8 @@ internal sealed partial class StudioSession
             else wall.Shown = work.Cut;   // refused: the click says why
         }
         // A wall in project materials keeps its look: only the opening's outline shows.
-        if (wall.Shown == ghost.Cut || _dressedKeys.ContainsKey(wall.Id)) return;
-        var cut = ghost.Cut; string print = $"build:{++_buildGeneration}", path = wall.Source.Path; var mesh = wall.Base;
+        if (wall.Shown == hole || _dressedKeys.ContainsKey(wall.Id)) return;
+        var cut = hole; string print = $"build:{++_buildGeneration}", path = wall.Source.Path; var mesh = wall.Base;
         wall.Work = (cut, Task.Run(() => { var open = MeshEditor.Apply(mesh, [cut]); return (open, open.ToAsset(path, print)); }));
     }
 
@@ -331,8 +436,8 @@ internal sealed partial class StudioSession
     // The opening's edges, at once and through what hides them.
     private void BuildOpeningOverlay()
     {
-        if (_buildGhost is not { } ghost || Document.TryGetObject(ghost.Wall) is not { } wall) return;
-        var frame = Matrix4x4.CreateFromQuaternion(ghost.Cut.Rotation) * Matrix4x4.CreateTranslation(ghost.Cut.Center) * wall.Transform.ViewMatrix;
-        D3DRenderer.AddBox(_renderer.OverlayLines, new(-ghost.Cut.HalfSize, ghost.Cut.HalfSize), frame, new(.35f, .85f, 1, .8f));
+        if (_buildGhost is not { Wall: { } into, Cut: { } hole } || Document.TryGetObject(into) is not { } wall) return;
+        var frame = Matrix4x4.CreateFromQuaternion(hole.Rotation) * Matrix4x4.CreateTranslation(hole.Center) * wall.Transform.ViewMatrix;
+        D3DRenderer.AddBox(_renderer.OverlayLines, new(-hole.HalfSize, hole.HalfSize), frame, new(.35f, .85f, 1, .8f));
     }
 }

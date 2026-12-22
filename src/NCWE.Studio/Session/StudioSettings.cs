@@ -63,6 +63,8 @@ internal sealed class StudioSettings
     public bool AlignPlaced { get; set; } = true;
     // Windows and doors being placed fit into the wall under the cursor and open it (StudioSession.Building).
     public bool FitWalls { get; set; } = true;
+    // What is being placed is shown under the cursor before the click, resting on what is there.
+    public bool PlacePreview { get; set; } = true;
     // Blender shortcuts: G, R and S move, turn and scale the selection with the mouse alone
     // (Edit ▸ Preferences). Null: not asked yet (the first G over a selected object asks).
     public bool? BlenderKeys { get; set; }

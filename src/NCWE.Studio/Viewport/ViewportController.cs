@@ -272,7 +272,7 @@ internal sealed partial class ViewportController : IDisposable
                 }
                 else if (Session.BuildArmed)
                 {
-                    // A window or a door on the cursor: it stands in the wall there, which shows its hole.
+                    // A piece on the cursor: it rests on what is there; a window or a door stands in its wall, which shows its hole.
                     _nextHover = now + .03;
                     if (!Session.UpdateBuild(hoverAt, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkMenu))) Session.UpdateHover(hoverAt, ViewportPixels);
                     else Session.UpdateHover(null, ViewportPixels);
@@ -1237,7 +1237,7 @@ internal sealed partial class ViewportController : IDisposable
             else Session.ResizeTerrainBrush(MathF.Exp(wheel / 120f * .12f));
             e.Handled = true; return;
         }
-        // A window or a door in a wall: the wheel sets its height (Shift: finely).
+        // A piece being placed: the wheel sets its height (Shift: finely).
         if (!IsLooking && Session.BuildWheel(wheel / 120f, NativeInput.IsVirtualKeyDown(NativeInput.VkShift))) { _nextHover = 0; e.Handled = true; return; }
         Wheel(wheel,
             e.KeyModifiers.HasFlag(Windows.System.VirtualKeyModifiers.Control) || NativeInput.IsVirtualKeyDown(NativeInput.VkControl));

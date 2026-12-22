@@ -266,7 +266,7 @@ internal sealed partial class Automation : IDisposable
             case "build":
             {
                 // Windows and doors on the cursor (StudioSession.Building): arm a mesh, or a door template with entity;
-                // then hover x, y; wheel notches; press R or T; click. Answers where the piece would go.
+                // then hover x, y; wheel notches; press R, T, Z or C; click. Answers where the piece would go.
                 if (c.TryGetProperty("arm", out var armed))
                 {
                     var path = armed.GetString()!; bool entity = c.TryGetProperty("entity", out var isEntity) && isEntity.GetBoolean();
@@ -274,13 +274,15 @@ internal sealed partial class Automation : IDisposable
                     _window.PlaceFromLibrary(chosen, entity, "default", false);
                 }
                 if (c.TryGetProperty("fit", out var fit)) _window.SetFitWalls(fit.GetBoolean());
-                if (c.TryGetProperty("press", out var key)) { if (key.GetString() == "R") s.FlipBuild(); else s.NextBuildKind(); }
+                if (c.TryGetProperty("preview", out var preview)) _window.SetPlacePreview(preview.GetBoolean());
+                if (c.TryGetProperty("press", out var key)) { switch (key.GetString()) { case "R": s.FlipBuild(); break; case "Z": s.TurnBuild(45); break; case "C": s.TurnBuild(-45); break; default: s.NextBuildKind(); break; } v.HoverNow(); }
                 if (c.TryGetProperty("x", out _)) v.SimulatePointer(new(F("x"), F("y")));
                 if (c.TryGetProperty("leave", out _)) v.SimulatePointer(null);
                 if (c.TryGetProperty("notches", out _)) { s.BuildWheel(F("notches"), c.TryGetProperty("fine", out var fine) && fine.GetBoolean()); v.HoverNow(); }
                 await Task.Delay(Int(c, "wait_ms", 400));
-                string? made = null;
-                if (c.TryGetProperty("click", out _) && s.UpdateBuild(v.PointerPixels, v.ViewportPixels, false)) made = s.PlaceBuild();
+                string? made = null; bool free = c.TryGetProperty("free", out var isFree) && isFree.GetBoolean();
+                if (free) s.UpdateBuild(v.PointerPixels, v.ViewportPixels, true);
+                if (c.TryGetProperty("click", out _) && s.UpdateBuild(v.PointerPixels, v.ViewportPixels, free)) made = s.PlaceBuild();
                 return new { ok = s.Error.Length == 0, error = s.Error, status = s.Status, made, build = s.BuildState, viewport = new[] { v.ViewportPixels.X, v.ViewportPixels.Y } };
             }
             case "preferences":
