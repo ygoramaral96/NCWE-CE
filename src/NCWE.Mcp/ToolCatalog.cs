@@ -240,6 +240,8 @@ internal sealed partial class ToolCatalog
                 if (!a.ContainsKey("timeout_ms")) a["timeout_ms"] = 45000;
                 return await Image("api.screenshot", a, ct);
             }, readOnly: true);
+        Add("construction_view", "Construction view", "Shows one storey open from above: its ceiling, what is over it and the walls between the camera and what it looks at are left out of the view, of screenshots and of picking (the project and the export do not change). on:true takes the storey the view is centred on, or the one at floor_z; storey steps up (1) or down (-1); cut_lift moves the height of the cut, metres. Turn it off (on:false) when done.",
+            """{"type":"object","properties":{"on":{"type":"boolean"},"floor_z":{"type":"number"},"storey":{"type":"integer"},"cut_lift":{"type":"number"},"hide_front_walls":{"type":"boolean"}}}""", Forward("api.construction", Slow));
         Add("wait_for_streaming", "Wait for streaming", "Waits until the sectors and meshes around the camera are loaded.",
             """{"type":"object","properties":{"timeout_ms":{"type":"integer"}}}""", Forward("api.wait", Slow), readOnly: true, idempotent: true);
         Add("pick_screen_point", "What is at a pixel", "Tells which object (and which 3D point) is under a pixel of the last screenshot, as the view draws it (with game_faces, the culled back of a one-sided wall is seen through).",

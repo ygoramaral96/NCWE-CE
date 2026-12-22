@@ -366,6 +366,7 @@ internal sealed partial class StudioSession : IDisposable
             }
         }
         LineUpPending();
+        UpdateConstruction();
         UpdateHold(now);
         AutoPreflight(now);
         UpdateRoadAssets(now);
@@ -1284,7 +1285,8 @@ internal sealed partial class StudioSession : IDisposable
             if (through && LightGradient.IsMesh(item.MeshHash)) return null;
             if (!_assets.TryGetValue(item.MeshHash, out var mesh) || mesh.SourceHash != item.MeshFingerprint) return null;
             exact++;
-            return ScenePicking.Intersect(ray, mesh, item.RelativeModel, item.LodMask, fronts);
+            return _cut is { } storey ? storey.Through(ray, frame.Origin, r => ScenePicking.Intersect(r, mesh, item.RelativeModel, item.LodMask, fronts))
+                : ScenePicking.Intersect(ray, mesh, item.RelativeModel, item.LodMask, fronts);
         });
         FrameProfile.Record("pick.exact", watch.Elapsed.TotalMilliseconds); FrameProfile.Record("pick.tests", exact);
         // What the draw distance cuts away is not under the pointer either.
@@ -1301,7 +1303,8 @@ internal sealed partial class StudioSession : IDisposable
             var world = new Ray3(ray.Origin + frame.Origin, ray.Direction);
             // Not onto what the draw distance hides.
             float reach = _renderer.DrawDistance > 0 ? MathF.Min(400, _renderer.DrawDistance) : 400;
-            if (Grid.Raycast(world, reach, frontOnly: PickFronts) is { } hit) return Coordinates.ViewToGame(world.Origin + world.Direction * hit);
+            if (Grid.Raycast(world, reach, frontOnly: PickFronts, cut: _cut) is { } hit) return OnStorey(Coordinates.ViewToGame(world.Origin + world.Direction * hit), pixel, viewport);
+            if (OnStorey(new(0, 0, float.NegativeInfinity), pixel, viewport) is var level && float.IsFinite(level.Z)) return level;
         }
         return Coordinates.ViewToGame(Camera.Eye + Camera.Forward * 8);
     }

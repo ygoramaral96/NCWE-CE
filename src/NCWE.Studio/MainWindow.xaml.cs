@@ -425,6 +425,13 @@ public sealed partial class MainWindow : Window
             if (fine || !e.KeyStatus.WasKeyDown) { v.Session.TurnBuild((e.Key == VirtualKey.Z ? 1 : -1) * (fine ? 5 : 45)); v.HoverNow(); }
             e.Handled = true; return;
         }
+        // The construction view's storeys (StudioSession.Construction); Shift: the height of the cut.
+        if (!alt && v.Session.Constructing && e.Key is VirtualKey.PageUp or VirtualKey.PageDown)
+        {
+            int by = e.Key == VirtualKey.PageUp ? 1 : -1;
+            if (NativeInput.IsVirtualKeyDown(NativeInput.VkShift)) v.Session.LiftCut(by * .1f); else if (!e.KeyStatus.WasKeyDown) v.Session.StepStorey(by);
+            e.Handled = true; return;
+        }
         // Blender shortcuts (MainWindow.Preferences): G, R and S on the selection, before the keys' usual actions.
         if (!alt && OnBlenderKey(e.Key, e.KeyStatus.WasKeyDown)) { e.Handled = true; return; }
         if (ActionFor(e.Key) == "Radial") { if (e.KeyStatus.WasKeyDown || OnRadialKey(e.Key)) e.Handled = true; return; }
@@ -479,6 +486,7 @@ public sealed partial class MainWindow : Window
                 else v.Session.Select(null);
                 break;
             case "Hide": if (alt) v.Session.RevealAll(); else if (shift) v.Session.ToggleIsolation(); else v.Session.HideSelected(); break;
+            case "Construction": if (e.KeyStatus.WasKeyDown) break; if (alt) v.Session.ToggleFrontWalls(); else v.Session.ToggleConstruction(); break;
             case "Lock": if (alt) v.Session.UnlockAll(); else v.Session.ToggleLockSelected(); break;
             case "ToggleWalk": SetNavigation(v.Navigation == NavigationMode.Fly ? NavigationMode.Walk : NavigationMode.Fly); break;
             // Movement keys are polled by the viewport; keep them from moving focus or scrolling.

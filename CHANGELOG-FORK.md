@@ -4,6 +4,20 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — Vista de construção: um andar por vez, aberto por cima
+
+- **Novo:** a tecla **B** (ou World ▸ Vista de construção) mostra só um andar: somem o teto, tudo o que está acima e as paredes entre a
+  câmera e o lugar que você olha. O contorno das paredes escondidas fica no chão. Portas, janelas e quadros somem com a parede deles.
+- **Controles:** Page Up e Page Down = andar de cima, andar de baixo · Shift + Page Up/Down = altura do corte (10 cm) · Alt+B = paredes da
+  frente escondidas ou à mostra · B de novo (ou Alt+H) = sair. Há também uma barra com botões no topo do Outliner.
+- O clique, a peça no cursor e o desenho de cômodos atravessam o que foi cortado. O que está selecionado não some com as paredes da frente.
+- Vale para o projeto e para o mundo do jogo, num raio de 45 m do lugar olhado. Prédio feito de uma malha só é cortado na altura do andar.
+- É só uma forma de ver: nada muda no projeto nem no export.
+- **MCP:** ferramenta nova `construction_view` (`on`, `floor_z`, `storey`, `cut_lift`, `hide_front_walls`); vale também para os screenshots.
+- **Limites:** os andares são achados pelas paredes em pé (2,3 m ou mais); um móvel dessa altura e fino conta como parede. Dentro do
+  andar, com a câmera na altura de uma pessoa, as paredes da frente não somem.
+- A primeira abertura desta versão recompila os gráficos e demora alguns minutos.
+
 ## 2026-12-22 — Desenhar paredes e cômodos arrastando no chão
 
 - **Novo:** com um módulo de parede da biblioteca no cursor (nome com `wall` e `_l300`, por exemplo), **arrastar com o botão esquerdo no chão**

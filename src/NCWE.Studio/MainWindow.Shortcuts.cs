@@ -42,11 +42,14 @@ public sealed partial class MainWindow
                 new("\uE70F", Loc.T("Mesh edit: delete the selected faces"), Loc.T("Delete")),
                 new("\uE70F", Loc.T("Mesh edit: cancel, then leave the mode"), "Esc")
             ]),
-            new(Loc.T("Selection"), "", ["Focus", "Deselect", "Delete", "Drop", "Hide", "Lock", "Finish", "Isolate", "MoveToFolder"],
+            new(Loc.T("Selection"), "", ["Focus", "Deselect", "Delete", "Drop", "Hide", "Lock", "Finish", "Isolate", "MoveToFolder", "Construction"],
             [
                 new("", Loc.T("Rename in the outliner"), "F2"),
                 new("", Loc.T("Isolate selection (on / off)"), shift, "+", KeyText(_settings.KeyFor("Hide"))),
                 new("", Loc.T("Show everything"), alt, "+", KeyText(_settings.KeyFor("Hide"))),
+                new("", Loc.T("Construction view: storey above, below"), "PgUp", "/", "PgDn"),
+                new("", Loc.T("Construction view: height of the cut"), shift, "+", "PgUp", "/", "PgDn"),
+                new("", Loc.T("Construction view: walls in front, hidden or shown"), alt, "+", KeyText(_settings.KeyFor("Construction"))),
                 new("", Loc.T("Unlock everything"), alt, "+", KeyText(_settings.KeyFor("Lock"))),
                 new("", Loc.T("Add to the selection"), ctrl, "+", Loc.T("Left click")),
                 new("", Loc.T("Select the decal under the cursor (the Elements tool does too)"), alt, "+", Loc.T("Left click")),

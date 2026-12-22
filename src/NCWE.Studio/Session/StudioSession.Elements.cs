@@ -56,6 +56,7 @@ internal sealed partial class StudioSession
         if (ArmedElement is not { } stamp) return null;
         // A decal lies on the surface clicked, whichever way it faces (a wall, a ceiling).
         var surface = stamp.Properties.Kind == ElementKind.Decal ? SurfaceUnder(pixel, viewport) : null;
+        if (surface is { } under && OnStorey(under.Point, pixel, viewport) != under.Point) surface = null;
         var id = surface is { } on ? AddElementAt(stamp, on.Point, on.Normal) : AddElementAt(stamp, PlacementPoint(pixel, viewport));
         if (id is not null) Status = Loc.F("{0} placed. Click again for another, Esc to stop.", stamp.Name);
         return id;
@@ -108,7 +109,7 @@ internal sealed partial class StudioSession
             // What is drawn there first: a decal paints the surface seen, and a distant stand-in of
             // the building (loaded but hidden this close) may stand a metre in front of its real wall.
             if (NearestDrawn(ray, frame, accept) is { } drawn) return (world.Origin + world.Direction * drawn.Distance, drawn.Distance);
-            return Grid.Raycast(world, 400, frontOnly: PickFronts) is { } hit ? (world.Origin + world.Direction * hit, hit) : null;
+            return Grid.Raycast(world, 400, frontOnly: PickFronts, cut: _cut) is { } hit ? (world.Origin + world.Direction * hit, hit) : null;
         }
         if (Cast(pixel) is not { } p || Cast(pixel + new Vector2(3, 0)) is not { } a || Cast(pixel + new Vector2(0, 3)) is not { } b) return null;
         // A neighbour on another surface (across an edge, far behind) says nothing of this one.
@@ -191,6 +192,7 @@ internal sealed partial class StudioSession
             if (element.Properties.Kind == ElementKind.Occluder) continue;   // occluders: wireframes (occlusion layer)
             if (!IsShown(element.Id)) continue;
             bool selected = _selectionSet.Contains(element.Id);
+            if (!selected && CutAway(element.Transform.Position)) continue;
             if (!shown && !selected && !(NifMode && element.Properties.Kind == ElementKind.NativeInteraction)) continue;
             var at = selected && _previews is not null && _previews.TryGetValue(element.Id, out var moved) ? moved : element.Transform;
             // An interior zone shows its icon at the middle of its box, not on its floor.

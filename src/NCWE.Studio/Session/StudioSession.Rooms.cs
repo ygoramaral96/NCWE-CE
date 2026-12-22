@@ -142,6 +142,7 @@ internal sealed partial class StudioSession
         var surface = SurfaceUnder(pixel, viewport, NotBuilding);
         var point = surface?.Point ?? PlacementPoint(pixel, viewport);
         if (surface is { } on && on.Normal.Z < .35f && GroundBelow(point + on.Normal * .05f, 0, 40, new HashSet<string>(StringComparer.Ordinal) { BuildGhostId }) is { } ground) point.Z = ground.Z;
+        point = OnStorey(point, pixel, viewport);
         float yaw = _buildTurn; bool joined = false; float nearest = float.PositiveInfinity; var start = point;
         // Beside a wall of the project: on its grid, at its height, so that rooms join. Looked for where the
         // cursor is on that wall's own level: on a slope the ground under the cursor is somewhere else.

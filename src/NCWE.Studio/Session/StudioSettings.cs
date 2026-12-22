@@ -67,6 +67,8 @@ internal sealed class StudioSettings
     public bool PlacePreview { get; set; } = true;
     // A room drawn with a kit's wall gets: 0 nothing more, 1 a floor, 2 a floor and a ceiling (StudioSession.Rooms).
     public int DrawSurfaces { get; set; } = 1;
+    // The construction view leaves out the walls in front of what is looked at (StudioSession.Construction).
+    public bool CutFrontWalls { get; set; } = true;
     // Blender shortcuts: G, R and S move, turn and scale the selection with the mouse alone
     // (Edit ▸ Preferences). Null: not asked yet (the first G over a selected object asks).
     public bool? BlenderKeys { get; set; }
@@ -137,7 +139,8 @@ internal sealed class StudioSettings
         ("Deselect", "Deselect / cancel", "Escape"), ("Finish", "Finish drawing a road", "Enter"),
         ("Hide", "Hide selection (Shift: isolate it, Alt: show everything)", "H"), ("Lock", "Lock / unlock selection (Alt: unlock everything)", "L"),
         ("Radial", "Radial menu of shortcuts (hold it over the 3D view)", ShortcutKeys.Radial()), ("MeshEdit", "Edit the selected mesh (openings, vertices, faces, UVs)", "Tab"),
-        ("MoveToFolder", "Move the selection to a folder", "M"), ("Isolate", "Isolate selection (on / off)", "None")
+        ("MoveToFolder", "Move the selection to a folder", "M"), ("Isolate", "Isolate selection (on / off)", "None"),
+        ("Construction", "Construction view: one storey, open from above (on / off)", "B")
     ];
 
     public string KeyFor(string action) => Shortcuts.TryGetValue(action, out var key) ? key : DefaultShortcuts.First(d => d.Action == action).Key;
