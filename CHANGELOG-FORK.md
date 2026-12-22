@@ -77,6 +77,12 @@ deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no
 - **Limites (versão mínima):** dois passos de desfazer (recorte e peça), sem vínculo: mover ou apagar a peça depois não mexe
   no recorte. O vínculo vivo fica para a versão completa.
 
+## 2026-12-20 — Changelog em ordem
+
+- **Corrigido:** a seção da sincronização com o Open2077 (`f97a07b`) estava no meio deste arquivo, e o Release da Build 50 saiu
+  com as notas de "MCP: vistoria do projeto e volumes do jogo". A seção voltou para logo abaixo da do export sem remendo.
+  Sem mudança no código: esta build é igual à 53.
+
 ## 2026-12-20 — Export sem remendo: oclusor das peças e céu das sondas
 
 - **Corrigido:** toda malha do projeto (peça nova, não cópia de nó do jogo) saía com `occluderType` Default, e cada parede virava
@@ -86,6 +92,20 @@ deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no
   ("Força do céu") e no MCP (`probe.sky_scale` no `add_elements`/`edit_element`; `get_objects` mostra). Lido das sondas do jogo.
 - Com o painel de luz e as clareiras de plantas, o export já grava o que o `remendo_luz_ncwe.py`, o `oclusor_pecas.py` e o
   `sonda.py` faziam depois. Provado no export de uma cópia da NetWatch lida pelo WolvenKit CLI (3.185 peças None, 10 sondas, 9 cápsulas).
+
+## 2026-12-20 — Sincronizado com o Open2077 (`f97a07b`)
+
+O Open2077 aceitou em 19/12 os PRs #2 a #7 (o #7 é o nosso: campos de luz e zonas de limpeza de plantas). Trazido o `main` deles.
+
+### Novo
+- Correção de colaboração: edições que se encontram sempre deixam um projeto que dá para salvar (`EditorDocument.Merge.cs`).
+- Integração dos PRs #5/#6/#7 do upstream: o painel de luz lê e grava `spotCapsule`, canais, GI e luz distante pelo `ElementProperties.Light`; `unit` ganha Lux; as áreas de folhagem somam células editadas e caixas de clareira; caminhos de arquivo do MCP e do shell endurecidos.
+
+### Corrigido
+- Conflitos resolvidos pegando o texto do upstream (`Automation.Api.cs`, `TerrainExporter.cs`); a regra "tipo errado em `worldFoliage*` é fatal" agora é a do upstream, e a cópia nossa saiu.
+
+### Provado
+- Build Release 0 erros; provas de clareira (27/27) e de luz (tudo OK); testes do repo PASS.
 
 ## 2026-12-18 — MCP: vistoria do projeto e volumes do jogo
 
@@ -165,20 +185,6 @@ Tudo o que o `remendo_luz_ncwe.py` do `ncwe-interiores` fazia depois do export a
   `destructible: true` (+ `destructible_like`); `get_objects` mostra `physics`.
 - **Corrigido:** a verificação do export comparava `InstanceOffsets` por referência (falhava em nó com instâncias).
 - Sem caixa de colisão nesses props: a forma física vem da própria mesh.
-
-## 2026-12-20 — Sincronizado com o Open2077 (`f97a07b`)
-
-O Open2077 aceitou em 19/12 os PRs #2 a #7 (o #7 é o nosso: campos de luz e zonas de limpeza de plantas). Trazido o `main` deles.
-
-### Novo
-- Correção de colaboração: edições que se encontram sempre deixam um projeto que dá para salvar (`EditorDocument.Merge.cs`).
-- Integração dos PRs #5/#6/#7 do upstream: o painel de luz lê e grava `spotCapsule`, canais, GI e luz distante pelo `ElementProperties.Light`; `unit` ganha Lux; as áreas de folhagem somam células editadas e caixas de clareira; caminhos de arquivo do MCP e do shell endurecidos.
-
-### Corrigido
-- Conflitos resolvidos pegando o texto do upstream (`Automation.Api.cs`, `TerrainExporter.cs`); a regra "tipo errado em `worldFoliage*` é fatal" agora é a do upstream, e a cópia nossa saiu.
-
-### Provado
-- Build Release 0 erros; provas de clareira (27/27) e de luz (tudo OK); testes do repo PASS.
 
 ## 2026-12-18 — PRs abertos do Open2077 (render do jogo, nuvem, restauração, plantas)
 
