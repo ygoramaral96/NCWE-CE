@@ -4592,5 +4592,14 @@
   "Simulation mask 1": "Máscara de simulação 1",
   "Simulation mask 2": "Máscara de simulação 2",
   "Query mask 1": "Máscara de consulta 1",
-  "Query mask 2": "Máscara de consulta 2"
+  "Query mask 2": "Máscara de consulta 2",
+  "Open the wall here": "Abrir a parede aqui",
+  "Open the wall": "Abrir a parede",
+  "Detach from its opening": "Soltar do recorte",
+  "Move to another wall": "Mover para outra parede",
+  "Select a window or a door first.": "Selecione uma janela ou porta primeiro.",
+  "The selection is still loading: try again.": "A seleção ainda está carregando: tente de novo.",
+  "No wall found where the selection stands: move it into the wall first.": "Nenhuma parede onde a seleção está: encoste-a na parede primeiro.",
+  "Wall opened for {0}: the opening follows it.": "Parede aberta para {0}: o recorte acompanha a peça.",
+  "The opening stays where it is.": "O recorte fica onde está."
 }

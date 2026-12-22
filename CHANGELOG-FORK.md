@@ -4,6 +4,36 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-21 — O recorte da parede acompanha a janela ou a porta
+
+- **Novo:** o recorte pertence à peça. Mover, girar ou redimensionar a janela leva o recorte junto; apagar a janela faz a parede
+  voltar ao que era; arrastar a janela para outra parede fecha a primeira e abre a segunda. Tudo no mesmo passo de desfazer.
+- **Novo:** na tela, botão direito numa janela ou porta encostada na parede ▸ **Abrir a parede aqui**. Vale também para várias peças
+  selecionadas ou um grupo ligado (janela feita de módulos): sai um recorte só, do tamanho do conjunto. **Soltar do recorte** desfaz o
+  vínculo e deixa o buraco onde está. No MCP: `open_wall {ids}`.
+- **Mudou:** `place_in_wall` usa o mesmo vínculo e virou um passo só de desfazer (eram dois). O id da parede a usar depois vem na
+  resposta (parede do jogo vira cópia do projeto), com aviso quando o corte não pegou na malha.
+- **Corrigido:** prefab e copiar/colar perdiam a edição da malha: uma parede recortada colada voltava inteira. Agora a cópia leva
+  o recorte, e parede e janela copiadas juntas continuam par.
+- **Corrigido:** as malhas de cruzamento de rua saíam no export com oclusor Default; agora None, como as outras malhas do projeto.
+- **Limites:** o recorte só se atualiza quando a peça é solta, não durante o arrasto. Se a parede recebeu depois edições face a face
+  (apagar, extrudar, UV), o recorte fica onde está, porque mudar o corte trocaria as faces de número. O `.ncwe` abre num Studio
+  sem esta versão com o buraco no lugar, mas salvar nele apaga o vínculo.
+- **Provado:** 18 testes novos do repo (`tests/NCWE.Tests`) e 14 conferências num Studio do build com projeto novo: normal e chão automáticos,
+  mover na parede, trocar de parede, duplicar, prefab, abrir a parede aqui, apagar, desfazer e porta. Não testado no jogo.
+
+## 2026-12-20 — `place_in_wall`: janela ou porta na parede numa chamada (versão mínima)
+
+- **Novo:** comando MCP `place_in_wall {wall, point, kind: "window"|"door", asset | id, sill?, gap?, depth?, normal?, ground_z?, flip?}`.
+  Mede a caixa da peça, acha a normal de fora da parede no ponto (a face em pé mais perto, virada para a câmera, ou a `normal`
+  dada), mede o chão com o raio do `ground_height` à frente da parede, recorta a parede (largura e altura da peça + folga de
+  3 cm; porta começa no chão; janela no peitoril, padrão 0,9 m) com o mesmo código do `edit_mesh cut_opening` e põe a peça
+  no plano da parede, com o lado fino ao longo da normal. `id` em vez de `asset` move um objeto já posto. Devolve normal, chão,
+  tamanho/posição da peça e o recorte (centro, tamanho, base).
+- **Provado:** cópia da NetWatch no Studio do build (canal próprio): janela e porta numa parede de kit; caixa da peça centrada no ponto, dentro do recorte com 3 cm de folga (janela 12,927-14,327 no recorte 12,897-14,357; porta 12,027-14,658 no 12,027-14,688); normal e chão automáticos conferidos; export archivexl ok.
+- **Limites (versão mínima):** dois passos de desfazer (recorte e peça), sem vínculo: mover ou apagar a peça depois não mexe
+  no recorte. O vínculo vivo fica para a versão completa.
+
 ## 2026-12-20 — Changelog em ordem
 
 - **Corrigido:** a seção da sincronização com o Open2077 (`f97a07b`) estava no meio deste arquivo, e o Release da Build 50 saiu

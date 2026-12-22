@@ -175,6 +175,14 @@ internal sealed partial class Automation
 
             // --- Building ------------------------------------------------------------------------------
             case "api.place": return await Place(s, c);
+            case "api.place_in_wall": return await PlaceInWall(s, v, c);
+            case "api.open_wall":
+            {
+                // As "Open the wall here" on the selection: the pieces stay, the wall they stand in opens.
+                var pieces = Ids(c); s.SelectMany(pieces, recordHistory: false);
+                if (!s.OpenWallForSelection()) return new { ok = false, error = s.Error };
+                return new { ok = true, openings = s.Document.OpeningsOf(pieces).Select(o => new { wall = o.Wall, piece = o.Piece }).ToArray() };
+            }
             case "api.elements.add": return AddElements(s, c);
             case "api.elements.edit":
             {

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.Collections.Immutable;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using NCWE.Core;
+using NCWE.Core.MeshEditing;
 using NCWE.Mcp;
 
 static void Check(bool condition, string scenario)
@@ -89,6 +91,82 @@ Check(oldProbe.SkyScale == 1 && oldProbe.HideSkyColor, "probe without sky scale 
 Check(System.Text.Json.JsonSerializer.Deserialize<ReflectionProbeSettings>(System.Text.Json.JsonSerializer.Serialize(oldProbe with { SkyScale = 0 }))!.SkyScale == 0, "probe sky scale round trip");
 try { _ = (oldProbe with { SkyScale = -1 }).Validated(); Check(false, "negative sky scale refused"); }
 catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
+
+// An opening belongs to its window: it follows the window, closes with it, and is copied with it.
+{
+    var wallAt = new PlacementTransform(new(-2210.5f, 1840.25f, 12), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, .7f), new(1, 1, 1.5f));
+    var windowAt = new PlacementTransform(wallAt.Position + new Vector3(0, 0, 1), wallAt.Rotation, Vector3.One);
+    AuthoredPlacement New(string id, ulong mesh, PlacementTransform at) => new(id, id, new(mesh, $@"base\{mesh}.mesh"), at);
+    var house = new EditorDocument(ProjectData.Create("Openings"));
+    house.AddBatch([New("a:wall", 7, wallAt), New("a:other", 7, wallAt with { Position = wallAt.Position + new Vector3(30, 0, 0) })], [], [], "Walls");
+    ImmutableArray<MeshEditOp> Ops(string id) => house.Project.Changes.Added[id].MeshEdit?.Ops ?? [];
+    CutBoxOp Cut(string id) => Ops(id).OfType<CutBoxOp>().Single();
+    // The opening's centre in the world (game axes).
+    Vector3 Where(string id) => Coordinates.ViewToGame(Vector3.Transform(Cut(id).Center, house.Project.Changes.Added[id].Transform.ViewMatrix));
+    bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < .002f;
+    Matrix4x4.Invert(wallAt.ViewMatrix, out var toWall);
+    var local = Vector3.Transform(Coordinates.GameToView(windowAt.Position), toWall);
+    var box = new CutBoxOp(local, Quaternion.Identity, new(.6f, .5f, .3f));
+
+    house.PlaceInWall("a:wall", New("a:window", 9, windowAt), null, windowAt, box, "Place window");
+    Check(house.WallOf("a:window") == "a:wall" && OpeningLink.Same(Cut("a:wall"), box, 1e-4f) && Near(Where("a:wall"), windowAt.Position), "opening made for a window");
+    house.Undo();
+    Check(!house.Project.Changes.Added.ContainsKey("a:window") && house.Project.Changes.Added["a:wall"].MeshEdit is null, "window and opening are one undo step");
+    house.Redo();
+
+    var kept = Cut("a:wall");
+    house.RenameObject("a:window", "Window 1");
+    Check(ReferenceEquals(Cut("a:wall"), kept), "an unrelated edit leaves the opening alone");
+    var slid = windowAt with { Position = windowAt.Position + new Vector3(.4f, .3f, .2f) };
+    house.Transform("a:window", slid);
+    Check(Near(Where("a:wall"), slid.Position), "opening follows the window");
+    house.Transform("a:window", slid with { Scale = new(2, 1, 1) });
+    Check(MathF.Abs(Cut("a:wall").HalfSize.X - 1.2f) < 1e-3f && MathF.Abs(Cut("a:wall").HalfSize.Y - .5f) < 1e-3f, "opening is resized with the window");
+    house.Undo(); house.Undo();
+    Check(Near(Where("a:wall"), windowAt.Position), "undo brings the opening back");
+
+    var step = new Vector3(5, -3, 0);
+    kept = Cut("a:wall");
+    house.TransformMany(new Dictionary<string, PlacementTransform> { ["a:wall"] = wallAt with { Position = wallAt.Position + step }, ["a:window"] = windowAt with { Position = windowAt.Position + step } });
+    Check(ReferenceEquals(Cut("a:wall"), kept), "wall and window moved together keep the same cut");
+    house.Undo();
+
+    var copies = house.DuplicateMany(["a:wall", "a:window"]);
+    Check(house.WallOf(copies[1]) == copies[0] && house.WallOf("a:window") == "a:wall", "copied wall opens for the copied window");
+    house.Transform("a:window", slid);
+    Check(Near(Where("a:wall"), slid.Position) && Near(Where(copies[0]), windowAt.Position), "each window moves its own opening");
+    house.Undo(); house.Undo();
+    var alone = house.DuplicateMany(["a:wall"]).Single();
+    Check(Ops(alone).Single() is CutBoxOp { Link: null } && house.WallOf("a:window") == "a:wall", "a wall copied alone keeps a plain opening");
+    house.Undo();
+
+    var file = System.Text.Json.JsonSerializer.Deserialize<ProjectData>(System.Text.Json.JsonSerializer.Serialize(house.Project, ProjectStorage.JsonOptions), ProjectStorage.JsonOptions)!;
+    EditorDocument.ValidateProject(file);
+    Check(file.Changes.Added["a:wall"].MeshEdit!.Ops.Single() is CutBoxOp { Link.Piece: "a:window" }, "link is kept in the project file");
+    var edit = house.Project.Changes.Added["a:wall"].MeshEdit!;
+    Check(MeshEdits.Signature(edit) == MeshEdits.Signature(edit with { Ops = [Cut("a:wall") with { Link = null }] })
+        && !System.Text.Json.JsonSerializer.Serialize<MeshEditOp>(box, ProjectStorage.JsonOptions).Contains("Link"), "link changes neither the cooked mesh's name nor older projects");
+
+    var there = windowAt with { Position = windowAt.Position + new Vector3(30, 0, 0) };
+    house.PlaceInWall("a:other", null, "a:window", there, box, "Move window");
+    Check(Ops("a:wall").IsEmpty && house.WallOf("a:window") == "a:other", "a window moved to another wall closes the first");
+    house.Undo();
+
+    house.Delete("a:window");
+    Check(Ops("a:wall").IsEmpty, "deleting the window closes the wall");
+    house.Undo();
+    Check(Ops("a:wall").Length == 1, "undo opens it again");
+
+    // Faces named by number after the cut would point elsewhere if it moved.
+    house.EditMesh("a:wall", [new DeleteFacesOp([new(0, [0])])]);
+    kept = Cut("a:wall");
+    house.Transform("a:window", slid);
+    Check(ReferenceEquals(Cut("a:wall"), kept), "an opening under later face edits stays");
+    house.Delete("a:window");
+    Check(Cut("a:wall").Link is null, "and becomes a plain opening when its window goes");
+    house.Undo(); house.Undo(); house.Undo();
+    Check(house.UnlinkOpening("a:window") && house.WallOf("a:window") is null && Ops("a:wall").Length == 1, "unlink keeps the opening");
+}
 
 sealed class RecordingStudio : IStudio
 {
