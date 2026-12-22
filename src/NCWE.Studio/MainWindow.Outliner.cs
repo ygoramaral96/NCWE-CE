@@ -679,6 +679,7 @@ public sealed partial class MainWindow
         if (editable && ids.Any(id => s.Document.TryGetObject(id) is { Deleted: false, IsCollision: false } o && (o.Mesh is not null || o.Element is not null || o.Original?.Entity is not null)))
             menu.Items.Add(Item(Loc.T("Open the wall here"), "\uE8A7", () => s.OpenWallForSelection()));
         if (s.HasOpening(ids)) menu.Items.Add(Item(Loc.T("Detach from its opening"), "\uE7A7", () => s.UnlinkOpenings(ids)));
+        if (!row.IsGroup && s.CatalogPieces(ids).Count > 0) menu.Items.Add(CatalogMenu(s, ids));
         // Save as prefab, and the linked group entries.
         return LinkedGroups.ObjectMenu(menu, s);
     }

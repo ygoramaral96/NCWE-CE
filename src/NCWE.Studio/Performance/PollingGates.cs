@@ -368,7 +368,9 @@ internal static class PollingGates
 	{
 		foreach (string name in path.Split('.'))
 		{
-			on = Expression.PropertyOrField(on, name);
+			Expression next = Expression.PropertyOrField(on, name);
+			// Nothing there yet (no room being drawn): its members count as empty.
+			on = on is MemberExpression && !on.Type.IsValueType ? Expression.Condition(Expression.ReferenceEqual(on, Expression.Constant(null)), Expression.Default(next.Type), next) : next;
 		}
 		return on;
 	}

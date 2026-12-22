@@ -30,6 +30,14 @@ internal sealed partial class StudioSession
         set { if (ReferenceEquals(_armedMesh, value)) return; _armedMesh = value; SyncBuildPiece(); if (!BuildArmed) ClearBuild(); }
     }
     private ArchiveResource? _armedMesh;
+    // The appearance it is placed with (set before the mesh).
+    public string ArmedLook { get => _armedLook; set { if (value.Length == 0) value = "default"; if (_armedLook == value) return; _armedLook = value; _buildWanted = true; ClearBuild(); } }
+    private string _armedLook = "default";
+    // A mesh in the appearance asked for, or as it comes when it has no such one.
+    private MeshReference Worn(ulong hash, string path, string look) => look is "" or "default" || Index?.MeshAppearances(hash).Contains(look, StringComparer.Ordinal) != true ? new(hash, path) : new(hash, path, look);
+
+    // For a piece whose name does not say what it is, but the user does.
+    public void SetBuildAs(WallPieceKind? kind) { if (BuildArmed && _buildKind != kind) SetBuildKind(kind); }
 
     private string? _buildPath;
     private WallPieceKind? _buildKind;
@@ -132,7 +140,7 @@ internal sealed partial class StudioSession
     // The piece as an object of the scene (not in the project).
     private ScenePlacement? BuildPiece(PlacementTransform at)
     {
-        if (_armedMesh is { } mesh) return new(BuildGhostId, "", new(mesh.Hash, mesh.Path), at, null, false, false, null);
+        if (_armedMesh is { } mesh) return new(BuildGhostId, "", Worn(mesh.Hash, mesh.Path, _armedLook), at, null, false, false, null);
         return BuildStamp is { } stamp ? new(BuildGhostId, "", null, at, null, false, false, null) { Element = new(BuildGhostId, stamp.Name, Resolved(stamp).Properties, at) } : null;
     }
 
@@ -359,7 +367,7 @@ internal sealed partial class StudioSession
         if (_armedMesh is { } resource)
         {
             name = CustomMeshes.ByHash(resource.Hash)?.Name ?? Path.GetFileNameWithoutExtension(resource.Path);
-            if (!Apply(() => id = Document.Add(new(resource.Hash, resource.Path), at, CustomMeshes.ByHash(resource.Hash)?.Name))) return null;
+            if (!Apply(() => id = Document.Add(Worn(resource.Hash, resource.Path, _armedLook), at, CustomMeshes.ByHash(resource.Hash)?.Name))) return null;
         }
         else
         {

@@ -200,6 +200,8 @@ internal sealed partial class Automation
             // --- Building ------------------------------------------------------------------------------
             case "api.place": return await Place(s, c);
             case "api.place_in_wall": return await PlaceInWall(s, v, c);
+            case "api.build_catalog":
+                return _window.BuildCatalogApi(s, Str(c, "action") ?? "list", Str(c, "category"), [.. Ids(c, "ids")], Str(c, "asset"), Str(c, "appearance"), Str(c, "name"), Str(c, "query"), Int(c, "limit", 60));
             case "api.open_wall":
             {
                 // As "Open the wall here" on the selection: the pieces stay, the wall they stand in opens.

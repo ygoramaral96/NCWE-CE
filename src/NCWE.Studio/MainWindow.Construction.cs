@@ -94,11 +94,13 @@ public sealed partial class MainWindow
         s.SetPullArmed(false);
         if (kind == "Doors") ShowAddCategory("Door");
         else if (kind is "Walls" or "Floors" or "Ceilings") ShowKitCatalog(kind);
+        else if (kind == "Windows") ShowKitCatalog("Window");
+        else if (kind != "Furniture") ShowKitCatalog(kind);
         else
         {
             ShowAddCategory("Props");
-            PropCategoryFilter.SelectedItem = kind == "Furniture" ? "Furniture" : "Architecture";
-            AddSearch.Text = kind == "Windows" ? "window frame" : "";
+            PropCategoryFilter.SelectedItem = "Furniture";
+            AddSearch.Text = "";
         }
         // The wall used last is on the cursor at once; another card changes the look.
         if (kind is "Walls" or "Floors" or "Ceilings" && !s.DrawsWalls) ArmLastWall(s);

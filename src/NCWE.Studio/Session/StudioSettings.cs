@@ -75,6 +75,10 @@ internal sealed class StudioSettings
     // The look of its floors and ceilings (a mesh of it, chosen in the catalog); empty: what goes with the wall.
     public string DrawFloor { get; set; } = "";
     public string DrawCeiling { get; set; } = "";
+    // The colour of each (an appearance of the mesh); empty: its first.
+    public string DrawKitLook { get; set; } = "";
+    public string DrawFloorLook { get; set; } = "";
+    public string DrawCeilingLook { get; set; } = "";
     // How the construction mode shows the walls (StudioSession.Construction).
     public WallView ConstructionWalls { get; set; } = WallView.Front;
     // Blender shortcuts: G, R and S move, turn and scale the selection with the mouse alone

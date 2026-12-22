@@ -166,7 +166,7 @@ public static class RoomPlan
     // The tiles that fill the room at a height, the largest first; none when the kit has no way to fill
     // it. A room that is not whole metres long stretches them a little, and a kit without a tile of one
     // metre has its smallest one squeezed where nothing else fits.
-    public static IReadOnlyList<Piece> Fill(Plan plan, IReadOnlyList<Tile> tiles, float height)
+    public static IReadOnlyList<Piece> Fill(Plan plan, IReadOnlyList<Tile> tiles, float height, float largestCut = LargestCut)
     {
         int nx = Math.Max(1, (int)MathF.Round(plan.Width)), ny = Math.Max(1, (int)MathF.Round(plan.Depth));
         if (plan.Depth <= 0 || tiles.Count == 0) return [];
@@ -174,7 +174,7 @@ public static class RoomPlan
         if (!tiles.Any(t => t is { Length: 1, Width: 1 }))
         {
             var least = sizes.MinBy(s => s.Tile.Length * s.Tile.Width); var (l, w) = (least.Tile.Length, least.Tile.Width);
-            if (l * w > LargestCut) return [];
+            if (l * w > largestCut) return [];
             sizes.Add((least.Index, new(1, 1, least.Tile.StartX / l, least.Tile.StartY / w), 1f / l, 1f / w));
         }
         float sx = plan.Width / nx, sy = plan.Depth / ny;

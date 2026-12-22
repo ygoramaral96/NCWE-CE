@@ -265,6 +265,19 @@ catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
     Check(BuildCatalog.Measure(wallMesh, new(-3, 0, 0), new(0, .2f, 4)) is { Kind: BuildCatalog.Kind.Wall, Height: 4 } && BuildCatalog.Measure(wallMesh, new(-2, 0, 0), new(0, .2f, 4)) is null
         && BuildCatalog.Measure(@"a\x_wall_door_l300_a.mesh", new(-3, 0, 0), new(0, .2f, 4)) is null && BuildCatalog.Measure(@"a\x_floor_l300_w200_a.mesh", new(-3, -2, -.2f), new(0, 0, 0)) is { Length: 3, Width: 2 }, "a name that lies about the size, and a wall with a door, are left out");
     Check(BuildCatalog.Title("int_ent_industrial_a_wall_gf_h400_l300_a") == "Industrial A ground A (Entropism)" && BuildCatalog.Write(BuildCatalog.Read(BuildCatalog.Write(game[0].Pieces[0]))!) == BuildCatalog.Write(game[0].Pieces[0]), "looks have readable names");
+    // Kits that give the length after a w, or not at all; and what a wall of the catalog measures by name.
+    Check(BuildCatalog.Measure(@"a\wat_kab_building_a_wall_w200_h200_aa.mesh", new(0, 0, 0), new(2, .2f, 2)) is { Length: 2 } && BuildCatalog.Measure(@"a\room_a_wall_a.mesh", new(0, 0, 0), new(2.01f, .37f, 2.52f)) is { Length: 2 }
+        && BuildCatalog.Measure(@"a\room_a_wall_a.mesh", new(0, 0, 0), new(2.2f, .37f, 2.52f)) is null && BuildCatalog.Measure(@"a\a_wall_w300_a_hole.mesh", new(0, 0, 0), new(3, .25f, 3.8f)) is null, "walls whose names give the length another way");
+    Check(BuildCatalog.RunLength(wallMesh) == 300 && BuildCatalog.RunLength(@"a\x_wall_corner_l300_a.mesh") is null && game.Where(s => s.Kind == BuildCatalog.Kind.Wall).All(s => s.Pieces.All(p => BuildCatalog.RunLength(p.Path) is > 0)), "every wall of the catalog has a length to draw with");
+    Check(BuildCatalog.PartOf(@"base\environment\architecture\a\int_ent_staircase_handrail_left_a.mesh") == BuildCatalog.Part.Railing && BuildCatalog.PartOf(@"base\environment\architecture\a\garage_roof_window_ae.mesh") == BuildCatalog.Part.Window
+        && BuildCatalog.PartOf(@"base\environment\architecture\a\pillar_1m.mesh") == BuildCatalog.Part.Column && BuildCatalog.PartOf(@"base\environment\architecture\a\door_proxy.mesh") is null && BuildCatalog.PartOf(@"base\characters\door.mesh") is null, "pieces of a building by category");
+    // The user's own: a wall from its box, whatever its name.
+    const string mine = @"base\quests\some_panel.mesh";
+    Check(BuildCatalog.FromBox(BuildCatalog.Kind.Wall, mine, new(-1.2f, 0, 0), new(1.2f, .1f, 3)) is { Length: > 2.39f and < 2.41f } && BuildCatalog.FromBox(BuildCatalog.Kind.Wall, mine, new(0, -1.2f, 0), new(.1f, 1.2f, 3)) is null
+        && BuildCatalog.FromBox(BuildCatalog.Kind.Wall, mine, new(0, 0, 1), new(2, .1f, 3)) is null && BuildCatalog.FromBox(BuildCatalog.Kind.Floor, mine, new(0, 0, -.1f), new(4, 4, 0)) is { Length: 4 } && BuildCatalog.FromBox(BuildCatalog.Kind.Floor, mine, new(0, 0, -.1f), new(4, 2.5f, 0)) is null, "what the user calls a wall or a floor is drawn with when its shape allows it");
+    BuildCatalog.SetOwn([(BuildCatalog.FromBox(BuildCatalog.Kind.Wall, mine, new(-1.2f, 0, 0), new(1.2f, .1f, 3))!, "Mine")]);
+    Check(BuildCatalog.RunLength(mine) == 240 && BuildCatalog.Of(mine)?.Style.Name == "Mine", "a piece of the user's is found by its path"); BuildCatalog.SetOwn([]);
+    Check(BuildCatalog.RunLength(mine) is null && RoomPlan.Fill(RoomPlan.Room(kit, corner, 0, 7, 5, false, default), [new(4, 4, 0, 0)], 0, float.PositiveInfinity).Count > 0, "and gone when it is taken out; a large tile of the user's still fills a room");
     var first = RoomPlan.Room(kit, corner, 30, 3, 3, false, default); var side = first.Walls[0];
     var near = first.Corner + first.U * 3.1f - first.V * .2f;
     Check(RoomPlan.Join(near, side.At, 30, -3, 3) is { } joined && Vector3.Distance(joined, first.Corner + first.U * 3) < .001f && RoomPlan.Join(near + first.U * 3, side.At, 30, -3, 3) is null, "the next room starts at the corner of the last");

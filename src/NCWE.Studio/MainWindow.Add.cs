@@ -64,6 +64,8 @@ public sealed partial class MainWindow
         AddSearchRow.Visibility = cards || list || category is "Prefabs" or "Materials" ? Visibility.Visible : Visibility.Collapsed;
         RoadFamilyFilter.Visibility = category == "Roads" ? Visibility.Visible : Visibility.Collapsed;
         PropCategoryFilter.Visibility = category == "Props" ? Visibility.Visible : Visibility.Collapsed;
+        KitAddButton.Visibility = category == "Kits" ? Visibility.Visible : Visibility.Collapsed;
+        if (category != "Kits") KitMatchButton.Visibility = Visibility.Collapsed;
         KitFilter.Visibility = category == "Kits" ? Visibility.Visible : Visibility.Collapsed;
         AddLibraryButton.Visibility = category is "Props" or "Door" ? Visibility.Visible : Visibility.Collapsed;
         ImportModelButton.Visibility = category == "Custom" ? Visibility.Visible : Visibility.Collapsed;
@@ -72,7 +74,7 @@ public sealed partial class MainWindow
         AddSearch.PlaceholderText = category switch
         {
             "Props" => Loc.T("Search props: chair, neon sign, vending machine…"),
-            "Kits" => Loc.T("Search looks: industrial, apartment, office, Kitsch…"),
+            "Kits" => Loc.T("Search: industrial, apartment, office, Kitsch…"),
             "Door" => Loc.T("Search doors: single, double, gate, garage, shutter…"),
             "Roads" => Loc.T("Search: 2x2, sidewalk, highway, dirt…"),
             "Elevators" => Loc.T("Search elevators: industrial, open, megabuilding…"),
@@ -129,9 +131,7 @@ public sealed partial class MainWindow
             case "Door":
             {
                 // Door cards are their own items (no kind badge: they are all entities).
-                var doors = _doorCards ??= (await PropCatalog(s)).Where(i => i.IsEntity && i.Resource.Path.Contains(@"\devices\doors\", StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(i => i.Resource.Path.Contains("decorative", StringComparison.OrdinalIgnoreCase)).ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
-                    .Select(i => new LibraryItem(i.Resource, true, i.Category) { BadgeVisibility = Visibility.Collapsed }).ToList();
+                var doors = _doorCards ??= DoorCards(await PropCatalog(s));
                 if (_addCategory != "Door") return;
                 var terms = AddSearch.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 var shown = doors.Where(i => terms.All(t => i.Resource.Path.Contains(t, StringComparison.OrdinalIgnoreCase))).ToList();
@@ -170,6 +170,10 @@ public sealed partial class MainWindow
                 break;
         }
     }
+
+    private static List<LibraryItem> DoorCards(List<LibraryItem> catalog) => catalog.Where(i => i.IsEntity && i.Resource.Path.Contains(@"\devices\doors\", StringComparison.OrdinalIgnoreCase))
+        .OrderBy(i => i.Resource.Path.Contains("decorative", StringComparison.OrdinalIgnoreCase)).ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+        .Select(i => new LibraryItem(i.Resource, true, i.Category) { BadgeVisibility = Visibility.Collapsed }).ToList();
 
     private void OnPropCategory(object sender, SelectionChangedEventArgs e) { if (AddGrid is not null && _addCategory == "Props") RefreshAddContent(); }
 
@@ -211,6 +215,7 @@ public sealed partial class MainWindow
     {
         if (AddAppearanceBox.SelectedItem is string look) _addAppearance = look;
         else if (AddAppearanceBox.SelectedItem is ElevatorLook elevatorLook) _addAppearance = elevatorLook.Appearance;
+        KitLookChanged();
     }
 
     private void UpdateAddSelection()

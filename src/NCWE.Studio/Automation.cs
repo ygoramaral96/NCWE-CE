@@ -134,7 +134,7 @@ internal sealed partial class Automation : IDisposable
                 else if (Str(c, "open") is { } title) opened = await _window.OpenMenuAsync(title, Str(c, "sub"));
                 return new { ok = opened, menus = _window.MenuTree(), windows = c.TryGetProperty("windows", out var list) && list.GetBoolean() ? ProcessWindows() : null };
             }
-            case "add-category": _window.ShowAddCategory(c.GetProperty("name").GetString()!); break;
+            case "add-category": if (Str(c, "kit") is { } kit) _window.ShowBuildCatalog(kit); else _window.ShowAddCategory(c.GetProperty("name").GetString()!); break;
             case "shortcuts": _ = _window.ShowShortcutsForAutomation(Str(c, "section"), Str(c, "search")); break;
             // File > Import as the menu does it, its report shown: the dialog stays open (capture it, then "dialog-close").
             case "import-dialog": _ = _window.ImportWorld(c.GetProperty("path").GetString()!); break;
@@ -271,7 +271,7 @@ internal sealed partial class Automation : IDisposable
                 {
                     var path = armed.GetString()!; bool entity = c.TryGetProperty("entity", out var isEntity) && isEntity.GetBoolean();
                     var chosen = s.Index?.Find(WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(path)) ?? throw new FileNotFoundException(path);
-                    _window.PlaceFromLibrary(chosen, entity, "default", false);
+                    _window.PlaceFromLibrary(chosen, entity, Str(c, "look") ?? "default", false);
                 }
                 if (c.TryGetProperty("fit", out var fit)) _window.SetFitWalls(fit.GetBoolean());
                 if (c.TryGetProperty("preview", out var preview)) _window.SetPlacePreview(preview.GetBoolean());

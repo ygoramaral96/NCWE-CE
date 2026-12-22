@@ -44,7 +44,7 @@ internal sealed partial class StudioSession
     private static readonly Regex NotRun = BuildCatalog.NotRun;
     private const string CommonKit = @"base\environment\architecture\common\int\int_common_a\int_common_a";
 
-    private string? _kitPath;
+    private string? _kitPath, _kitWorn;
     private WallKit? _kit;
     private RoomDraw? _draw;
     private bool _drawFlip;
@@ -61,17 +61,20 @@ internal sealed partial class StudioSession
         get
         {
             string? path = _armedMesh?.Path;
-            if (path != _kitPath) { _kitPath = path; _kit = path is null ? null : KitOf(path); if (_kit is not null && Settings.DrawKit != path) { Settings.DrawKit = path!; Settings.Save(); } }
+            if (path != _kitPath || _armedLook != _kitWorn) { _kitPath = path; _kitWorn = _armedLook; _kit = path is null ? null : KitOf(path, _armedLook); if (_kit is not null && Settings.DrawKitLook != _armedLook) { Settings.DrawKitLook = _armedLook; Settings.Save(); } if (_kit is not null && Settings.DrawKit != path) { Settings.DrawKit = path!; Settings.Save(); } }
             return _kit;
         }
     }
 
-    private WallKit? KitOf(string path)
+    private WallKit? KitOf(string path, string look = "default")
     {
         if (Index is not { } index) return null;
         int slash = path.LastIndexOf('\\'); string folder = path[..(slash + 1)], name = Path.GetFileNameWithoutExtension(path);
-        if (WallPiece.Match(name) is not { Success: true } wall || NotRun.IsMatch(name) || !LengthToken.IsMatch(name)) return null;
-        string family = LengthToken.Replace(name, "_l#"), anyHeight = HeightToken.Replace(family, "_h#"), kit = wall.Groups["kit"].Value;
+        // A wall as the kits name them; else one the catalog knows by its size.
+        var wall = WallPiece.Match(name); bool named = wall.Success && !NotRun.IsMatch(name) && LengthToken.IsMatch(name);
+        var known = named ? null : BuildCatalog.Of(path) is { Style: { Kind: BuildCatalog.Kind.Wall } } k ? k : ((BuildCatalog.Style Style, BuildCatalog.Piece Piece)?)null;
+        if (!named && known is null) return null;
+        string family = LengthToken.Replace(name, "_l#"), anyHeight = HeightToken.Replace(family, "_h#"), kit = wall.Success ? wall.Groups["kit"].Value : name;
         var walls = new List<KitPiece>(); var others = new List<KitPiece>(); var beside = new List<(string Name, MeshReference Mesh)>(); var common = new List<(string Name, MeshReference Mesh)>();
         string commonFolder = CommonKit[..(CommonKit.LastIndexOf('\\') + 1)];
         foreach (var mesh in index.Meshes)
@@ -81,15 +84,18 @@ internal sealed partial class StudioSession
             string file = Path.GetFileNameWithoutExtension(mesh.Path); var reference = new MeshReference(mesh.Hash, mesh.Path);
             if (own && mesh.Path.LastIndexOf('\\') == slash)
             {
-                if (LengthToken.Match(file) is { Success: true } length && LengthToken.Replace(file, "_l#") is var named && string.Equals(HeightToken.Replace(named, "_h#"), anyHeight, StringComparison.OrdinalIgnoreCase))
-                    (string.Equals(named, family, StringComparison.OrdinalIgnoreCase) ? walls : others).Add(new(reference, int.Parse(length.Groups[1].Value), HeightToken.Match(file) is { Success: true } high ? int.Parse(high.Groups[1].Value) : 0));
+                if (LengthToken.Match(file) is { Success: true } length && named && LengthToken.Replace(file, "_l#") is var alike && string.Equals(HeightToken.Replace(alike, "_h#"), anyHeight, StringComparison.OrdinalIgnoreCase))
+                    (string.Equals(alike, family, StringComparison.OrdinalIgnoreCase) ? walls : others).Add(new(Worn(mesh.Hash, mesh.Path, look), int.Parse(length.Groups[1].Value), HeightToken.Match(file) is { Success: true } high ? int.Parse(high.Groups[1].Value) : 0));
                 else beside.Add((file, reference));
             }
             if (shared) common.Add((file, reference));
         }
+        if (known is { } from)
+            foreach (var piece in from.Style.Pieces)
+                if (Resource(piece.Path) is { } mesh) (MathF.Abs(piece.Height - from.Piece.Height) < .15f ? walls : others).Add(new(Worn(mesh.Hash, mesh.Path, look), (int)MathF.Round(piece.Length * 100), (int)MathF.Round(piece.Height * 10) * 10));
         if (walls.Count == 0) return null;
         // The look chosen in the catalog; or the kit's own tiles when they can fill any room, else the common ones.
-        IReadOnlyList<KitPiece> Tiles(string kind) => (kind == "floor" ? Settings.DrawFloor : Settings.DrawCeiling) is { Length: > 0 } wanted && TileKitFor(wanted) is { Count: > 0 } chosen ? chosen : TilesOf(beside, kit + "_" + kind) is { Count: > 0 } own ? own : TilesOf(common, "int_common_a_" + kind);
+        IReadOnlyList<KitPiece> Tiles(string kind) => (kind == "floor" ? Settings.DrawFloor : Settings.DrawCeiling) is { Length: > 0 } wanted && TileKitFor(wanted) is { Count: > 0 } chosen ? [.. chosen.Select(t => t with { Mesh = Worn(t.Mesh.Hash, t.Mesh.Path, kind == "floor" ? Settings.DrawFloorLook : Settings.DrawCeilingLook) })] : TilesOf(beside, kit + "_" + kind) is { Count: > 0 } own ? own : TilesOf(common, "int_common_a_" + kind);
         bool inside = path.Contains(@"\int\", StringComparison.OrdinalIgnoreCase) || name.StartsWith("int_", StringComparison.OrdinalIgnoreCase) || name.Contains("drywall", StringComparison.OrdinalIgnoreCase);
         return new(walls, others, Tiles("floor"), Tiles("ceiling"), !inside);
     }
@@ -170,11 +176,14 @@ internal sealed partial class StudioSession
     // For the options over the view: the lengths this kit has (centimetres) and how high its walls get.
     public IReadOnlyList<int> KitLengths => Kit is null ? [] : [.. KitWalls().Select(w => w.Piece.Length).Distinct().Order()];
     public float DrawHeight => DrawnWalls().Height;
-    public void SetDraw(DrawShape? shape = null, float? height = null, int? length = null, int? surfaces = null, string? floor = null, string? ceiling = null)
+    public void SetDraw(DrawShape? shape = null, float? height = null, int? length = null, int? surfaces = null, string? floor = null, string? ceiling = null, string? floorLook = null, string? ceilingLook = null)
     {
         // Tiles of another look than the wall's (a mesh of the look; empty: the wall's own). Read again with the kit.
         if (floor is not null) { Settings.DrawFloor = floor; _kitPath = null; }
         if (ceiling is not null) { Settings.DrawCeiling = ceiling; _kitPath = null; }
+        // A colour belongs to the look it was chosen for.
+        if (floor is not null || floorLook is not null) { Settings.DrawFloorLook = floorLook ?? ""; _kitPath = null; }
+        if (ceiling is not null || ceilingLook is not null) { Settings.DrawCeilingLook = ceilingLook ?? ""; _kitPath = null; }
         if (shape is { } s) { Settings.DrawShape = (int)s; CancelDraw(); }
         if (height is { } h) Settings.DrawHeight = h <= 0 ? 0 : Math.Clamp(MathF.Round(h, 2), .5f, 20);
         if (length is { } l) Settings.DrawLength = l;
@@ -199,9 +208,8 @@ internal sealed partial class StudioSession
         {
             if (WorkFloor is { } at && MathF.Abs(added.Transform.Position.Z - at.Level) > .5f) continue;
             if (Vector3.Distance(added.Transform.Position, point) > 16 || OnLevel(pixel, viewport, added.Transform.Position.Z) is not { } here || Vector3.Distance(here, point) > 6) continue;
-            string name = Path.GetFileNameWithoutExtension(added.Mesh.Path);
-            if (!WallPiece.IsMatch(name) || NotRun.IsMatch(name) || LengthToken.Match(name) is not { Success: true } token || MeshBox(added.Mesh) is not { } box || box.Size.X < box.Size.Y) continue;
-            float length = int.Parse(token.Groups[1].Value) / 100f, turn = EulerAngles.FromQuaternion(added.Transform.Rotation).Yaw;
+            if (BuildCatalog.RunLength(added.Mesh.Path) is not { } run || MeshBox(added.Mesh) is not { } box || box.Size.X < box.Size.Y) continue;
+            float length = run / 100f, turn = EulerAngles.FromQuaternion(added.Transform.Rotation).Yaw;
             if (RoomPlan.Join(here, added.Transform, turn, KitStart(box.Min.X, length), length) is not { } corner) continue;
             float away = Vector2.Distance(new(corner.X, corner.Y), new(here.X, here.Y));
             if (away < nearest) { nearest = away; start = corner; yaw = turn; joined = true; }
@@ -266,7 +274,7 @@ internal sealed partial class StudioSession
         {
             var loaded = set.Select(t => (Tile: t, Box: MeshBox(t.Mesh))).Where(t => t.Box is { } b && MathF.Abs(b.Size.X - t.Tile.Length) < .1f && MathF.Abs(b.Size.Y - t.Tile.Width) < .1f).ToArray();
             var tiles = loaded.Select(t => new RoomPlan.Tile(t.Tile.Length, t.Tile.Width, KitStart(t.Box!.Value.Min.X, t.Tile.Length), KitStart(t.Box!.Value.Min.Y, t.Tile.Width))).ToArray();
-            foreach (var room in rooms) pieces.AddRange(RoomPlan.Fill(room, tiles, height).Select(p => (loaded[p.Index].Tile.Mesh, p.At with { Position = p.At.Position with { Z = height - Over(loaded[p.Index].Box!.Value, walked) } })));
+            foreach (var room in rooms) pieces.AddRange(RoomPlan.Fill(room, tiles, height, float.PositiveInfinity).Select(p => (loaded[p.Index].Tile.Mesh, p.At with { Position = p.At.Position with { Z = height - Over(loaded[p.Index].Box!.Value, walked) } })));
         }
         if (floor) Fill(kit.Floors, level, true);
         // The ceiling lies on the walls: the height most of a wall reaches, to the next ten centimetres under it.

@@ -1849,7 +1849,7 @@
                             <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
                             <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                             <ToggleButton x:Name="AddKitsButton" Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource TileToggleStyle}" MinHeight="36" Padding="4,6" Tag="Kits" Click="OnAddCategory" ToolTipService.ToolTip="Looks of walls, floors and ceilings to draw rooms with">
-                                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center"><FontIcon Glyph="&#xE80F;" FontSize="14" /><TextBlock Text="Walls, floors" FontSize="12" VerticalAlignment="Center" /></StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center"><FontIcon Glyph="&#xE80F;" FontSize="14" /><TextBlock Text="Building" FontSize="12" VerticalAlignment="Center" /></StackPanel>
                             </ToggleButton>
                             <ToggleButton x:Name="AddProbesButton" Grid.Row="2" Grid.Column="2" Grid.ColumnSpan="2" Style="{StaticResource TileToggleStyle}" MinHeight="36" Padding="8,6" Tag="Probes" Click="OnAddCategory" ToolTipService.ToolTip="ENV reflection probes of the game: place one and set its influence">
                                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center"><FontIcon Glyph="&#xE774;" FontSize="15" /><TextBlock Text="ENV probes" FontSize="12" VerticalAlignment="Center" /></StackPanel>
@@ -1924,15 +1924,14 @@
                                 <x:String>Quests</x:String>
                                 <x:String>Other</x:String>
                             </ComboBox>
-                            <ComboBox x:Name="KitFilter" Grid.Column="1" SelectedIndex="0" SelectionChanged="OnKitFilter" MinWidth="118" Visibility="Collapsed" ToolTipService.ToolTip="What to choose the look of">
-                                <x:String>Walls, inside</x:String>
-                                <x:String>Walls, outside</x:String>
-                                <x:String>Walls with windows</x:String>
-                                <x:String>Floor tiles</x:String>
-                                <x:String>Ceiling tiles</x:String>
+                            <ComboBox x:Name="KitFilter" Grid.Column="1" SelectionChanged="OnKitFilter" MinWidth="118" Visibility="Collapsed" ToolTipService.ToolTip="Category">
                             </ComboBox>
-                            <Button x:Name="KitMatchButton" Grid.Column="2" Style="{StaticResource PaneIconButtonStyle}" Width="30" Height="30" Content="&#xE7A7;" Click="OnKitMatch" Visibility="Collapsed"
-                                    ToolTipService.ToolTip="Back to what goes with the wall" />
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                                <Button x:Name="KitMatchButton" Style="{StaticResource PaneIconButtonStyle}" Width="30" Height="30" Content="&#xE7A7;" Click="OnKitMatch" Visibility="Collapsed"
+                                        ToolTipService.ToolTip="Back to what goes with the wall" />
+                                <Button x:Name="KitAddButton" Style="{StaticResource PaneIconButtonStyle}" Width="30" Height="30" Content="&#xE710;" Click="OnKitAdd" Visibility="Collapsed"
+                                        ToolTipService.ToolTip="Add what is selected on the map to a category of your catalog" />
+                            </StackPanel>
                             <Button x:Name="AddLibraryButton" Grid.Column="2" Style="{StaticResource PaneIconButtonStyle}" Width="30" Height="30" Content="&#xE8F1;" Click="OnOpenLibrary"
                                     ToolTipService.ToolTip="Open the full library: big cards, favorites, appearances  (Ctrl+L)" />
                             <Button x:Name="ImportModelButton" Grid.Column="2" Style="{StaticResource AccentButtonStyle}" Height="30" Padding="10,0" Click="OnImportModel" Visibility="Collapsed"

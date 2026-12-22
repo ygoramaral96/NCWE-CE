@@ -4,6 +4,22 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — Catálogo de construção: categorias, cores e as suas próprias peças
+
+- **Catálogo maior (Adicionar ▸ Construção):** de 387 para 535 estilos de parede, piso e teto, e categorias novas: portas, janelas, escadas,
+  colunas, corrimãos e cercas, telhados, acabamentos (cerca de 5 mil peças do jogo). As que abrem sozinhas vêm primeiro em Portas; cantos,
+  pontas e pedaços vêm por último em cada categoria.
+- **Cores:** quando a peça tem mais de uma aparência no jogo, uma caixa embaixo do catálogo deixa escolher. Vale para a parede, o piso e o
+  teto que você desenha e para as peças colocadas, e vai no export.
+- **As suas peças:** selecione objetos no mapa (do jogo ou do projeto) e aperte **+** no catálogo, ou botão direito ▸ "Adicionar ao catálogo
+  de construção", e escolha a categoria: parede, piso, porta… ou uma nova, com o nome que quiser. Elas aparecem primeiro na categoria e em
+  "Todas as minhas peças". Botão direito no cartão renomeia, muda de categoria ou remove. Ficam salvas no computador, para todo projeto.
+- Peça sua marcada como parede ou piso também **desenha cômodos**, se a forma permitir: parede reta, que começa no chão e corre no eixo X da
+  malha; piso de metros inteiros. Senão, o catálogo avisa e ela se coloca uma a uma. Porta e janela suas abrem a parede.
+- **MCP:** ferramenta `build_catalog` (listar, adicionar, remover).
+- **Corrigido:** desde o modo de desenhar cômodos, o Studio redesenhava as linhas e caixas da vista a cada quadro, à toa.
+- **Limite:** a peça entra no catálogo como é no jogo: recorte, material trocado e escala do objeto escolhido não vão junto.
+
 ## 2026-12-22 — Modo de construção: câmera, barra de ferramentas e três vistas de parede
 
 - **Novo:** a tecla **B** (ou World ▸ Modo de construção) agora entra num modo: a câmera vai para cima do piso que você olha, a 60° para
