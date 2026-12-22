@@ -2,14 +2,15 @@
 using System.Numerics;
 using System.Text.Json;
 using NCWE.Core;
+using NCWE.Core.MeshEditing;
 using NCWE.Studio.Session;
 
 namespace NCWE.Studio;
 
 // api.place_in_wall: puts a window or a door in a wall and opens the wall to its size, in one call.
 // It measures the piece's box, finds the wall's horizontal normal at the point, reads the ground in
-// front of the wall, cuts the opening with api.meshedit.cut_opening and then places (or moves) the
-// piece, facing out of the wall. No link is kept between the piece and the opening.
+// front of the wall, then places (or moves) the piece facing out of the wall with its opening, in
+// one undo step. The opening belongs to the piece: it follows it, and closes when it is deleted.
 internal sealed partial class Automation
 {
     private async Task<object> PlaceInWall(StudioSession s, Viewport.ViewportController v, JsonElement c)
@@ -54,16 +55,11 @@ internal sealed partial class Automation
         if (OptV3(c, "normal") is { } givenNormal) normal = givenNormal;
         else
         {
-            var faces = await MeshEdit(s, v, "api.meshedit.faces", JsonSerializer.SerializeToElement(new { id = wallId, select = new { by = "box", center = new[] { point.X, point.Y, point.Z }, size = .5f }, limit = 40 }));
-            normal = default; float nearest = float.PositiveInfinity;
-            foreach (var f in JsonSerializer.SerializeToElement(faces).GetProperty("faces").EnumerateArray())
-            {
-                var n = V3(f.GetProperty("normal")); var at = V3(f.GetProperty("center"));
-                if (MathF.Abs(n.Z) > .35f) continue;
-                float d = Vector3.DistanceSquared(at, point);
-                if (d < nearest) { nearest = d; normal = n; }
-            }
-            if (nearest == float.PositiveInfinity) throw new InvalidOperationException("No upright wall face near the point: move the camera there, check the point, or pass normal.");
+            var item = s.Document.TryGetObject(wallId)!;
+            var geometry = s.EditedCommitted(wallId) ?? (await s.EditSource(item.Mesh!.Hash)).Mesh;
+            var model = item.Transform.ViewMatrix; Matrix4x4.Invert(model, out var inverse);
+            normal = UprightNormal(geometry, model, Vector3.Transform(Coordinates.GameToView(point), inverse))
+                ?? throw new InvalidOperationException("No upright wall face near the point: check the point, or pass normal.");
             if (Vector3.Dot(normal, Coordinates.ViewToGame(s.Camera.Eye) - point) < 0) normal = -normal;
         }
         normal = new Vector3(normal.X, normal.Y, 0);
@@ -80,19 +76,7 @@ internal sealed partial class Automation
             ground = hit.Z; groundFrom = "ground_height";
         }
 
-        // The opening: the piece's width and height plus the gap; a door's opening starts on the ground.
-        float cutWidth = width + 2 * gap, cutHeight = height + (door ? gap : 2 * gap);
         float bottom = ground + sill;
-        var cutCenter = new Vector3(point.X, point.Y, door ? ground + cutHeight / 2 : bottom + height / 2);
-        if (s.MeshEditId is not null && s.MeshEditId != wallId) s.EndMeshEditing();
-        var cut = await MeshEdit(s, v, "api.meshedit.cut_opening", JsonSerializer.SerializeToElement(new
-        {
-            id = wallId, center = new[] { cutCenter.X, cutCenter.Y, cutCenter.Z }, width = cutWidth, height = cutHeight, depth,
-            normal = new[] { normal.X, normal.Y, 0f }
-        }));
-        var cutJson = JsonSerializer.SerializeToElement(cut);
-        if (cutJson.TryGetProperty("ok", out var ok) && !ok.GetBoolean()) return cut;
-        s.EndMeshEditing();
 
         // The piece faces out of the wall: its thin axis along the normal (yaw checked against the engine's convention).
         float heading = MathF.Atan2(normal.Y, normal.X) * 180 / MathF.PI;
@@ -110,25 +94,51 @@ internal sealed partial class Automation
         var boxCentre = new Vector3(point.X, point.Y, bottom + height / 2);
         var position = boxCentre - turnedCenter;
         var transform = new PlacementTransform(position, rotation, scale);
-        string id;
-        if (existing is not null)
-        {
-            if (!s.TransformBatch(new Dictionary<string, PlacementTransform> { [existing.Id] = transform })) throw new InvalidOperationException(s.Error);
-            id = existing.Id;
-        }
-        else
-        {
-            var placement = new AuthoredPlacement(EditorDocument.NewObjectId(), name, new MeshReference(index.Find(WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(assetPath))!.Hash, assetPath, appearance), transform);
-            var created = s.AddBatch([placement], [], [], door ? "Place door" : "Place window", true) ?? throw new InvalidOperationException(s.Error);
-            id = placement.Id;
-        }
+        // The opening: the piece's width and height plus the gap; a door's starts on the ground.
+        var opening = StudioSession.OpeningFor(new Bounds3(facts.Min, facts.Max), scale, gap, door, depth, s.CutJambs);
+        var wallAt = s.Document.TryGetObject(wallId)!.Transform;
+        var cut = OpeningLink.Of("piece", transform, opening, transform).Cut(transform, wallAt, s.CutJambs) with { Link = null };
+        int before = s.EditedCommitted(wallId)?.TriangleCount ?? (await s.EditSource(s.Document.TryGetObject(wallId)!.Mesh!.Hash)).Mesh.TriangleCount;
+        var placement = existing is not null ? null : new AuthoredPlacement(EditorDocument.NewObjectId(), name, new MeshReference(index.Find(WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(assetPath))!.Hash, assetPath, appearance), transform);
+        if (s.MeshEditId is not null) s.EndMeshEditing();
+        if (s.RemoteLocked(existing is null ? [wallId] : [wallId, existing.Id])) return new { ok = false, error = s.Error };
+        (string Wall, string Piece) done = ("", "");
+        if (!s.ApplyDocument(() => done = s.Document.PlaceInWall(wallId, placement, existing?.Id, transform, cut, door ? "Place door" : "Place window"))) return new { ok = false, error = s.Error };
+        s.SelectMany([done.Piece], recordHistory: false);
+        // The wall as it is now drawn.
+        for (int i = 0; i < 200 && s.MeshEditError(done.Wall) is null && (s.EditedCommitted(done.Wall) is null || s.MeshEditPending(done.Wall)); i++) await Task.Delay(30);
+        if (s.MeshEditError(done.Wall) is { } failed) throw new InvalidOperationException(failed);
+        int? after = s.MeshEditPending(done.Wall) ? null : s.EditedCommitted(done.Wall)?.TriangleCount;
+        float cutHeight = height + (door ? gap : 2 * gap), cutBottom = door ? ground : bottom - gap;
         return new
         {
-            ok = true, kind, id, wall = wallId, normal = A(normal), ground = R(ground), ground_from = groundFrom, sill = R(sill),
+            ok = true, kind, id = done.Piece, wall = done.Wall, normal = A(normal), ground = R(ground), ground_from = groundFrom, sill = R(sill),
             piece = new { size = A(size), width = R(width), thickness = R(thickness), height = R(height), position = A(position), yaw = R(yaw) },
-            opening = new { center = A(cutCenter), width = R(cutWidth), height = R(cutHeight), depth = R(depth), bottom = R(cutCenter.Z - cutHeight / 2) },
-            faces = cutJson.TryGetProperty("faces", out var f2) ? f2 : (JsonElement?)null,
-            note = "Two undo steps (opening, then piece); no link is kept: moving the piece does not move the opening."
+            opening = new { center = A(new Vector3(point.X, point.Y, cutBottom + cutHeight / 2)), width = R(width + 2 * gap), height = R(cutHeight), depth = R(depth), bottom = R(cutBottom) },
+            faces_before = before, faces = after,
+            warning = after == before ? "The wall's geometry did not change: the opening may have missed it (check point, normal and depth)." : null,
+            note = "One undo step. The opening belongs to the piece: it follows it when it moves, and closes when it is deleted. Use the returned wall id (a game wall becomes a project copy)."
         };
+    }
+
+    // The horizontal normal of the upright face nearest a point (mesh space), in game space.
+    private static Vector3? UprightNormal(EditableMesh mesh, Matrix4x4 model, Vector3 point)
+    {
+        Vector3? best = null; float nearest = float.PositiveInfinity;
+        foreach (var part in mesh.Parts)
+            for (int f = 0; f < part.TriangleCount; f++)
+            {
+                var (a, b, c) = part.Triangle(f);
+                float d = Vector3.DistanceSquared(ClosestOnTriangle(point, part.Positions[a], part.Positions[b], part.Positions[c]), point);
+                if (d >= nearest) continue;
+                // From the corners in the world: a stretched wall turns its normals otherwise.
+                var pa = Vector3.Transform(part.Positions[a], model);
+                var cross = Vector3.Cross(Vector3.Transform(part.Positions[b], model) - pa, Vector3.Transform(part.Positions[c], model) - pa);
+                if (cross.LengthSquared() < 1e-14f) continue;
+                var normal = Coordinates.ViewToGame(Vector3.Normalize(cross));
+                if (MathF.Abs(normal.Z) > .35f) continue;
+                nearest = d; best = normal;
+            }
+        return best;
     }
 }

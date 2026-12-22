@@ -1070,7 +1070,7 @@ internal sealed partial class StudioSession : IDisposable
 
     public void CommitPreview()
     {
-        if (_previews is { Count: > 0 } previews) Apply(() => Document.TransformMany(previews));
+        if (_previews is { Count: > 0 } previews) Apply(() => CommitTransforms(previews));
         _previews = null; _sceneDirty = true;
     }
 
@@ -1080,7 +1080,7 @@ internal sealed partial class StudioSession : IDisposable
     {
         if (SelectedId is null) return;
         _previews = null;
-        try { var all = Propagate(transform.Validated()); Apply(() => Document.TransformMany(all)); }
+        try { var all = Propagate(transform.Validated()); Apply(() => CommitTransforms(all)); }
         catch (InvalidDataException ex) { Error = ex.Message; }
     }
 

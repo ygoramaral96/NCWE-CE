@@ -181,7 +181,7 @@ internal sealed partial class StudioSession
     public bool TransformBatch(IReadOnlyDictionary<string, PlacementTransform> transforms)
     {
         _previews = null;
-        return transforms.Count != 0 && !RefuseRemoteLocked(transforms.Keys) && Apply(() => Document.TransformMany(transforms));
+        return transforms.Count != 0 && !RefuseRemoteLocked(transforms.Keys) && Apply(() => CommitTransforms(transforms));
     }
 
     public bool DeleteBatch(IEnumerable<string> ids)
@@ -202,6 +202,8 @@ internal sealed partial class StudioSession
     public bool ApplyDocument(Action action) => Apply(action);
 
     // Collaboration: what someone else is editing (their selection holds it) is refused to scripts too.
+    internal bool RemoteLocked(IEnumerable<string> ids) => RefuseRemoteLocked(ids);
+
     private bool RefuseRemoteLocked(IEnumerable<string> ids)
     {
         if (RemoteLockOwner is not { } owner) return false;
@@ -232,6 +234,8 @@ internal sealed partial class StudioSession
         public ImmutableArray<SlotMaterial> Materials { get; init; } = [];
         // A destructible prop (a game node's values, or the project mesh's settings).
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public PropPhysics? Physics { get; init; }
+        // The mesh's edit (its openings, each with the window or door it was cut for).
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public NCWE.Core.MeshEditing.MeshEditDefinition? MeshEdit { get; init; }
     }
 
     public (Prefab Prefab, List<string> Skipped) CapturePrefab(IEnumerable<string> ids, string name, Vector3? pivot)
@@ -266,7 +270,7 @@ internal sealed partial class StudioSession
             else if (o.Original?.Entity is { } entity)
                 result.Add(new("element", o.Name, local) { Element = ElementProperties.Preset(entity.IsDoor ? ElementKind.Door : ElementKind.Entity) with { Resource = entity.Template, Appearance = entity.Appearance, Door = entity.Door } });
             else if (o.Mesh is not null)
-                result.Add(new("mesh", o.Name, local) { Mesh = o.Mesh, Occluder = o.Added?.Occluder, Shadows = o.Added?.Shadows, Materials = o.Added?.Materials is { IsDefaultOrEmpty: false } worn ? worn : [], Physics = o.Physics });
+                result.Add(new("mesh", o.Name, local) { Mesh = o.Mesh, Occluder = o.Added?.Occluder, Shadows = o.Added?.Shadows, Materials = o.Added?.Materials is { IsDefaultOrEmpty: false } worn ? worn : [], Physics = o.Physics, MeshEdit = o.Added?.MeshEdit });
             else skipped.Add(o.Id + " (" + KindOf(o) + ")");
         }
         if (result.Count == 0) throw new InvalidOperationException("Nothing in this selection can be part of a prefab.");
@@ -301,7 +305,7 @@ internal sealed partial class StudioSession
             switch (item.Kind)
             {
                 case "mesh" when item.Mesh is { } mesh:
-                    objects.Add(new AuthoredPlacement(EditorDocument.NewObjectId(), item.Name, mesh, t) { Occluder = item.Occluder, Shadows = item.Shadows, Materials = Worn(item.Materials), Physics = item.Physics }); break;
+                    objects.Add(new AuthoredPlacement(EditorDocument.NewObjectId(), item.Name, mesh, t) { Occluder = item.Occluder, Shadows = item.Shadows, Materials = Worn(item.Materials), Physics = item.Physics, MeshEdit = item.MeshEdit }); break;
                 case "element" when item.Element is { } properties:
                     elements.Add(new AuthoredElement(AuthoredElement.NewId(), Unique(item.Name, elementNames), properties, t)); break;
                 case "collision" when !item.Shapes.IsDefaultOrEmpty:

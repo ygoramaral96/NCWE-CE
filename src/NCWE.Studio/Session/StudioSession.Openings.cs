@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Numerics;
+using NCWE.Core;
+using NCWE.Core.MeshEditing;
+using NCWE.Render;
+
+namespace NCWE.Studio.Session;
+
+// Openings that go with their window or door (EditorDocument.Openings): the box to cut for a piece,
+// the wall it stands in, "Open the wall here" on a selection, and a piece dragged onto another
+// wall, which closes the first and opens the second in the same undo step.
+internal sealed partial class StudioSession
+{
+    // How far from the piece's middle its wall may be, past half the piece's own thickness (metres).
+    private const float WallReach = .5f;
+
+    // The opening for a piece whose box (its own game axes, unscaled) is given, in the piece's mesh
+    // space. The thin horizontal side crosses the wall, the other is the width. The gap is world
+    // metres; a piece standing on the floor (a door) has none below.
+    internal static CutBoxOp OpeningFor(Bounds3 box, Vector3 scale, float gap, bool standing, float depth, bool jambs = true)
+    {
+        scale = Vector3.Abs(scale);
+        var size = box.Size * scale;
+        if (size.Z <= 0 || Math.Max(size.X, size.Y) <= 0) throw new InvalidOperationException("The piece has no measurable box.");
+        bool thinIsY = size.Y <= size.X;
+        float width = (thinIsY ? size.X : size.Y) + 2 * gap, height = size.Z + (standing ? gap : 2 * gap);
+        var center = box.Center + new Vector3(0, 0, standing ? gap / 2 / scale.Z : 0);
+        var half = new Vector3(width / 2 / (thinIsY ? scale.X : scale.Y), height / 2 / scale.Z, Math.Max(.01f, depth / 2) / (thinIsY ? scale.Y : scale.X));
+        // Mesh space is the view's: up is Y, and the game's north is -Z.
+        return new(Coordinates.GameToView(center), thinIsY ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2), half, jambs);
+    }
+
+    // The box of loaded pieces together, in the axes of the first (unscaled), or null.
+    private Bounds3? PieceBox(IReadOnlyList<ScenePlacement> pieces, PlacementTransform frame)
+    {
+        if (!Matrix4x4.Invert((frame with { Position = Vector3.Zero }).ViewMatrix, out var inverse)) return null;
+        Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
+        void Add(Bounds3 bounds, Matrix4x4 local, PlacementTransform at)
+        {
+            var matrix = local * (at with { Position = at.Position - frame.Position }).ViewMatrix * inverse;
+            for (int i = 0; i < 8; i++)
+            {
+                var corner = Coordinates.ViewToGame(Vector3.Transform(new((i & 1) == 0 ? bounds.Min.X : bounds.Max.X, (i & 2) == 0 ? bounds.Min.Y : bounds.Max.Y, (i & 4) == 0 ? bounds.Min.Z : bounds.Max.Z), matrix));
+                min = Vector3.Min(min, corner); max = Vector3.Max(max, corner);
+            }
+        }
+        foreach (var piece in pieces)
+        {
+            var parts = piece.Original?.EntityParts is { IsDefaultOrEmpty: false } own ? own : piece.Element is { } element ? ElementParts(element) : default;
+            if (!parts.IsDefaultOrEmpty) { foreach (var part in parts) if (_assets.TryGetValue(part.Mesh.Hash, out var mesh)) Add(mesh.Bounds, part.Local.ViewMatrix, piece.Transform); }
+            else if (piece.Mesh is not null && _assets.TryGetValue(MeshKeyFor(piece.Id, piece.Mesh), out var mesh)) Add(mesh.Bounds, Matrix4x4.Identity, piece.Transform);
+        }
+        return float.IsFinite(min.X) ? new(min, max) : null;
+    }
+
+    // The walls an opening (in the piece's mesh space) goes through, nearest first. Rays leave from
+    // the middle and from just outside each side: a wall already open there still counts.
+    private List<string> WallsAt(CutBoxOp opening, PlacementTransform at, IReadOnlySet<string> pieces)
+    {
+        var model = at.ViewMatrix;
+        Vector3 World(Vector3 local) => Coordinates.ViewToGame(Vector3.Transform(opening.Center + Vector3.Transform(local, opening.Rotation), model));
+        var centre = World(Vector3.Zero);
+        var through = World(new(0, 0, opening.HalfSize.Z)) - centre;
+        float reach = through.Length();
+        var normal = through / reach;
+        float width = 2 * (World(new(opening.HalfSize.X, 0, 0)) - centre).Length(), height = 2 * (World(new(0, opening.HalfSize.Y, 0)) - centre).Length();
+        const float beside = 1.08f;
+        Vector3[] starts = [centre, World(new(opening.HalfSize.X * beside, 0, 0)), World(new(-opening.HalfSize.X * beside, 0, 0)), World(new(0, opening.HalfSize.Y * beside, 0))];
+        var found = new Dictionary<string, float>(StringComparer.Ordinal);
+        foreach (var start in starts)
+            foreach (var direction in new[] { normal, -normal })
+            {
+                var ignore = new HashSet<string>(pieces, StringComparer.Ordinal);
+                for (int i = 0; i < 6 && RaycastGame(start, direction, reach, ignore) is { } hit; i++)
+                {
+                    ignore.Add(hit.Id);
+                    if (!found.TryGetValue(hit.Id, out float known) || hit.Distance < known) found[hit.Id] = hit.Distance;
+                }
+            }
+        // A wall holds the piece: at least as tall and as wide (a picture, a curtain or a pipe does not).
+        return [.. found.OrderBy(f => f.Value).Select(f => f.Key).Where(id => Document.TryGetObject(id) is { Mesh: not null, Deleted: false } wall && Document.CanEditMesh(id, out _)
+            && GameBounds(wall) is { } box && box.Size.Z >= height * .95f && new Vector2(box.Size.X, box.Size.Y).Length() >= width * .95f)];
+    }
+
+    // The opening's depth reaches walls a little in front of or behind the piece.
+    private float OpeningDepth(Bounds3 box, Vector3 scale)
+    {
+        var size = box.Size * Vector3.Abs(scale);
+        return Math.Max(CutDepth, Math.Min(size.X, size.Y) + 2 * WallReach);
+    }
+
+    // Opens the wall the selection stands in (a window, a door, or one made of several objects moved
+    // together: the opening goes with the first). One undo step; the selection does not move.
+    public bool OpenWallForSelection()
+    {
+        var pieces = SelectedObjects().Where(o => !o.Deleted && !o.IsCollision && (o.Mesh is not null || o.Element is not null || o.Original?.EntityParts is { IsDefaultOrEmpty: false })).ToList();
+        if (pieces.Count == 0) { Error = Loc.T("Select a window or a door first."); return false; }
+        // The one that already has the opening keeps it.
+        var lead = pieces.FirstOrDefault(p => Document.WallOf(p.Id) is not null) ?? pieces.FirstOrDefault(p => p.Id == SelectedId) ?? pieces[0];
+        if (PieceBox(pieces, lead.Transform) is not { } box) { Error = Loc.T("The selection is still loading: try again."); return false; }
+        var ids = pieces.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        string? wall = null; string name = lead.Name;
+        bool done = Apply(() =>
+        {
+            var probe = OpeningFor(box, lead.Transform.Scale, 0, false, OpeningDepth(box, lead.Transform.Scale), CutJambs);
+            wall = WallsAt(probe, lead.Transform, ids).FirstOrDefault() ?? throw new InvalidOperationException(Loc.T("No wall found where the selection stands: move it into the wall first."));
+            if (RefuseRemoteLocked([wall])) throw new InvalidOperationException(Error);
+            var at = Document.TryGetObject(wall)!.Transform;
+            var cut = OpeningLink.Of(lead.Id, lead.Transform, probe, lead.Transform).Cut(lead.Transform, at, CutJambs) with { Link = null };
+            Document.PlaceInWall(wall, null, lead.Id, lead.Transform, cut, Loc.T("Open the wall"));
+        });
+        if (done) Status = Loc.F("Wall opened for {0}: the opening follows it.", name);
+        return done;
+    }
+
+    public bool HasOpening(IEnumerable<string> ids) => ids.Any(id => Document.WallOf(id) is not null);
+
+    public void UnlinkOpenings(IReadOnlyList<string> ids)
+    {
+        if (Apply(() => { foreach (var id in ids) Document.UnlinkOpening(id); })) Status = Loc.T("The opening stays where it is.");
+    }
+
+    // Commits a move. A window that left its wall for another takes its opening along: the old wall
+    // closes, the new one opens. Anywhere else the document moves the opening within its own wall.
+    private void CommitTransforms(IReadOnlyDictionary<string, PlacementTransform> moves)
+    {
+        if (OtherWall(moves) is not { } other) { Document.TransformMany(moves); return; }
+        Document.PlaceInWall(other.Wall, null, other.Piece, moves[other.Piece], other.Cut, Loc.T("Move to another wall"), moves);
+    }
+
+    private (string Wall, string Piece, CutBoxOp Cut)? OtherWall(IReadOnlyDictionary<string, PlacementTransform> moves)
+    {
+        if (moves.Count > 200) return null;
+        var linked = Document.OpeningsOf(moves.Keys);
+        // Several windows, or a window moved with its wall: each opening stays in its own wall.
+        if (linked.Count != 1 || moves.ContainsKey(linked[0].Wall)) return null;
+        var (wall, piece, link) = linked[0];
+        var at = moves[piece];
+        var opening = new CutBoxOp(link.Center, link.Rotation, link.HalfSize);
+        var walls = WallsAt(opening, at, moves.Keys.ToHashSet(StringComparer.Ordinal));
+        if (walls.Count == 0 || walls.Contains(wall) || RemoteLockOwner?.Invoke(walls[0]) is not null) return null;
+        return (walls[0], piece, link.Cut(at, Document.TryGetObject(walls[0])!.Transform, CutJambs) with { Link = null });
+    }
+}

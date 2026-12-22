@@ -509,6 +509,7 @@ public sealed partial class EditorDocument
         if (ReadOnly || !_undo.TryPeek(out var last) || !ReferenceEquals(last.After, Project.Changes)
             || last.Before.Added.ContainsKey(id) || !last.After.Added.TryGetValue(id, out var item)) return false;
         var after = last.After with { Added = last.After.Added.SetItem(id, item with { Transform = transform.Validated() }) };
+        after = SettleOpenings(last.After, after);
         var previous = Project;
         _undo.Pop(); _undo.Push(last with { After = after });
         Project = Project with { Changes = after }; Revision++; Sent(previous);
@@ -1162,6 +1163,7 @@ public sealed partial class EditorDocument
 
     internal void Execute(string name, ChangeSet after, bool placeNew = true)
     {
+        after = SettleOpenings(Project.Changes, after);
         DocumentEditGuard.Check?.Invoke(this, name, after, placeNew);
         DocumentChangeEvents.RaiseEditing(this);
         ExecuteStep(name, after, placeNew);
