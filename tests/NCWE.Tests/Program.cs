@@ -216,7 +216,55 @@ catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
         }
         Check(level && seen.Cast<int>().All(n => n == 1), $"the floor covers the room once (turned {yaw})");
     }
+    // Around a floor: an L of two pieces, whatever their sizes, turned; and one with a hole.
+    RoomPlan.Rect[] ell = [new(0, 0, 6, 3.3f), new(0, 3.31f, 2.6f, 7)];
+    var outline = RoomPlan.Outline(ell);
+    Check(outline.Count == 6 && outline.Count(e => e.InnerTo) == 1 && outline.Count(e => e.InnerFrom) == 1 && outline.All(e => outline.Any(o => Vector2.Distance(o.From, e.To) < .001f)), "the outline of an L closes and has one inner corner");
+    Check(RoomPlan.Outline([new(0, 0, 3, 1), new(0, 2, 3, 3), new(0, 1, 1, 2), new(2, 1, 3, 2)]).Count == 8, "a hole has an edge too");
+    foreach (float yaw in new[] { 0f, 37 })
+        foreach (bool outside in new[] { false, true })
+        {
+            var around = RoomPlan.Around(kit, ell, corner, yaw, outside); var back = new EulerAngles(-yaw, 0, 0).ToQuaternion();
+            // Each wall as the box it fills, in the floor's axes.
+            var boxes = around.Walls.Select(p =>
+            {
+                Vector3 Of(float x, float y) => Vector3.Transform(p.At.Position + Vector3.Transform(new Vector3(x, y, 0) * p.At.Scale, p.At.Rotation) - corner, back);
+                var a = Of(kit[p.Index].Start, 0); var b = Of(kit[p.Index].Start + kit[p.Index].Length, .2f); return (Min: Vector3.Min(a, b), Max: Vector3.Max(a, b));
+            }).ToArray();
+            bool On(float x, float y) => boxes.Any(b => x > b.Min.X - .001f && x < b.Max.X + .001f && y > b.Min.Y - .001f && y < b.Max.Y + .001f);
+            bool closed = true; foreach (var e in outline) for (float t = 0; t <= 1; t += .01f) { var way = Vector2.Normalize(e.To - e.From); var at = Vector2.Lerp(e.From, e.To, t) + new Vector2(-way.Y, way.X) * .1f; closed &= On(at.X, at.Y); }
+            Check(closed && On(2.7f, 3.2f) && boxes.All(b => b.Min.X > -.002f && b.Min.Y > -.002f && b.Max.X < 6.002f && b.Max.Y < 7.002f), $"walls around an L stand on it, without a gap ({yaw}, {outside})");
+            Check(around.Walls.All(p => p.At.Scale.X is > .8f and < 1.25f && p.At.Scale.Y == 1), $"its pieces are hardly stretched ({yaw}, {outside})");
+        }
+    var raised = RoomPlan.Room(kit, corner, 0, 3, 3, false, default).Raised(1.35f);
+    Check(raised.Walls.All(p => p.At.Scale == new Vector3(1, 1, 1.35f)), "a higher room is stretched in height alone");
     Check(RoomPlan.Fill(RoomPlan.Room(kit, corner, 0, 3, 3, false, default), [tiles[0]], 0).Count == 0, "no floor when the kit cannot fill it");
+    // Without a tile of one metre, the smallest is squeezed into what is left.
+    foreach (float turned in new[] { 0f, 30f })
+    {
+        var odd = RoomPlan.Room(kit, corner, turned, 5, 7, false, default); RoomPlan.Tile[] coarse = [new(3, 3, 0, -3), new(2, 1, -2, 0)]; var covered = new int[10, 14];
+        var laid = RoomPlan.Fill(odd, coarse, 0);
+        for (int i = 0; i < 10; i++) for (int j = 0; j < 14; j++)
+        {
+            var at = odd.Corner + odd.U * (i / 2f + .25f) + odd.V * (j / 2f + .25f);
+            foreach (var set in laid)
+            {
+                var t = coarse[set.Index]; var p = Vector3.Transform(at with { Z = 0 } - set.At.Position with { Z = 0 }, Quaternion.Conjugate(set.At.Rotation)) / set.At.Scale;
+                if (p.X > t.StartX && p.X < t.StartX + t.Length && p.Y > t.StartY && p.Y < t.StartY + t.Width) covered[i, j]++;
+            }
+        }
+        Check(laid.Any(p => p.At.Scale.X < .6f) && covered.Cast<int>().All(n => n == 1), $"a floor without a tile of one metre covers the room once (turned {turned})");
+    }
+    // The catalog of looks: sizes as measured, one style whatever the size.
+    var game = BuildCatalog.Styles;
+    Check(game.Count > 250 && game.Select(s => (s.Kind, s.Name)).Distinct().Count() == game.Count && game.Select(s => (s.Kind, s.Key)).Distinct().Count() == game.Count && game.All(s => s.Name.Length > 0 && s.Pieces.All(p => p.Kind == s.Kind && BuildCatalog.KeyOf(p.Path) == s.Key)), "the game's looks of walls, floors and ceilings");
+    Check(game.Where(s => s.Kind != BuildCatalog.Kind.Wall).All(s => RoomPlan.Fill(RoomPlan.Room(kit, corner, 0, 7, 5, false, default), [.. s.Pieces.Select(p => new RoomPlan.Tile((int)p.Length, (int)p.Width, 0, 0))], 0).Count > 0), "every floor and ceiling fills a room");
+    const string wallMesh = @"base\environment\architecture\common\int\int_ent_industrial_a\int_ent_industrial_a_wall_gf_h400_l300_a.mesh";
+    Check(BuildCatalog.Of(wallMesh) is { } known && known.Piece.Length == 3 && known.Style.Lengths.SequenceEqual([1, 2, 3, 6]) && known.Style.Heights.Count > 1 && !known.Style.Outside, "a wall's look has all its lengths and heights");
+    Check(BuildCatalog.KeyOf(@"a\int_ent_office_a_wall_a_l100.mesh") == BuildCatalog.KeyOf(@"a\int_ent_office_a_wall_a_l300.mesh"), "a size at the end of the name does not make another look");
+    Check(BuildCatalog.Measure(wallMesh, new(-3, 0, 0), new(0, .2f, 4)) is { Kind: BuildCatalog.Kind.Wall, Height: 4 } && BuildCatalog.Measure(wallMesh, new(-2, 0, 0), new(0, .2f, 4)) is null
+        && BuildCatalog.Measure(@"a\x_wall_door_l300_a.mesh", new(-3, 0, 0), new(0, .2f, 4)) is null && BuildCatalog.Measure(@"a\x_floor_l300_w200_a.mesh", new(-3, -2, -.2f), new(0, 0, 0)) is { Length: 3, Width: 2 }, "a name that lies about the size, and a wall with a door, are left out");
+    Check(BuildCatalog.Title("int_ent_industrial_a_wall_gf_h400_l300_a") == "Industrial A ground A (Entropism)" && BuildCatalog.Write(BuildCatalog.Read(BuildCatalog.Write(game[0].Pieces[0]))!) == BuildCatalog.Write(game[0].Pieces[0]), "looks have readable names");
     var first = RoomPlan.Room(kit, corner, 30, 3, 3, false, default); var side = first.Walls[0];
     var near = first.Corner + first.U * 3.1f - first.V * .2f;
     Check(RoomPlan.Join(near, side.At, 30, -3, 3) is { } joined && Vector3.Distance(joined, first.Corner + first.U * 3) < .001f && RoomPlan.Join(near + first.U * 3, side.At, 30, -3, 3) is null, "the next room starts at the corner of the last");
@@ -303,6 +351,42 @@ foreach (bool outside in new[] { false, true })
     }
 }
 
+// A window over the seam of two modules opens both; the last opening gone, the wall is plain again.
+foreach (float turn in new[] { 0f, .7f, 2.4f })
+{
+    var spin = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, turn); var origin = new Vector3(2600, -2590, 180);
+    PlacementTransform At(float x, float y, float z) => new(origin + Vector3.Transform(new(x, y, z), spin), spin, Vector3.One);
+    // Modules 3 m long, 4 high and 0.2 thick, from -3 to 0 along X, in view axes.
+    var module = new Bounds3(new(-3, 0, -.2f), new(0, 4, 0));
+    var opening = new CutBoxOp(new(0, .7f, 0), Quaternion.Identity, new(.5f, .7f, .3f)); var half = new Vector2(.5f, .7f);
+    var windowAt = At(0.1f, .1f, 1);
+    (Vector3 Min, Vector3 Max) Span(PlacementTransform at) => WallFit.Span(module, at, opening, windowAt);
+    var left = Span(At(0, 0, 0)); var right = Span(At(3, 0, 0));
+    Check(MathF.Abs(WallFit.Taken(left, half) - .4f) < .01f && MathF.Abs(WallFit.Taken(right, half) - .6f) < .01f && WallFit.Taken(Span(At(6, 0, 0)), half) == 0, $"each module gives its part ({turn})");
+    Check(WallFit.SameRow(left, right) && !WallFit.SameRow(left, Span(At(3, .2f, 0))) && !WallFit.SameRow(left, Span(At(0, 0, 0) with { Rotation = spin * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2) })), $"back to back and corner walls are others ({turn})");
+
+    var seam = new EditorDocument(ProjectData.Create("Seam"));
+    AuthoredPlacement New(string id, ulong mesh, PlacementTransform at) => new(id, id, new(mesh, $@"base\{mesh}.mesh"), at);
+    seam.AddBatch([New("a:l", 7, At(0, 0, 0)), New("a:r", 7, At(3, 0, 0)), New("a:far", 7, At(6, 0, 0))], [], [], "Walls");
+    CutBoxOp In(string wall, PlacementTransform at) => OpeningLink.Of("a:window", at, opening, at).Cut(at, seam.Project.Changes.Added[wall].Transform, true) with { Link = null };
+    string Open() => string.Join(' ', seam.OpeningsOf(["a:window"]).Select(o => o.Wall).Order());
+    seam.PlaceInWall("a:l", New("a:window", 9, windowAt), null, windowAt, In("a:l", windowAt), "Place window", beside: [("a:r", In("a:r", windowAt))]);
+    Check(Open() == "a:l a:r", $"both modules open ({turn})");
+    var slid = At(.2f, .1f, 1.2f); seam.Transform("a:window", slid);
+    Check(OpeningLink.Same(seam.Project.Changes.Added["a:l"].MeshEdit!.Ops.OfType<CutBoxOp>().Single(), In("a:l", slid), 1e-3f) && OpeningLink.Same(seam.Project.Changes.Added["a:r"].MeshEdit!.Ops.OfType<CutBoxOp>().Single(), In("a:r", slid), 1e-3f), $"both openings follow ({turn})");
+    var copies = seam.DuplicateMany(["a:l", "a:r", "a:window"]);
+    Check(seam.OpeningsOf([copies[2]]).Select(o => o.Wall).Order().SequenceEqual(new[] { copies[0], copies[1] }.Order()) && Open() == "a:l a:r", $"copies keep both ({turn})");
+    seam.Undo();
+    var there = At(4.5f, .1f, 1); seam.PlaceInWall("a:r", null, "a:window", there, In("a:r", there), "Move window");
+    Check(Open() == "a:r" && seam.Project.Changes.Added["a:l"].MeshEdit is null, $"the module left is plain again ({turn})");
+    seam.Undo();
+    Check(Open() == "a:l a:r", $"one undo opens both again ({turn})");
+    seam.Delete("a:window");
+    Check(seam.Project.Changes.Added["a:l"].MeshEdit is null && seam.Project.Changes.Added["a:r"].MeshEdit is null, $"both close with the window ({turn})");
+    seam.Undo();
+    Check(Open() == "a:l a:r", $"and open with it ({turn})");
+}
+
 // The construction view (ConstructionCut): one storey, without the walls in front.
 {
     // A module 3 m long, 0.2 thick, 4 high, in view axes, turned about the upright.
@@ -318,13 +402,28 @@ foreach (bool outside in new[] { false, true })
         var spin = Matrix4x4.CreateRotationY(turn * MathF.PI / 180);
         (string Id, Matrix4x4 At)[] sides = [("near", At(0, 0, 1.5f)), ("far", At(0, 0, -1.5f)), ("left", At(-1.5f, 0, 0, 90)), ("right", At(1.5f, 0, 0, 90))];
         var walls = sides.Select(s => Wall(s.Id, s.At * spin)).Concat(sides.Select(s => Wall(s.Id + "2", s.At * spin * Matrix4x4.CreateTranslation(0, 4.2f, 0)))).ToArray();
-        var storeys = ConstructionCut.Storeys(walls);
-        Check(storeys.Count == 2 && MathF.Abs(storeys[1] - 4.2f) < .01f && MathF.Abs(ConstructionCut.TopOf(0, storeys, walls) - 4.2f) < .01f && MathF.Abs(ConstructionCut.TopOf(4.2f, storeys, walls) - 8.2f) < .01f, $"two storeys ({turn})");
-        ConstructionCut From(Vector3 eye) => new(default, 40, 0, 4.2f, ConstructionCut.InFront(walls, Vector3.Transform(eye, spin), default, 0, 40));
-        string Gone(Vector3 eye) => string.Join(' ', From(eye).Hidden.Select(w => w.Id));
-        Check(Gone(new(0, 9, 9)) == "near" && Gone(new(9, 9, 9)) == "near right" && Gone(new(0, 1.7f, 9)) == "", $"the walls in front go ({turn})");
+        // Under a roof seen from above, on a floor between two others, and where no wall stands.
+        var middle = Vector3.Zero; bool Is(float a, float b) => MathF.Abs(a - b) < .01f;
+        Check(Is(ConstructionCut.FloorAt(walls, new(0, .1f, 0)), 0) && Is(ConstructionCut.FloorAt(walls, new(0, 8.2f, 0)), 4.2f) && Is(ConstructionCut.FloorAt(walls, new(0, 2, 0)), 0) && Is(ConstructionCut.FloorAt(walls, new(40, 2, 0)), 2), $"the floor under what is looked at ({turn})");
+        Check(Is(ConstructionCut.TopOf(0, walls, middle), 4) && Is(ConstructionCut.TopOf(4.2f, walls, middle), 8.2f) && Is(ConstructionCut.TopOf(1.5f, walls, middle), 4) && Is(ConstructionCut.TopOf(30, walls, middle), 34), $"the cut is where the walls around the floor end, a landing's too ({turn})");
+        var plan = ConstructionCut.Sides(walls, 0);
+        // How the room looks from a side (degrees from +Z towards +X, before the room is turned).
+        string Low(IReadOnlyList<ConstructionCut.Side> sides, WallView view, float from) => string.Join(' ', ConstructionCut.Lowered(sides, view, ConstructionCut.Sector((from + turn) * MathF.PI / 180)).Select(w => w.Id).Order());
+        Check(plan.Count == 4 && plan.All(s => !s.Between && s.Outer is { } outer && Vector3.Dot(outer, s.Wall.Center) > 0), $"a room's walls know the way out ({turn})");
+        Check(Low(plan, WallView.Full, 0) == "" && Low(plan, WallView.Low, 0) == "far left near right", $"whole, all lowered ({turn})");
+        Check(Low(plan, WallView.Front, 0).Contains("near") && !Low(plan, WallView.Front, 0).Contains("far") && Low(plan, WallView.Front, 180).Contains("far") && !Low(plan, WallView.Front, 180).Contains("near"), $"the walls facing the camera are lowered ({turn})");
+        if (turn != 100) Check(Low(plan, WallView.Front, 0) == "near" && Low(plan, WallView.Front, 45) == "near right" && Low(plan, WallView.Front, 20) == "near" && Low(plan, WallView.Front, 270) == "left", $"by eighths of a turn ({turn})");
+        // A second room behind: the wall they share is between rooms, from any side. An alley is outside.
+        var two = walls.Concat(new[] { ("far3", At(0, 0, -4.5f)), ("left3", At(-1.5f, 0, -3, 90)), ("right3", At(1.5f, 0, -3, 90)), ("near4", At(0, 0, 4.5f)), ("far4", At(0, 0, 7.5f)), ("left4", At(-1.5f, 0, 6, 90)), ("right4", At(1.5f, 0, 6, 90)) }.Select(w => Wall(w.Item1, w.Item2 * spin))).ToArray();
+        var both = ConstructionCut.Sides(two, 0);
+        Check(string.Join(' ', both.Where(s => s.Between).Select(s => s.Wall.Id)) == "far" && both.All(s => s.Between || s.Outer is not null), $"the shared wall is between rooms, the alley is not a room ({turn})");
+        // Without one of its walls it is still a room; a wall by itself is not.
+        Check(ConstructionCut.Sides(two.Where(w => w.Id is "near" or "far" or "left"), 0).Count(s => s.Outer is not null) == 3 && ConstructionCut.Sides([walls[0]], 0).Single() is { Between: false, Outer: null } && ConstructionCut.Sides([], 0).Count == 0, $"loose walls stay whole ({turn})");
+        ConstructionCut From(Vector3 eye) => new(default, 40, 0, 4.2f, [walls[0]]);
         var cut = From(new(0, 9, 9));
         Check(sides.All(s => Bounded(cut, module, s.At * spin) == (s.Id == "near")) && sides.All(s => Bounded(cut, module, s.At * spin * Matrix4x4.CreateTranslation(0, 4.2f, 0))), $"one storey's walls stay ({turn})");
+        var its = InstanceBounds.From(module, sides[0].At * spin);
+        Check(cut.Stub("near", its) == ConstructionCut.StubHeight && cut.Stub("far", InstanceBounds.From(module, sides[1].At * spin)) is null && cut.Stub("near", InstanceBounds.From(module, At(9, 0, 9))) is null, $"a stub of the lowered wall stays ({turn})");
         // A door and a picture go with their wall; the floor, the sofa against it and another wall's picture stay.
         Check(Bounded(cut, new(new(-.5f, 0, -.12f), new(.5f, 2.6f, .12f)), At(.4f, 0, 1.5f) * spin) && Bounded(cut, new(new(-.4f, -.3f, -.02f), new(.4f, .3f, .02f)), At(0, 1.6f, 1.37f) * spin), $"what is in or on the wall goes with it ({turn})");
         Check(!Bounded(cut, new(new(-.5f, -.2f, -.5f), new(.5f, 0, .5f)), At(0, 0, 1) * spin) && !Bounded(cut, new(new(-1, 0, -.4f), new(1, .9f, .4f)), At(0, 0, .95f) * spin) && !Bounded(cut, new(new(-.4f, -.3f, -.02f), new(.4f, .3f, .02f)), At(0, 1.6f, -1.37f) * spin), $"the floor and the furniture stay ({turn})");
@@ -332,6 +431,9 @@ foreach (bool outside in new[] { false, true })
     }
     var over = new ConstructionCut(default, 10, 0, 4, []);
     Check(over.Gone(new(new(0, 9, 0), -Vector3.UnitY)) is { From: 0, To: 5 } && over.Gone(new(new(0, 2, 0), -Vector3.UnitY)) is null && over.Gone(new(new(30, 9, 0), -Vector3.UnitY)) is null, "the part of a ray that is cut away");
+    Check(over.Gone(new(new(0, 9, 0), -Vector3.UnitY), .5f) is { From: 0, To: 8.5f }, "over a stub the ray goes on");
+    Check(!over.Keeps("a:~build") && new ConstructionCut(default, 10, 0, 4, []) { Keep = "a:~build" } is var kept && kept.Keeps("a:~build#0") && !kept.Keeps("a:1"), "the piece on the cursor stays in sight");
+    Check(Enumerable.Range(-9, 19).All(n => ConstructionCut.Sector(n * MathF.PI / 4) == ((n % 8) + 8) % 8) && ConstructionCut.Sector(.38f) == 0 && ConstructionCut.Sector(.41f) == 1, "eighths of a turn");
     // A roof at 6 m and a floor at 0: the cursor meets the floor; outside the cut, the roof.
     float? Roofed(Ray3 r) => r.Origin.Y > 6 ? r.Origin.Y - 6 : r.Origin.Y > 0 ? r.Origin.Y : null;
     Check(over.Through(new(new(0, 4, 0), -Vector3.UnitY), new(0, 5, 0), r => Roofed(r with { Origin = r.Origin + new Vector3(0, 5, 0) })) is { } low && MathF.Abs(low - 9) < .001f && over.Through(new(new(30, 9, 0), -Vector3.UnitY), default, Roofed) == 3, "the cursor goes through a roof that is cut away");

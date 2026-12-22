@@ -4,6 +4,51 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — Modo de construção: câmera, barra de ferramentas e três vistas de parede
+
+- **Novo:** a tecla **B** (ou World ▸ Modo de construção) agora entra num modo: a câmera vai para cima do piso que você olha, a 60° para
+  baixo, e uma barra de ferramentas aparece embaixo da vista. **B** de novo, ou **Esc** sem nada na mão, sai e devolve a câmera ao lugar.
+- **Barra:** selecionar, paredes (abre as peças de parede do kit; arraste no chão para desenhar o cômodo), puxar, portas, janelas, móveis,
+  apagar, chão, teto, vista das paredes, encaixe e sair. Substitui a barra que ficava no topo do Outliner.
+- **Três vistas de parede**, com **Home** e **End** (ou Alt+B, ou a barra): inteiras; frente baixa (as paredes entre cômodos e as de fora
+  viradas para a câmera); todas baixas. A escolha fica salva.
+- Parede baixa vira um toco de 50 cm, que ainda se clica e se seleciona; antes ela sumia. Porta, janela e quadro somem com a parede deles.
+- Qual parede baixa depende só do giro da câmera, em oitavos de volta: andar, subir ou inclinar a câmera não faz parede piscar.
+- **Corrigido:** a parede errada sumia quando o centro da tela caía fora do cômodo.
+- **MCP:** `construction_view` ganhou `walls` (`full`, `front`, `low`) e `mode` (entra e sai como a tecla B, com a câmera).
+  `hide_front_walls` continua aceito.
+- **Sem andares:** saíram "andar de cima / de baixo". No lugar, o botão **Chão**: clique no terreno, numa laje ou num patamar, em qualquer
+  altura, e os cômodos passam a ser desenhados ali, com uma grade de 1 m mostrando o plano. Page Up e Page Down agora só mudam a altura do
+  corte, e o botão **Teto** mostra ou esconde o que está acima.
+- **Desenhar paredes com opções à vista:** o botão Paredes já deixa uma parede na mão, e uma segunda barra mostra a forma (cômodo, uma parede,
+  em volta de um piso), as larguras que aquele kit tem (misturar ou só uma), a altura e se leva piso e teto. As medidas aparecem na vista.
+- **Altura da parede:** qualquer valor de 0,5 a 20 m. Usa a altura mais próxima que o kit tem (o industrial tem 2, 4 e 6 m) e estica só o que
+  falta. Janela, porta, teto e puxar parede funcionam na parede esticada.
+- **Em volta de um piso:** aponte para um piso colocado no projeto, mesmo em L ou de várias peças; a borda inteira ganha paredes.
+- **Catálogo de estilos (Adicionar ▸ Paredes, pisos):** um cartão por estilo do jogo, com foto, em vez de centenas de peças soltas: 300 de
+  parede (internas, externas, com janelas), 51 de piso e 36 de teto, com busca. Parede, piso e teto são escolhas separadas e combinam entre
+  si. As medidas foram tiradas das malhas do jogo, porque muitos nomes não dizem o tamanho certo.
+- **MCP:** no `construction_view` saiu `storey` (use `floor_z`, qualquer altura) e entrou `roof`.
+- **Provado:** 332 testes e, no Studio, provas do modo, do desenho, dos estilos, dos furos e de puxar parede, com fotos. Falta: arrastar com o mouse de
+  verdade nesta versão, e no jogo.
+- Parede muito esticada (mais de 1,5 vez) deforma a textura; a linha de status avisa. "Em volta de um piso" só vale para peças do projeto e
+  pode esticar um pouco a largura das peças; parede assim esticada não pode ser puxada depois.
+- **Limites:** "Drop to ground" (End) fica sem tecla dentro do modo; o botão da barra lateral continua. Parede solta, que não fecha cômodo,
+  só baixa em "todas baixas". Em fachada do jogo com muitos vãos, o lado de dentro é uma estimativa.
+- A primeira abertura desta versão recompila os gráficos e demora alguns minutos.
+
+## 2026-12-22 — Batente sem vão, janela na emenda e outros consertos do modo de construção
+
+- **Corrigido:** o furo da parede tinha 3 cm de folga em volta da janela ou da porta, e a luz passava por ali. Agora ele termina 2 mm para
+  dentro do batente. Peça colocada antes disto: selecione-a e use "Abrir a parede aqui" para refazer o furo.
+- **Corrigido:** janela ou porta movida para cima da emenda de duas peças de parede só abria uma delas. Agora abre as duas, num só desfazer,
+  e fecha a que ficou para trás. Vale também para "Abrir a parede aqui" e para o `place_in_wall` (resposta: `beside`).
+- **Corrigido:** parede que já teve um furo e foi fechada volta a ser uma parede comum; antes ela segurava o "puxar paredes" (P).
+- **MCP:** no `place_in_wall`, `gap` 0,03 traz de volta a folga antiga; ponto fora da face da parede é levado até ela (a peça ficava ao lado).
+- **Provado:** com malhas do jogo, 13.440 raios em volta da janela e 10.080 em volta da porta, em 4 paredes: nenhum passa, numa peça só e na emenda,
+  nem olhando a 63° de lado; no Studio, 25 conferências.
+- **Limites:** o furo é retangular, do tamanho da peça. Persiana ou peça quebrada, de borda irregular, ainda pode mostrar fresta.
+
 ## 2026-12-22 — Puxar uma parede pronta: o cômodo acompanha
 
 - **Novo:** a tecla **P** (ou World ▸ Puxar paredes) liga o modo. Arraste uma parede para fora ou para dentro: ela anda reta, as paredes

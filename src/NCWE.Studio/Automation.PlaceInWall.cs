@@ -77,6 +77,16 @@ internal sealed partial class Automation
 
         float bottom = ground + sill;
 
+        // A point off the wall's face (its bounds reach further than the face) would leave the piece beside
+        // the wall, light showing past its frame: then it goes to the middle of the wall's thickness.
+        var whole = (await s.EditSource(s.Document.TryGetObject(wallId)!.Mesh!.Hash)).Mesh; var standing = s.Document.TryGetObject(wallId)!.Transform.ViewMatrix;
+        var level = point with { Z = bottom + height / 2 };
+        if (WallFit.Hit(whole, standing, new(Coordinates.GameToView(level + normal * .8f), Coordinates.GameToView(-normal)), 1.6f) is { } face)
+        {
+            float front = .8f - face.Distance, back = front - WallFit.Thickness(whole, standing, level + normal * front, normal);
+            if (front < .01f - thickness / 2 || back > thickness / 2 - .01f) point += normal * ((front + back) / 2);
+        }
+
         // The piece faces out of the wall, its box centred on the wall point, on the ground or at the window's sill.
         bool flip = c.TryGetProperty("flip", out var flipped) && flipped.ValueKind == JsonValueKind.True;
         var transform = WallFit.Stand(new Bounds3(facts.Min, facts.Max), scale, point, bottom, normal, flip, OptFloat(c, "yaw_offset") ?? 0);
@@ -88,9 +98,11 @@ internal sealed partial class Automation
         int before = s.EditedCommitted(wallId)?.TriangleCount ?? (await s.EditSource(s.Document.TryGetObject(wallId)!.Mesh!.Hash)).Mesh.TriangleCount;
         var placement = existing is not null ? null : new AuthoredPlacement(EditorDocument.NewObjectId(), name, new MeshReference(index.Find(WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(assetPath))!.Hash, assetPath, appearance), transform);
         if (s.MeshEditId is not null) s.EndMeshEditing();
-        if (s.RemoteLocked(existing is null ? [wallId] : [wallId, existing.Id])) return new { ok = false, error = s.Error };
+        // A piece over the seam of two modules opens both.
+        var beside = s.WallAt(opening, transform, new HashSet<string>(existing is null ? [] : [existing.Id], StringComparer.Ordinal), only: wallId).Where(w => w.Wall != wallId).ToList();
+        if (s.RemoteLocked([wallId, .. beside.Select(w => w.Wall), .. existing is null ? Array.Empty<string>() : [existing.Id]])) return new { ok = false, error = s.Error };
         (string Wall, string Piece) done = ("", "");
-        if (!s.ApplyDocument(() => done = s.Document.PlaceInWall(wallId, placement, existing?.Id, transform, cut, door ? "Place door" : "Place window"))) return new { ok = false, error = s.Error };
+        if (!s.ApplyDocument(() => done = s.Document.PlaceInWall(wallId, placement, existing?.Id, transform, cut, door ? "Place door" : "Place window", beside: beside))) return new { ok = false, error = s.Error };
         s.SelectMany([done.Piece], recordHistory: false);
         // The wall as it is now drawn.
         for (int i = 0; i < 200 && s.MeshEditError(done.Wall) is null && (s.EditedCommitted(done.Wall) is null || s.MeshEditPending(done.Wall)); i++) await Task.Delay(30);
@@ -102,7 +114,7 @@ internal sealed partial class Automation
             ok = true, kind, id = done.Piece, wall = done.Wall, normal = A(normal), ground = R(ground), ground_from = groundFrom, sill = R(sill),
             piece = new { size = A(size), width = R(width), thickness = R(thickness), height = R(height), position = A(position), yaw = R(yaw) },
             opening = new { center = A(new Vector3(point.X, point.Y, cutBottom + cutHeight / 2)), width = R(width + 2 * gap), height = R(cutHeight), depth = R(depth), bottom = R(cutBottom) },
-            faces_before = before, faces = after,
+            faces_before = before, faces = after, beside = beside.Count,
             warning = after == before ? "The wall's geometry did not change: the opening may have missed it (check point, normal and depth)." : null,
             note = "One undo step. The opening belongs to the piece: it follows it when it moves, and closes when it is deleted. Use the returned wall id (a game wall becomes a project copy)."
         };

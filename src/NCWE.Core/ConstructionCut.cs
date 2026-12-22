@@ -3,8 +3,11 @@ using System.Numerics;
 
 namespace NCWE.Core;
 
-// The construction view: one storey seen from above, without its ceiling, what is over it and the
-// walls between the eye and the place looked at. A way of looking only: nothing of it is saved or
+// How a storey's walls are shown in the construction view (ConstructionCut.Lowered).
+public enum WallView { Full, Front, Low }
+
+// The construction view: one storey seen from above, without its ceiling and what is over it, some
+// of its walls lowered to a stub. A way of looking only: nothing of it is saved or
 // exported. View axes (Y up, metres). StudioSession.Construction makes it; the renderer leaves out
 // what it hides and cuts the rest at Top; rays from the cursor go through what is gone.
 public sealed class ConstructionCut(Vector3 focus, float radius, float level, float top, IReadOnlyList<ConstructionCut.Wall> hidden)
@@ -17,6 +20,18 @@ public sealed class ConstructionCut(Vector3 focus, float radius, float level, fl
     public float Level { get; } = level;
     public float Top { get; } = top;
     public IReadOnlyList<Wall> Hidden { get; } = hidden;
+
+    // Things whose id starts with this are never left out: the piece on the cursor.
+    public string? Keep { get; init; }
+    public bool Keeps(string id) => Keep is not null && id.StartsWith(Keep, StringComparison.Ordinal);
+
+    // How much of a lowered wall is left standing, from the storey's floor.
+    public const float StubHeight = .5f;
+    private readonly HashSet<string> _ids = [.. hidden.Select(w => w.Id)];
+
+    // The height a lowered wall ends at; null: the thing is no lowered wall. What hangs in or on one
+    // is left out whole (Hides).
+    public float? Stub(string id, in InstanceBounds box) => _ids.Contains(id) && OnHidden(box) ? Level + StubHeight : null;
 
     // Under this a panel is furniture; over this it is thicker than a wall.
     private const float LeastHeight = 2.3f, MostThickness = .8f, LeastLength = .5f;
@@ -36,48 +51,116 @@ public sealed class ConstructionCut(Vector3 focus, float radius, float level, fl
         return new(id, center, new(-along.Z, 0, along.X), along, length, thickness, center.Y - height, center.Y + height);
     }
 
-    // The floor heights walls stand on, from the lowest: walls within a step of each other are one
-    // storey, at the height most of them (by length) stand on.
-    public static IReadOnlyList<float> Storeys(IEnumerable<Wall> walls, float step = 1.8f)
+    // The floor to work on at a place seen at a height: the highest one that walls around it stand on
+    // under that height (looked at from above, a house shows its roof first), or the height itself.
+    public static float FloorAt(IEnumerable<Wall> walls, Vector3 at, float reach = 8)
     {
-        var levels = new List<float>(); var group = new List<Wall>();
-        void Close()
-        {
-            if (group.Count == 0) return;
-            levels.Add(group.GroupBy(w => MathF.Round(w.Low * 10)).OrderByDescending(g => g.Sum(w => w.HalfLength)).First().Average(w => w.Low));
-            group.Clear();
-        }
-        foreach (var wall in walls.OrderBy(w => w.Low))
-        {
-            if (group.Count > 0 && wall.Low - group[0].Low > step) Close();
-            group.Add(wall);
-        }
-        Close();
-        return levels;
+        var under = walls.Where(w => w.Low <= at.Y + .6f && at.Y - w.Low < 8.5f && Away(w, at) < reach).ToArray();
+        if (under.Length == 0) return at.Y;
+        float highest = under.Max(w => w.Low);
+        // Of the walls that stand about there, the height most of them (by length) stand on.
+        return under.Where(w => highest - w.Low < .3f).GroupBy(w => MathF.Round(w.Low * 10)).OrderByDescending(g => g.Sum(w => w.HalfLength)).First().Average(w => w.Low);
     }
 
-    // Where a storey ends: at the next one, or at the height its own walls reach.
-    public static float TopOf(float level, IReadOnlyList<float> storeys, IEnumerable<Wall> walls)
+    // Where the walls around a place end, over a floor: the middle one of the nearest. A floor may lie
+    // anywhere up those walls (a landing, a platform); without walls, 4 m.
+    public static float TopOf(float level, IEnumerable<Wall> walls, Vector3 at)
     {
-        float next = storeys.Where(s => s > level + 1.8f).DefaultIfEmpty(float.PositiveInfinity).Min();
-        if (next - level <= 8) return next;
-        var tops = walls.Where(w => MathF.Abs(w.Low - level) < .5f).Select(w => w.High - level).Order().ToArray();
-        return level + (tops.Length == 0 ? 4 : Math.Clamp(tops[tops.Length / 2], 2.2f, 8));
+        var tops = walls.Where(w => w.Low <= level + .5f && w.High >= level + 1.5f).OrderBy(w => Away(w, at)).Take(8).Select(w => w.High).Order().ToArray();
+        return tops.Length == 0 ? level + 4 : MathF.Min(tops[tops.Length / 2], level + 20);
     }
 
-    // The walls of the storey between the eye and the focus: each one whose plane parts the two.
-    // Seen from under the height of a person standing on the storey, none: the eye is among them.
-    public static IReadOnlyList<Wall> InFront(IEnumerable<Wall> walls, Vector3 eye, Vector3 focus, float level, float radius)
+    // How far a place is from a wall, seen from above.
+    private static float Away(Wall wall, Vector3 at)
     {
-        if (eye.Y < level + 2.2f) return [];
-        var front = new List<Wall>();
-        foreach (var wall in walls)
+        var from = (at - wall.Center) with { Y = 0 }; float along = Vector3.Dot(from, wall.Along);
+        return (from - wall.Along * Math.Clamp(along, -wall.HalfLength, wall.HalfLength)).Length();
+    }
+
+    // What stands on each side of a storey's wall. Between: rooms on both; Outer: the way out of the
+    // house it closes; neither: a wall by itself.
+    public readonly record struct Side(Wall Wall, bool Between, Vector3? Outer);
+
+    // The walls of a storey, each told from inside or outside. The floor plan is filled from its
+    // edge: what is not reached is a room. Where the walls leave a way in (a storefront, a room half
+    // built), a place with walls on most sides counts as one.
+    public static IReadOnlyList<Side> Sides(IEnumerable<Wall> walls, float level)
+    {
+        var storey = walls.Where(w => w.Low <= level + 1 && w.High >= level + 1.5f).ToArray();
+        if (storey.Length == 0) return [];
+        const float step = .25f, margin = 1;
+        float reachX(Wall w) => MathF.Abs(w.Along.X) * w.HalfLength + MathF.Abs(w.Normal.X) * w.HalfThickness;
+        float reachZ(Wall w) => MathF.Abs(w.Along.Z) * w.HalfLength + MathF.Abs(w.Normal.Z) * w.HalfThickness;
+        float left = storey.Min(w => w.Center.X - reachX(w)) - margin, near = storey.Min(w => w.Center.Z - reachZ(w)) - margin;
+        int width = (int)MathF.Ceiling((storey.Max(w => w.Center.X + reachX(w)) + margin - left) / step), depth = (int)MathF.Ceiling((storey.Max(w => w.Center.Z + reachZ(w)) + margin - near) / step);
+        // 1: a wall, 2: reached from outside.
+        var plan = new byte[width * depth];
+        foreach (var wall in storey)
         {
-            if (wall.Low > level + 1 || wall.High < level + 1.5f || Flat(wall.Center - focus) > radius) continue;
-            float ours = Vector3.Dot(focus - wall.Center, wall.Normal), its = Vector3.Dot(eye - wall.Center, wall.Normal);
-            if (MathF.Abs(ours) > .3f && ours * its < 0) front.Add(wall);
+            // Modules that do not quite meet still close the room.
+            float along = wall.HalfLength + .3f, across = wall.HalfThickness + .15f, x = MathF.Abs(wall.Along.X) * along + MathF.Abs(wall.Normal.X) * across, z = MathF.Abs(wall.Along.Z) * along + MathF.Abs(wall.Normal.Z) * across;
+            for (int i = Math.Max(0, (int)((wall.Center.X - x - left) / step)); i <= Math.Min(width - 1, (int)((wall.Center.X + x - left) / step)); i++)
+            for (int j = Math.Max(0, (int)((wall.Center.Z - z - near) / step)); j <= Math.Min(depth - 1, (int)((wall.Center.Z + z - near) / step)); j++)
+            {
+                var from = new Vector3(left + (i + .5f) * step - wall.Center.X, 0, near + (j + .5f) * step - wall.Center.Z);
+                if (MathF.Abs(Vector3.Dot(from, wall.Along)) <= along && MathF.Abs(Vector3.Dot(from, wall.Normal)) <= across) plan[j * width + i] = 1;
+            }
         }
-        return front;
+        var open = new Stack<int>();
+        void Reach(int i, int j) { if (i >= 0 && j >= 0 && i < width && j < depth && plan[j * width + i] == 0) { plan[j * width + i] = 2; open.Push(j * width + i); } }
+        for (int i = 0; i < width; i++) { Reach(i, 0); Reach(i, depth - 1); }
+        for (int j = 0; j < depth; j++) { Reach(0, j); Reach(width - 1, j); }
+        while (open.TryPop(out int at)) { int i = at % width, j = at / width; Reach(i - 1, j); Reach(i + 1, j); Reach(i, j - 1); Reach(i, j + 1); }
+        bool Closed(Vector3 at)
+        {
+            int i = (int)MathF.Floor((at.X - left) / step), j = (int)MathF.Floor((at.Z - near) / step);
+            return i >= 0 && j >= 0 && i < width && j < depth && plan[j * width + i] == 0;
+        }
+
+        var sides = new Side[storey.Length];
+        for (int k = 0; k < storey.Length; k++)
+        {
+            var wall = storey[k]; var off = wall.Normal * (wall.HalfThickness + .5f);
+            // Three places along it: one may fall on a wall that meets it there.
+            bool Any(Vector3 off, Func<Vector3, bool> test) => test(wall.Center + off) || test(wall.Center + off + wall.Along * wall.HalfLength * .5f) || test(wall.Center + off - wall.Along * wall.HalfLength * .5f);
+            bool front = Any(off, Closed), back = Any(-off, Closed);
+            if (!front && !back) { front = Within(wall.Center + off); back = Within(wall.Center - off); }
+            sides[k] = new(wall, front && back, front == back ? null : front ? -wall.Normal : wall.Normal);
+        }
+        return sides;
+
+        // Walls on most sides. Beside a straight wall, half the ways around meet it at most.
+        bool Within(Vector3 at)
+        {
+            var around = storey.Where(w => Flat(w.Center - at) < 15 + w.HalfLength).ToArray(); int met = 0;
+            for (int i = 0; i < 12; i++)
+            {
+                var (sin, cos) = MathF.SinCos((i + .37f) * MathF.PI / 6); var way = new Vector3(cos, 0, sin);
+                foreach (var wall in around)
+                {
+                    float across = Vector3.Dot(way, wall.Normal);
+                    if (MathF.Abs(across) < 1e-4f) continue;
+                    float far = Vector3.Dot(wall.Center - at, wall.Normal) / across;
+                    if (far < 0 || far > 15 || MathF.Abs(Vector3.Dot(at + way * far - wall.Center, wall.Along)) > wall.HalfLength + .1f) continue;
+                    met++; break;
+                }
+            }
+            return met >= 8;
+        }
+    }
+
+    // The eighth of a turn the camera looks from (SceneCamera.Yaw). Only it says which walls are in
+    // front: moving, or looking further up or down, changes none, so walls do not flicker.
+    public static int Sector(float yaw) => ((int)MathF.Round(yaw / (MathF.PI / 4)) % 8 + 8) % 8;
+
+    // The walls lowered to a stub. Front: those between rooms, and those of the outline whose outer
+    // side faces the camera. Low: all of the storey.
+    public static IReadOnlyList<Wall> Lowered(IReadOnlyList<Side> sides, WallView view, int sector)
+    {
+        if (view == WallView.Full) return [];
+        var (sin, cos) = MathF.SinCos(sector * MathF.PI / 4); var camera = new Vector3(sin, 0, cos);
+        // Within an eighth and a half to either side.
+        return [.. sides.Where(s => view == WallView.Low || s.Between || s.Outer is { } outer && Vector3.Dot(outer, camera) > .3827f).Select(s => s.Wall)];
     }
 
     // The hidden walls by the cells of the floor plan they reach: asked for every instance of a frame.
@@ -100,7 +183,8 @@ public sealed class ConstructionCut(Vector3 focus, float radius, float level, fl
 
     private static float Flat(Vector3 v) => MathF.Sqrt(v.X * v.X + v.Z * v.Z);
 
-    // Whether a thing is left out whole: over the storey, its ceiling, a hidden wall or what hangs in or on one.
+    // Whether a thing is left out whole: over the storey, its ceiling, or what hangs in or on a lowered
+    // wall. A lowered wall answers yes too: ask Stub first.
     public bool Hides(in InstanceBounds box)
     {
         float dx = box.Center.X - Focus.X, dz = box.Center.Z - Focus.Z;
@@ -108,6 +192,11 @@ public sealed class ConstructionCut(Vector3 focus, float radius, float level, fl
         float low = box.Center.Y - box.Extents.Y;
         if (low >= Top - .6f) return true;
         if (low >= Level + 2 && box.Extents.Y < .35f && MathF.Max(box.Extents.X, box.Extents.Z) > .4f) return true;
+        return OnHidden(box);
+    }
+
+    private bool OnHidden(in InstanceBounds box)
+    {
         if (!_near.TryGetValue((CellOf(box.Center.X), CellOf(box.Center.Z)), out var near)) return false;
         foreach (var wall in near)
         {
@@ -125,8 +214,10 @@ public sealed class ConstructionCut(Vector3 focus, float radius, float level, fl
     }
 
     // The part of a ray that runs where everything is cut away, if any: over Top, around the focus.
-    public (float From, float To)? Gone(Ray3 ray)
+    // stub: over the height of a lowered wall instead.
+    public (float From, float To)? Gone(Ray3 ray, float? stub = null)
     {
+        float Top = stub ?? this.Top;
         float from = 0, to = float.PositiveInfinity;
         if (MathF.Abs(ray.Direction.Y) < 1e-6f) { if (ray.Origin.Y <= Top) return null; }
         else
@@ -148,10 +239,10 @@ public sealed class ConstructionCut(Vector3 focus, float radius, float level, fl
 
     // The first hit that is not cut away; `hit` answers the nearest along a ray. offset: the ray's
     // origin is relative to it.
-    public float? Through(Ray3 ray, Vector3 offset, Func<Ray3, float?> hit)
+    public float? Through(Ray3 ray, Vector3 offset, Func<Ray3, float?> hit, float? stub = null)
     {
         var first = hit(ray);
-        if (first is not { } distance || Gone(new(ray.Origin + offset, ray.Direction)) is not { } gone || distance <= gone.From || distance >= gone.To) return first;
+        if (first is not { } distance || Gone(new(ray.Origin + offset, ray.Direction), stub) is not { } gone || distance <= gone.From || distance >= gone.To) return first;
         if (float.IsPositiveInfinity(gone.To)) return null;
         return hit(new(ray.Origin + ray.Direction * gone.To, ray.Direction)) is { } later ? gone.To + later : null;
     }

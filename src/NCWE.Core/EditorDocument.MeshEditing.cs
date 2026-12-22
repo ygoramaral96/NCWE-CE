@@ -26,7 +26,7 @@ public sealed partial class EditorDocument
     {
         if (!CanEditMesh(id, out var reason)) throw new InvalidOperationException(reason);
         var item = GetObject(id);
-        if (item.Added is { } added)
+        if (item.Added is not null && changes.Added.TryGetValue(id, out var added))
         {
             if (added.MeshEdit is not null) return (changes, id);
             return (changes with { Added = changes.Added.SetItem(id, added with { MeshEdit = new MeshEditDefinition(id, item.Name, added.Mesh) }) }, id);

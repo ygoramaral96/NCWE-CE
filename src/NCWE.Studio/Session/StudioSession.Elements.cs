@@ -56,7 +56,6 @@ internal sealed partial class StudioSession
         if (ArmedElement is not { } stamp) return null;
         // A decal lies on the surface clicked, whichever way it faces (a wall, a ceiling).
         var surface = stamp.Properties.Kind == ElementKind.Decal ? SurfaceUnder(pixel, viewport) : null;
-        if (surface is { } under && OnStorey(under.Point, pixel, viewport) != under.Point) surface = null;
         var id = surface is { } on ? AddElementAt(stamp, on.Point, on.Normal) : AddElementAt(stamp, PlacementPoint(pixel, viewport));
         if (id is not null) Status = Loc.F("{0} placed. Click again for another, Esc to stop.", stamp.Name);
         return id;

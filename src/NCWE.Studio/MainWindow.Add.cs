@@ -46,13 +46,13 @@ public sealed partial class MainWindow
 
     internal void ShowAddCategory(string category)
     {
-        if (category is not ("Props" or "Lights" or "Door" or "Roads" or "Elevators" or "Vfx" or "Decal" or "Sound" or "Collision" or "Prefabs" or "Custom" or "Materials" or "Probes")) category = "Props";
+        if (category is not ("Props" or "Lights" or "Door" or "Roads" or "Elevators" or "Vfx" or "Decal" or "Sound" or "Collision" or "Prefabs" or "Custom" or "Materials" or "Probes" or "Kits")) category = "Props";
         if (SidebarTabs.SelectedItem != AddTab) SidebarTabs.SelectedItem = AddTab;
         bool changed = category != _addCategory;
         _addCategory = category; _settings.AddCategory = category;
-        foreach (var button in new[] { AddPropsButton, AddLightsButton, AddDoorsButton, AddRoadsButton, AddElevatorsButton, AddVfxButton, AddDecalsButton, AddSoundsButton, AddCollisionButton, AddPrefabsButton, AddCustomButton, AddMaterialsButton, AddProbesButton })
+        foreach (var button in new[] { AddKitsButton, AddPropsButton, AddLightsButton, AddDoorsButton, AddRoadsButton, AddElevatorsButton, AddVfxButton, AddDecalsButton, AddSoundsButton, AddCollisionButton, AddPrefabsButton, AddCustomButton, AddMaterialsButton, AddProbesButton })
             button.IsChecked = (string)button.Tag == category;
-        bool cards = category is "Props" or "Door" or "Roads" or "Elevators" or "Custom", list = category is "Vfx" or "Decal" or "Sound" or "Probes";
+        bool cards = category is "Props" or "Door" or "Roads" or "Elevators" or "Custom" or "Kits", list = category is "Vfx" or "Decal" or "Sound" or "Probes";
         AddGrid.Visibility = cards ? Visibility.Visible : Visibility.Collapsed;
         if (!cards) AddGrid.HideHover();
         HideEffectHover();
@@ -64,6 +64,7 @@ public sealed partial class MainWindow
         AddSearchRow.Visibility = cards || list || category is "Prefabs" or "Materials" ? Visibility.Visible : Visibility.Collapsed;
         RoadFamilyFilter.Visibility = category == "Roads" ? Visibility.Visible : Visibility.Collapsed;
         PropCategoryFilter.Visibility = category == "Props" ? Visibility.Visible : Visibility.Collapsed;
+        KitFilter.Visibility = category == "Kits" ? Visibility.Visible : Visibility.Collapsed;
         AddLibraryButton.Visibility = category is "Props" or "Door" ? Visibility.Visible : Visibility.Collapsed;
         ImportModelButton.Visibility = category == "Custom" ? Visibility.Visible : Visibility.Collapsed;
         ImportSoundButton.Visibility = category == "Sound" ? Visibility.Visible : Visibility.Collapsed;
@@ -71,6 +72,7 @@ public sealed partial class MainWindow
         AddSearch.PlaceholderText = category switch
         {
             "Props" => Loc.T("Search props: chair, neon sign, vending machine…"),
+            "Kits" => Loc.T("Search looks: industrial, apartment, office, Kitsch…"),
             "Door" => Loc.T("Search doors: single, double, gate, garage, shutter…"),
             "Roads" => Loc.T("Search: 2x2, sidewalk, highway, dirt…"),
             "Elevators" => Loc.T("Search elevators: industrial, open, megabuilding…"),
@@ -137,6 +139,9 @@ public sealed partial class MainWindow
                 AddCount.Text = Loc.F("{0:N0} of {1:N0} doors and gates · decorative ones (never open) last", shown.Count, doors.Count);
                 break;
             }
+            case "Kits":
+                ShowKits(s);
+                break;
             case "Elevators":
                 ShowElevatorTypes(s);
                 break;
@@ -181,6 +186,7 @@ public sealed partial class MainWindow
     {
         if (_addCategory == "Roads") { ChooseRoadCard(item); return; }
         if (_addCategory == "Elevators") { ChooseElevatorCard(item); return; }
+        if (_addCategory == "Kits") { ChooseKit(item); return; }
         _addChosen = item; _addAppearance = "";
         UpdateAddSelection();
         if (item is { IsEntity: true } && Session is { } s) _ = LoadAppearances(s, item);
@@ -218,6 +224,7 @@ public sealed partial class MainWindow
         SoundActions.Visibility = Visibility.Collapsed;
         if (_addCategory == "Roads") { UpdateRoadChoice(); return; }
         if (_addCategory == "Elevators") { UpdateElevatorChoice(); return; }
+        if (_addCategory == "Kits") { UpdateKitChoice(); return; }
         if (_addCategory == "Prefabs")
         {
             AddSelectionBar.Visibility = _prefabChosen is null ? Visibility.Collapsed : Visibility.Visible;
@@ -258,6 +265,7 @@ public sealed partial class MainWindow
     {
         if (_addCategory == "Roads") { ChooseRoadCard(item); if (inFront && Session is { } s) { SetTool(EditorTool.Road); s.StartRoadDrawing(); } return; }
         if (_addCategory == "Elevators") { ChooseElevatorCard(item); PlaceElevator(inFront); return; }
+        if (_addCategory == "Kits") { ChooseKit(item); return; }
         if (!ReferenceEquals(_addChosen, item)) { _addChosen = item; _addAppearance = ""; }
         _suppressInspectorSwitch = true;
         if (PlaceFromLibrary(item.Resource, item.IsEntity, _addAppearance, inFront) is { } status && Session is { } session) session.Status = status;

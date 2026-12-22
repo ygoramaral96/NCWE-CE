@@ -275,6 +275,10 @@ internal sealed partial class Automation : IDisposable
                 }
                 if (c.TryGetProperty("fit", out var fit)) _window.SetFitWalls(fit.GetBoolean());
                 if (c.TryGetProperty("preview", out var preview)) _window.SetPlacePreview(preview.GetBoolean());
+                if (c.TryGetProperty("shape", out _) || c.TryGetProperty("height", out _) || c.TryGetProperty("length", out _) || c.TryGetProperty("surfaces", out _))
+                    s.SetDraw(c.TryGetProperty("shape", out var shape) ? Enum.Parse<DrawShape>(shape.GetString()!, true) : null, c.TryGetProperty("height", out _) ? F("height") : null, c.TryGetProperty("length", out _) ? Int(c, "length", 0) : null, c.TryGetProperty("surfaces", out _) ? Int(c, "surfaces", 0) : null);
+                if (c.TryGetProperty("floor_look", out _) || c.TryGetProperty("ceiling_look", out _)) s.SetDraw(floor: c.TryGetProperty("floor_look", out var under) ? under.GetString() : null, ceiling: c.TryGetProperty("ceiling_look", out var over) ? over.GetString() : null);
+                if (c.TryGetProperty("floor", out var floorAt)) { s.SetFloorArmed(true); s.UpdateFloorHover(new(floorAt[0].GetSingle(), floorAt[1].GetSingle()), v.ViewportPixels); await Task.Delay(300); if (!c.TryGetProperty("hold", out _)) s.ClickFloor(new(floorAt[0].GetSingle(), floorAt[1].GetSingle()), v.ViewportPixels); }
                 if (c.TryGetProperty("press", out var key)) { switch (key.GetString()) { case "R": s.FlipBuild(); break; case "Z": s.TurnBuild(45); break; case "C": s.TurnBuild(-45); break; case "F": s.NextDrawSurfaces(); break; default: s.NextBuildKind(); break; } v.HoverNow(); }
                 if (c.TryGetProperty("x", out _)) v.SimulatePointer(new(F("x"), F("y")));
                 if (c.TryGetProperty("leave", out _)) v.SimulatePointer(null);
