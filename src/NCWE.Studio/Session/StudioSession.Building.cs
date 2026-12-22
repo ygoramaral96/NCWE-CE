@@ -30,6 +30,14 @@ internal sealed partial class StudioSession
         set { if (ReferenceEquals(_armedMesh, value)) return; _armedMesh = value; SyncBuildPiece(); if (!BuildArmed) ClearBuild(); }
     }
     private ArchiveResource? _armedMesh;
+    // The appearance it is placed with (set before the mesh).
+    public string ArmedLook { get => _armedLook; set { if (value.Length == 0) value = "default"; if (_armedLook == value) return; _armedLook = value; _buildWanted = true; ClearBuild(); } }
+    private string _armedLook = "default";
+    // A mesh in the appearance asked for, or as it comes when it has no such one.
+    private MeshReference Worn(ulong hash, string path, string look) => look is "" or "default" || Index?.MeshAppearances(hash).Contains(look, StringComparer.Ordinal) != true ? new(hash, path) : new(hash, path, look);
+
+    // For a piece whose name does not say what it is, but the user does.
+    public void SetBuildAs(WallPieceKind? kind) { if (BuildArmed && _buildKind != kind) SetBuildKind(kind); }
 
     private string? _buildPath;
     private WallPieceKind? _buildKind;
@@ -132,7 +140,7 @@ internal sealed partial class StudioSession
     // The piece as an object of the scene (not in the project).
     private ScenePlacement? BuildPiece(PlacementTransform at)
     {
-        if (_armedMesh is { } mesh) return new(BuildGhostId, "", new(mesh.Hash, mesh.Path), at, null, false, false, null);
+        if (_armedMesh is { } mesh) return new(BuildGhostId, "", Worn(mesh.Hash, mesh.Path, _armedLook), at, null, false, false, null);
         return BuildStamp is { } stamp ? new(BuildGhostId, "", null, at, null, false, false, null) { Element = new(BuildGhostId, stamp.Name, Resolved(stamp).Properties, at) } : null;
     }
 
@@ -151,7 +159,10 @@ internal sealed partial class StudioSession
     {
         // A room being drawn: nothing else is on the cursor.
         if (Drawing) return true;
-        if (pixel is not { } cursor || !BuildArmed) { ClearBuild(); return false; }
+        if (pixel is not { } cursor || !BuildArmed) { _drawAt = null; CancelDraw(); ClearBuild(); return false; }
+        _drawAt = DrawsWalls && WorkFloor is { } floor ? OnLevel(cursor, viewport, floor.Level) : null;
+        if (DrawsWalls && Drawn == DrawShape.Around) { ClearBuild(); UpdateAround(cursor, viewport); return true; }
+        CancelDraw();
         _buildReading = false;
         return !free && BuildFits && UpdateInWall(cursor, viewport) || !_buildReading && Settings.PlacePreview && UpdateResting(cursor, viewport, free) || Hidden();
         bool Hidden() { ClearBuild(); return false; }
@@ -165,7 +176,8 @@ internal sealed partial class StudioSession
         var surface = SurfaceUnder(pixel, viewport, NotBuilding);
         // Across an edge the surface has no normal: the last one stands.
         var point = surface?.Point ?? PlacementPoint(pixel, viewport); var normal = _buildNormal = surface?.Normal ?? _buildNormal;
-        if (OnStorey(point, pixel, viewport) is var level && level != point) { point = level; normal = _buildNormal = Vector3.UnitZ; }
+        // Walls stand on the floor chosen in the construction mode.
+        if (_drawAt is { } level) { point = level; normal = _buildNormal = Vector3.UnitZ; }
         var on = PlaceFit.On(normal, box.Size);
         PlacementTransform at; string beside = "";
         bool furniture = _armedMesh is { } own && !own.Path.Contains(@"\architecture\", StringComparison.OrdinalIgnoreCase);
@@ -183,6 +195,8 @@ internal sealed partial class StudioSession
             // Furniture lines up with what stands beside it, not with the slab it is on.
             if (on == PlaceSurface.Floor && Settings.AlignPlaced && _armedMesh is { } mesh && _buildLift == 0 && _buildTurn % 90 == 0 && LinedUp(mesh.Hash, at, BuildGhostId, standing: furniture) is { } lined) { at = lined.Transform; beside = lined.With; }
         }
+        // One wall by itself is as high as those of a room.
+        if (DrawsWalls && Settings.DrawHeight > 0 && Settings.DrawHeight / box.Max.Z is > .1f and var tall) at = at with { Scale = new(1, 1, tall) };
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         string where = free ? Loc.T("Free") : beside.Length > 0 ? Loc.F("Lined up with {0}", beside) : on switch
         {
@@ -193,7 +207,7 @@ internal sealed partial class StudioSession
         _buildOn = on;
         if (_buildWall is not null) DropBuildWall();
         _buildNext = null;
-        if (_buildGhost is { Wall: null } same && Vector3.Distance(same.At.Position, at.Position) < .002f && MathF.Abs(Quaternion.Dot(same.At.Rotation, at.Rotation)) > .99999f) return true;
+        if (_buildGhost is { Wall: null } same && Vector3.Distance(same.At.Position, at.Position) < .002f && MathF.Abs(Quaternion.Dot(same.At.Rotation, at.Rotation)) > .99999f && same.At.Scale == at.Scale) return true;
         _buildGhost = new(null, at, null, _buildLift); _buildMoved = true;
         return true;
     }
@@ -252,6 +266,8 @@ internal sealed partial class StudioSession
         if (_buildLeft is { } left && _now > left.Until) _buildLeft = null;
         var current = _buildWall ?? _buildLeft?.Wall;
         (float Distance, Vector3 Normal)? own = current is null ? null : WallFit.Hit(current.Base, current.At.ViewMatrix, ray, reach);
+        // Of a wall the construction view lowers, only the stub is there.
+        if (own is { } above && _cut is { } storey && storey.Hidden.Any(w => w.Id == current!.Id) && (ray.Origin + ray.Direction * above.Distance).Y > storey.Level + ConstructionCut.StubHeight) own = null;
         var ignore = new HashSet<string>(StringComparer.Ordinal) { BuildGhostId };
         if (current is not null) ignore.Add(current.Id);
         float first = float.PositiveInfinity;
@@ -317,6 +333,7 @@ internal sealed partial class StudioSession
     // The click: the piece and its opening, one undo step.
     public string? PlaceBuild()
     {
+        if (_draw is { Around: true }) return EndDraw().FirstOrDefault();
         if (_buildGhost is not { } ghost || BuildPiece(ghost.At) is not { } piece) return null;
         if (ghost.Wall is null || ghost.Cut is null) return PlaceResting(ghost.At);
         if (_buildKind is not { } kind || RefuseRemoteLocked([ghost.Wall])) return null;
@@ -350,7 +367,7 @@ internal sealed partial class StudioSession
         if (_armedMesh is { } resource)
         {
             name = CustomMeshes.ByHash(resource.Hash)?.Name ?? Path.GetFileNameWithoutExtension(resource.Path);
-            if (!Apply(() => id = Document.Add(new(resource.Hash, resource.Path), at, CustomMeshes.ByHash(resource.Hash)?.Name))) return null;
+            if (!Apply(() => id = Document.Add(Worn(resource.Hash, resource.Path, _armedLook), at, CustomMeshes.ByHash(resource.Hash)?.Name))) return null;
         }
         else
         {
@@ -397,8 +414,9 @@ internal sealed partial class StudioSession
     private void UpdateBuildWall()
     {
         if (_buildGhost is not null && !BuildArmed) ClearBuild();
-        if (Drawing && !DrawsWalls) CancelDraw();
+        if (_draw is not null && !DrawsWalls) CancelDraw();
         if (PullArmed && BuildArmed) SetPullArmed(false);
+        if (FloorArmed && BuildArmed) SetFloorArmed(false);
         if (_buildGhost is not { Cut: { } hole } ghost || (_buildNext ?? _buildWall) is not { } wall || wall.Id != ghost.Wall) return;
         if (wall.Work is { } work)
         {

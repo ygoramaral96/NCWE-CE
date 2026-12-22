@@ -51,8 +51,6 @@ public sealed partial class MainWindow
         // The Outliner keeps its scroll and opens folders on demand.
         OutlinerTree.BeforeUpdate(this);
         if (Session is not { } s) return;
-        ConstructionBar.Visibility = s.Constructing ? Visibility.Visible : Visibility.Collapsed;
-        if (s.Constructing && Loc.F("Storey: {0}", s.StoreyText) is var storey && ConstructionText.Text != storey) ConstructionText.Text = storey;
         IsolationBar.Visibility = s.Isolated is null ? Visibility.Collapsed : Visibility.Visible;
         if (s.Isolated is { } isolated) IsolationText.Text = Loc.F("Isolated view: {0} object{1}", isolated.Count, (isolated.Count == 1 ? "" : "s"));
         if (_worldScope) return;
@@ -493,10 +491,6 @@ public sealed partial class MainWindow
         if (on) SetTool(NCWE.Studio.Viewport.EditorTool.Select);
         s.SetPullArmed(on);
     }
-    private void OnConstructionView(object sender, RoutedEventArgs e) => Session?.ToggleConstruction();
-    private void OnStoreyUp(object sender, RoutedEventArgs e) => Session?.StepStorey(1);
-    private void OnStoreyDown(object sender, RoutedEventArgs e) => Session?.StepStorey(-1);
-    private void OnFrontWalls(object sender, RoutedEventArgs e) => Session?.ToggleFrontWalls();
     private void OnExitIsolation(object sender, RoutedEventArgs e) => Session?.ToggleIsolation();
 
     private void Toggle(OutlinerRow row)
@@ -685,6 +679,7 @@ public sealed partial class MainWindow
         if (editable && ids.Any(id => s.Document.TryGetObject(id) is { Deleted: false, IsCollision: false } o && (o.Mesh is not null || o.Element is not null || o.Original?.Entity is not null)))
             menu.Items.Add(Item(Loc.T("Open the wall here"), "\uE8A7", () => s.OpenWallForSelection()));
         if (s.HasOpening(ids)) menu.Items.Add(Item(Loc.T("Detach from its opening"), "\uE7A7", () => s.UnlinkOpenings(ids)));
+        if (!row.IsGroup && s.CatalogPieces(ids).Count > 0) menu.Items.Add(CatalogMenu(s, ids));
         // Save as prefab, and the linked group entries.
         return LinkedGroups.ObjectMenu(menu, s);
     }

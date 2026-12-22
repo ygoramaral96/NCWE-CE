@@ -67,20 +67,21 @@ internal sealed partial class StudioSession
         return float.IsFinite(min.X) ? new(min, max) : null;
     }
 
-    // The walls an opening (in the piece's mesh space) goes through, nearest first. Rays leave from
-    // the middle and from just outside each side: a wall already open there still counts.
-    private List<string> WallsAt(CutBoxOp opening, PlacementTransform at, IReadOnlySet<string> pieces)
+    // The wall an opening (in the piece's mesh space) goes through, with each module of it that the
+    // opening reaches, and the cut in each: the nearest wall, or the one that already has the piece.
+    // Empty: no wall there.
+    internal List<(string Wall, CutBoxOp Cut)> WallAt(CutBoxOp opening, PlacementTransform at, IReadOnlySet<string> pieces, IReadOnlyCollection<string>? has = null, string? only = null)
     {
-        var model = at.ViewMatrix;
+        var model = at.ViewMatrix; var half = WallFit.HalfOf(opening, at);
         Vector3 World(Vector3 local) => Coordinates.ViewToGame(Vector3.Transform(opening.Center + Vector3.Transform(local, opening.Rotation), model));
         var centre = World(Vector3.Zero);
         var through = World(new(0, 0, opening.HalfSize.Z)) - centre;
         float reach = through.Length();
         var normal = through / reach;
-        float width = 2 * (World(new(opening.HalfSize.X, 0, 0)) - centre).Length(), height = 2 * (World(new(0, opening.HalfSize.Y, 0)) - centre).Length();
+        // Rays leave from the middle and from just outside each side: a wall already open there still counts.
         const float beside = 1.08f;
-        Vector3[] starts = [centre, World(new(opening.HalfSize.X * beside, 0, 0)), World(new(-opening.HalfSize.X * beside, 0, 0)), World(new(0, opening.HalfSize.Y * beside, 0))];
-        var found = new Dictionary<string, float>(StringComparer.Ordinal);
+        Vector3[] starts = [centre, .. new[] { beside, -beside, .95f, -.95f, .75f, -.75f, .5f, -.5f, .25f, -.25f, .05f, -.05f }.Select(x => World(new(opening.HalfSize.X * x, 0, 0))), World(new(0, opening.HalfSize.Y * beside, 0))];
+        var found = (has ?? []).Append(only ?? "").Where(id => id.Length > 0).Distinct().ToDictionary(id => id, _ => float.MaxValue, StringComparer.Ordinal);
         foreach (var start in starts)
             foreach (var direction in new[] { normal, -normal })
             {
@@ -91,9 +92,19 @@ internal sealed partial class StudioSession
                     if (!found.TryGetValue(hit.Id, out float known) || hit.Distance < known) found[hit.Id] = hit.Distance;
                 }
             }
-        // A wall holds the piece: at least as tall and as wide (a picture, a curtain or a pipe does not).
-        return [.. found.OrderBy(f => f.Value).Select(f => f.Key).Where(id => Document.TryGetObject(id) is { Mesh: not null, Deleted: false } wall && !IsStandIn(id) && Document.CanEditMesh(id, out _)
-            && GameBounds(wall) is { } box && box.Size.Z >= height * .95f && new Vector2(box.Size.X, box.Size.Y).Length() >= width * .95f)];
+        // A wall is as tall as the piece at least (a picture, a curtain or a pipe is not), and the piece takes something off it.
+        var walls = found.OrderBy(f => f.Value).Select(f => Document.TryGetObject(f.Key)).Where(w => w is { Mesh: not null, Deleted: false } && !IsStandIn(w.Id) && Document.CanEditMesh(w.Id, out _) && _assets.ContainsKey(MeshKeyFor(w.Id, w.Mesh)))
+            .Select(w => (Wall: w!, Span: WallFit.Span(_assets[MeshKeyFor(w!.Id, w.Mesh!)].Bounds, w.Transform, opening, at)))
+            .Where(w => w.Span.Max.Y - w.Span.Min.Y >= half.Y * 1.9f && WallFit.Taken(w.Span, half) > 0).ToList();
+        foreach (var wall in walls.OrderByDescending(w => has?.Contains(w.Wall.Id) == true))
+        {
+            if (only is not null && wall.Wall.Id != only) continue;
+            var row = walls.Where(w => w.Wall.Id == wall.Wall.Id || WallFit.SameRow(wall.Span, w.Span)).OrderByDescending(w => w.Wall.Id == wall.Wall.Id).ToList();
+            // As wide as the piece, by itself or with its neighbours.
+            if (wall.Span.Max.X - wall.Span.Min.X < half.X * 1.9f && row.Sum(w => WallFit.Taken(w.Span, half)) < half.X * 1.9f) continue;
+            return [.. row.Select(w => (w.Wall.Id, OpeningLink.Of("piece", at, opening, at).Cut(at, w.Wall.Transform, opening.Jambs) with { Link = null }))];
+        }
+        return [];
     }
 
     // A distant stand-in of a building: loaded with it, not drawn this close, and often before its real wall.
@@ -116,15 +127,14 @@ internal sealed partial class StudioSession
         var lead = pieces.FirstOrDefault(p => Document.WallOf(p.Id) is not null) ?? pieces.FirstOrDefault(p => p.Id == SelectedId) ?? pieces[0];
         if (PieceBox(pieces, lead.Transform) is not { } box) { Error = Loc.T("The selection is still loading: try again."); return false; }
         var ids = pieces.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        string? wall = null; string name = lead.Name;
+        string name = lead.Name;
         bool done = Apply(() =>
         {
-            var probe = OpeningFor(box, lead.Transform.Scale, 0, false, OpeningDepth(box, lead.Transform.Scale), CutJambs);
-            wall = WallsAt(probe, lead.Transform, ids).FirstOrDefault() ?? throw new InvalidOperationException(Loc.T("No wall found where the selection stands: move it into the wall first."));
-            if (RefuseRemoteLocked([wall])) throw new InvalidOperationException(Error);
-            var at = Document.TryGetObject(wall)!.Transform;
-            var cut = OpeningLink.Of(lead.Id, lead.Transform, probe, lead.Transform).Cut(lead.Transform, at, CutJambs) with { Link = null };
-            Document.PlaceInWall(wall, null, lead.Id, lead.Transform, cut, Loc.T("Open the wall"));
+            var probe = OpeningFor(box, lead.Transform.Scale, WallFit.Gap, false, OpeningDepth(box, lead.Transform.Scale), CutJambs);
+            var walls = WallAt(probe, lead.Transform, ids, [.. Document.OpeningsOf([lead.Id]).Select(o => o.Wall)]);
+            if (walls.Count == 0) throw new InvalidOperationException(Loc.T("No wall found where the selection stands: move it into the wall first."));
+            if (RefuseRemoteLocked(walls.Select(w => w.Wall))) throw new InvalidOperationException(Error);
+            Document.PlaceInWall(walls[0].Wall, null, lead.Id, lead.Transform, walls[0].Cut, Loc.T("Open the wall"), beside: walls[1..]);
         });
         if (done) Status = Loc.F("Wall opened for {0}: the opening follows it.", name);
         return done;
@@ -138,24 +148,24 @@ internal sealed partial class StudioSession
     }
 
     // Commits a move. A window that left its wall for another takes its opening along: the old wall
-    // closes, the new one opens. Anywhere else the document moves the opening within its own wall.
+    // closes, the new one opens. Over the seam of two modules both open. Anywhere else the document
+    // moves the opening within its own wall.
     private void CommitTransforms(IReadOnlyDictionary<string, PlacementTransform> moves)
     {
         if (OtherWall(moves) is not { } other) { Document.TransformMany(moves); return; }
-        Document.PlaceInWall(other.Wall, null, other.Piece, moves[other.Piece], other.Cut, Loc.T("Move to another wall"), moves);
+        Document.PlaceInWall(other.Walls[0].Wall, null, other.Piece, moves[other.Piece], other.Walls[0].Cut, Loc.T("Move to another wall"), moves, beside: other.Walls[1..]);
     }
 
-    private (string Wall, string Piece, CutBoxOp Cut)? OtherWall(IReadOnlyDictionary<string, PlacementTransform> moves)
+    private (List<(string Wall, CutBoxOp Cut)> Walls, string Piece)? OtherWall(IReadOnlyDictionary<string, PlacementTransform> moves)
     {
         if (moves.Count > 200) return null;
         var linked = Document.OpeningsOf(moves.Keys);
         // Several windows, or a window moved with its wall: each opening stays in its own wall.
-        if (linked.Count != 1 || moves.ContainsKey(linked[0].Wall)) return null;
-        var (wall, piece, link) = linked[0];
+        if (linked.Count == 0 || linked.Any(l => l.Piece != linked[0].Piece || moves.ContainsKey(l.Wall))) return null;
+        var (_, piece, link) = linked[0]; var has = linked.Select(l => l.Wall).ToHashSet(StringComparer.Ordinal);
         var at = moves[piece];
-        var opening = new CutBoxOp(link.Center, link.Rotation, link.HalfSize);
-        var walls = WallsAt(opening, at, moves.Keys.ToHashSet(StringComparer.Ordinal));
-        if (walls.Count == 0 || walls.Contains(wall) || RemoteLockOwner?.Invoke(walls[0]) is not null) return null;
-        return (walls[0], piece, link.Cut(at, Document.TryGetObject(walls[0])!.Transform, CutJambs) with { Link = null });
+        var walls = WallAt(new CutBoxOp(link.Center, link.Rotation, link.HalfSize, CutJambs), at, moves.Keys.ToHashSet(StringComparer.Ordinal), has);
+        if (walls.Count == 0 || has.SetEquals(walls.Select(w => w.Wall)) || walls.Any(w => RemoteLockOwner?.Invoke(w.Wall) is not null)) return null;
+        return (walls, piece);
     }
 }

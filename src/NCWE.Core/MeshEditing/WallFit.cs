@@ -10,8 +10,9 @@ public enum WallPieceKind { Window, Door }
 // by the Place tool (StudioSession.Building) and place_in_wall.
 public static class WallFit
 {
-    // The space left around a piece, and how high a window stands by default (metres).
-    public const float Gap = .03f, WindowSill = .9f;
+    // The space left around a piece, and how high a window stands by default (metres). Under zero: the
+    // cut ends inside the frame, so that no light shows between the two.
+    public const float Gap = -.002f, WindowSill = .9f;
 
     private static readonly string[] NotDoors = ["doorbell", "door_bell", "doorknob", "door_knob", "doorhandle", "door_handle", "doormat", "door_mat", "doorstop", "door_stop", "indoor", "outdoor"];
     private static readonly string[] NotWindows = ["windowsill", "window_sill", "window_light", "window_blind", "window_curtain", "window_ac"];
@@ -39,6 +40,46 @@ public static class WallFit
         }
         float tallest = all.Length == 0 ? 0 : all.Max(i => parts[i].Size.Z);
         return [.. all.Where(i => parts[i].Size.Z >= tallest * .6f)];
+    }
+
+    // Where a wall's box lies as seen from an opening (its width, height and depth axes, metres, from
+    // its middle). The opening is in the mesh space of a piece standing at `at`.
+    public static (Vector3 Min, Vector3 Max) Span(Bounds3 wall, PlacementTransform wallAt, CutBoxOp opening, PlacementTransform at)
+    {
+        var frame = (at with { Position = Vector3.Zero }).ViewMatrix;
+        Vector3 Axis(Vector3 unit) => Vector3.Normalize(Vector3.TransformNormal(Vector3.Transform(unit, opening.Rotation), frame));
+        var u = Axis(Vector3.UnitX); var v = Axis(Vector3.UnitY); var n = Axis(Vector3.UnitZ);
+        var model = (wallAt with { Position = wallAt.Position - at.Position }).ViewMatrix; var centre = Vector3.Transform(opening.Center, frame);
+        Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
+        for (int i = 0; i < 8; i++)
+        {
+            var corner = Vector3.Transform(new((i & 1) == 0 ? wall.Min.X : wall.Max.X, (i & 2) == 0 ? wall.Min.Y : wall.Max.Y, (i & 4) == 0 ? wall.Min.Z : wall.Max.Z), model) - centre;
+            var seen = new Vector3(Vector3.Dot(corner, u), Vector3.Dot(corner, v), Vector3.Dot(corner, n));
+            min = Vector3.Min(min, seen); max = Vector3.Max(max, seen);
+        }
+        return (min, max);
+    }
+
+    // Half an opening's width and height in the world (metres).
+    public static Vector2 HalfOf(CutBoxOp opening, PlacementTransform at)
+    {
+        float Length(Vector3 half) => Vector3.TransformNormal(Vector3.Transform(half, opening.Rotation), at.ViewMatrix).Length();
+        return new(Length(new(opening.HalfSize.X, 0, 0)), Length(new(0, opening.HalfSize.Y, 0)));
+    }
+
+    // Whether an opening takes something off a wall, and how much of its width.
+    public static float Taken((Vector3 Min, Vector3 Max) wall, Vector2 half)
+    {
+        float width = MathF.Min(wall.Max.X, half.X) - MathF.Max(wall.Min.X, -half.X), height = MathF.Min(wall.Max.Y, half.Y) - MathF.Max(wall.Min.Y, -half.Y);
+        return width > .01f && height > .01f ? width : 0;
+    }
+
+    // Two modules of one wall: they stand in the same plane (not back to back, nor round a corner).
+    public static bool SameRow((Vector3 Min, Vector3 Max) a, (Vector3 Min, Vector3 Max) b)
+    {
+        float deep = a.Max.Z - a.Min.Z, other = b.Max.Z - b.Min.Z;
+        if (MathF.Max(deep, other) > MathF.Min(deep, other) * 1.5f + .1f) return false;
+        return MathF.Abs(a.Max.Z + a.Min.Z - b.Max.Z - b.Min.Z) < .06f || MathF.Min(a.Max.Z, b.Max.Z) - MathF.Max(a.Min.Z, b.Min.Z) >= .7f * MathF.Min(deep, other);
     }
 
     // The nearest triangle a ray (view axes, world space) meets, whichever way it faces: the

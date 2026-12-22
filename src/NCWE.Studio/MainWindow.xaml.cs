@@ -279,6 +279,7 @@ public sealed partial class MainWindow : Window
         UpdateAgentFeed();
         TickLive(s, v);
         UpdateMapMarker();
+        UpdateConstructionBar(s);
         Mark("chrome");
         UpdateOutliner();
         Mark("outliner");
@@ -425,11 +426,16 @@ public sealed partial class MainWindow : Window
             if (fine || !e.KeyStatus.WasKeyDown) { v.Session.TurnBuild((e.Key == VirtualKey.Z ? 1 : -1) * (fine ? 5 : 45)); v.HoverNow(); }
             e.Handled = true; return;
         }
-        // The construction view's storeys (StudioSession.Construction); Shift: the height of the cut.
+        // The height of the construction view's cut (StudioSession.Construction); Shift: finely.
         if (!alt && v.Session.Constructing && e.Key is VirtualKey.PageUp or VirtualKey.PageDown)
         {
-            int by = e.Key == VirtualKey.PageUp ? 1 : -1;
-            if (NativeInput.IsVirtualKeyDown(NativeInput.VkShift)) v.Session.LiftCut(by * .1f); else if (!e.KeyStatus.WasKeyDown) v.Session.StepStorey(by);
+            v.Session.LiftCut((e.Key == VirtualKey.PageUp ? 1 : -1) * (NativeInput.IsVirtualKeyDown(NativeInput.VkShift) ? .05f : .25f));
+            e.Handled = true; return;
+        }
+        // How its walls are shown.
+        if (!alt && !shift && v.Session.Constructing && e.Key is VirtualKey.Home or VirtualKey.End)
+        {
+            if (!e.KeyStatus.WasKeyDown) v.Session.StepWalls(e.Key == VirtualKey.Home ? -1 : 1);
             e.Handled = true; return;
         }
         // Blender shortcuts (MainWindow.Preferences): G, R and S on the selection, before the keys' usual actions.
@@ -472,6 +478,7 @@ public sealed partial class MainWindow : Window
                 if (v.Session.Drawing) { v.Session.CancelDraw(); break; }
                 if (v.Session.Pulling) { v.Session.CancelPull(); break; }
                 if (v.Session.PullArmed) { v.Session.SetPullArmed(false); break; }
+                if (v.Session.FloorArmed) { v.Session.SetFloorArmed(false); break; }
                 v.EndInteractions();
                 if (v.Tool == EditorTool.Place) SetTool(EditorTool.Select);
                 else if (v.Session.PopulationLinking is not null) v.Session.CancelPopulationLink();
@@ -485,11 +492,13 @@ public sealed partial class MainWindow : Window
                 else if (v.Session.SelectedRoad is not null) v.Session.SelectRoad(null);
                 else if (v.Session.SelectedElevator is not null) { if (v.Session.SelectedElevatorFloor >= 0) v.Session.SelectElevatorFloor(-1); else v.Session.SelectElevator(null); }
                 else if (v.Session.SelectedNavZoneId is not null) v.Session.SelectNavZone(null);
+                // Nothing in hand: Esc leaves the construction mode.
+                else if (v.Session.Constructing && v.Tool == EditorTool.Select && v.Session.Selected is null) ToggleConstruction();
                 else v.Session.Select(null);
                 break;
             case "Hide": if (alt) v.Session.RevealAll(); else if (shift) v.Session.ToggleIsolation(); else v.Session.HideSelected(); break;
             case "PullWall": if (!e.KeyStatus.WasKeyDown) TogglePull(); break;
-            case "Construction": if (e.KeyStatus.WasKeyDown) break; if (alt) v.Session.ToggleFrontWalls(); else v.Session.ToggleConstruction(); break;
+            case "Construction": if (e.KeyStatus.WasKeyDown) break; if (alt) { if (v.Session.Constructing) v.Session.NextWalls(); } else ToggleConstruction(); break;
             case "Lock": if (alt) v.Session.UnlockAll(); else v.Session.ToggleLockSelected(); break;
             case "ToggleWalk": SetNavigation(v.Navigation == NavigationMode.Fly ? NavigationMode.Walk : NavigationMode.Fly); break;
             // Movement keys are polled by the viewport; keep them from moving focus or scrolling.
@@ -514,7 +523,7 @@ public sealed partial class MainWindow : Window
         if (_viewport is null) return;
         if (_viewport.Tool != tool) App.Breadcrumb("tool " + tool);
         if (tool != EditorTool.Place) _armedPrefab = null;
-        if (tool != EditorTool.Select) Session?.SetPullArmed(false);
+        if (tool != EditorTool.Select) { Session?.SetPullArmed(false); Session?.SetFloorArmed(false); }
         if (tool == EditorTool.Place && _selectedAsset is null && _armedPrefab is null)
         {
             ShowAddCategory("Props");

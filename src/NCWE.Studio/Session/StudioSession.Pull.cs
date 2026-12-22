@@ -2,6 +2,7 @@
 using System.Numerics;
 using System.Text.RegularExpressions;
 using NCWE.Core;
+using NCWE.Formats;
 using NCWE.Render;
 
 namespace NCWE.Studio.Session;
@@ -32,6 +33,14 @@ internal sealed partial class StudioSession
 
     private static readonly Regex TilePiece = new(@"^(?<stem>.*_(?<kind>floor|ceiling))_l(?<l>\d+)(_w(?<w>\d+))?(?<look>(_[a-z]{1,2})?)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private readonly Dictionary<string, WallKit?> _wallKits = new(StringComparer.OrdinalIgnoreCase);
+    // The user's own pieces changed: what they are part of is read again.
+    public void ForgetKits() { _wallKits.Clear(); _tileKits.Clear(); _kitPath = null; _nextPlan = 0; }
+    // A mesh of the game, or one the user imported.
+    public ArchiveResource? Resource(string path)
+    {
+        ulong hash = WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(path);
+        return Index?.Find(hash) ?? (CustomMeshes.ByHash(hash) is { } own ? new(own.Hash, own.MeshPath, "custom", own.Vertices) : null);
+    }
     private readonly Dictionary<string, IReadOnlyList<KitPiece>> _tileKits = new(StringComparer.OrdinalIgnoreCase);
     private string? _pullHover;
     private WallDrag? _pull;
@@ -45,17 +54,16 @@ internal sealed partial class StudioSession
     {
         if (PullArmed == on) return;
         CancelPull(); PullArmed = on; _pullHover = null; _nextPlan = 0;
-        if (on) Select(null, recordHistory: false);
+        if (on) { SetFloorArmed(false); Select(null, recordHistory: false); }
         Status = on ? Loc.T("Pull walls: drag a wall of a kit; the walls beside it, the floor and the ceiling follow. Esc: done.") : Loc.T("Pulling walls ended.");
     }
 
-    // A wall piece as its kit names it: a straight run, unscaled, whose mesh is loaded.
+    // A wall piece as its kit names it: a straight run, stretched in height at most, whose mesh is loaded.
     private (KitPiece Piece, RoomPlan.Wall Wall)? StraightWall(AuthoredPlacement item)
     {
-        string name = Path.GetFileNameWithoutExtension(item.Mesh.Path);
-        if (!WallPiece.IsMatch(name) || NotRun.IsMatch(name) || LengthToken.Match(name) is not { Success: true } token || Vector3.Distance(item.Transform.Scale, Vector3.One) > .002f) return null;
+        if (BuildCatalog.RunLength(item.Mesh.Path) is not { } length || Vector3.Distance(item.Transform.Scale with { Z = 1 }, Vector3.One) > .002f) return null;
         if (MathF.Abs(Vector3.Transform(Vector3.UnitZ, item.Transform.Rotation).Z) < .9999f) return null;
-        return WallsOf([new(item.Mesh, int.Parse(token.Groups[1].Value), 0)]) is [var one] ? one : null;
+        return WallsOf([new(item.Mesh, length, 0)]) is [var one] ? one : null;
     }
 
     // The kit of a wall, by its family (the name without its length).
@@ -66,8 +74,24 @@ internal sealed partial class StudioSession
         return kit;
     }
 
+    // A floor or ceiling tile and its size in metres: from the catalog, or as its name says.
+    private static (bool Floor, float Length, float Width)? TileSize(string path)
+    {
+        if (BuildCatalog.Of(path) is { Piece: { Kind: not BuildCatalog.Kind.Wall } tile }) return (tile.Kind == BuildCatalog.Kind.Floor, tile.Length, tile.Width);
+        if (TilePiece.Match(Path.GetFileNameWithoutExtension(path)) is not { Success: true } name) return null;
+        float length = int.Parse(name.Groups["l"].Value) / 100f;
+        return (name.Groups["kind"].Value.Equals("floor", StringComparison.OrdinalIgnoreCase), length, name.Groups["w"].Success ? int.Parse(name.Groups["w"].Value) / 100f : length);
+    }
+
     private IReadOnlyList<KitPiece> TileKitFor(string path)
     {
+        if (Index is not null && BuildCatalog.Of(path) is { Style: { Kind: not BuildCatalog.Kind.Wall } look2 })
+        {
+            if (!_tileKits.TryGetValue(look2.Key, out var known))
+                _tileKits[look2.Key] = known = [.. look2.Pieces.Select(p => (Piece: p, Mesh: Resource(p.Path))).Where(p => p.Mesh is not null)
+                    .Select(p => new KitPiece(new(p.Mesh!.Hash, p.Mesh.Path), (int)p.Piece.Length, (int)p.Piece.Width))];
+            return known;
+        }
         string name = Path.GetFileNameWithoutExtension(path), folder = path[..(path.LastIndexOf('\\') + 1)];
         if (TilePiece.Match(name) is not { Success: true } tile || Index is not { } index) return [];
         string stem = tile.Groups["stem"].Value, look = tile.Groups["look"].Value, key = folder + stem + "|" + look;
@@ -83,7 +107,7 @@ internal sealed partial class StudioSession
         if ((_pull?.Id ?? _pullHover) is not { } id || !Document.Project.Changes.Added.TryGetValue(id, out var wall)) return [];
         var at = PlacementTransform.Identity with { Position = wall.Transform.Position };
         var near = Document.Project.Changes.Added.Values.Where(a => Vector3.Distance(a.Transform.Position, at.Position) < PullReach).Select(a => a.Mesh.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return near.Where(p => WallPiece.IsMatch(Path.GetFileNameWithoutExtension(p))).SelectMany(p => KitFor(p)?.Walls ?? []).Concat(near.SelectMany(TileKitFor)).DistinctBy(p => p.Mesh.Hash)
+        return near.Where(p => BuildCatalog.RunLength(p) is not null).SelectMany(p => KitFor(p)?.Walls ?? []).Concat(near.SelectMany(TileKitFor)).DistinctBy(p => p.Mesh.Hash)
             .Select((piece, i) => new ScenePlacement($"{BuildGhostId}pull{i}", "", piece.Mesh, at, null, false, false, null)).ToArray();
     }
 
@@ -128,12 +152,11 @@ internal sealed partial class StudioSession
                 if (KitFor(item.Mesh.Path) is { } own && !kitOf.TryGetValue(own, out kit)) { kitOf[own] = kit = kits.Count; kits.Add([.. WallsOf(own.Walls).Select(w => w.Piece)]); }
                 if (kit < 0) { kit = kits.Count; kits.Add([]); }
                 var box = MeshBox(item.Mesh)!.Value;
-                walls.Add(new(item.Id, item.Transform, wall.Length, wall.Start, box.Min.Y, box.Max.Y, kit, item.MeshEdit is not null || item.Template is not null || IsLocked(item.Id)));
+                walls.Add(new(item.Id, item.Transform, wall.Length, wall.Start, box.Min.Y, box.Max.Y, kit, item.MeshEdit is { Ops.IsDefaultOrEmpty: false } || item.Template is not null || IsLocked(item.Id)));
             }
-            else if (TilePiece.Match(Path.GetFileNameWithoutExtension(item.Mesh.Path)) is { Success: true } name && MeshBox(item.Mesh) is { } tile && item.MeshEdit is null && !IsLocked(item.Id) && TileKitFor(item.Mesh.Path) is { Count: > 0 } set)
+            else if (TileSize(item.Mesh.Path) is var (_, length, width) && MeshBox(item.Mesh) is { } tile && item.MeshEdit is not { Ops.IsDefaultOrEmpty: false } && !IsLocked(item.Id) && TileKitFor(item.Mesh.Path) is { Count: > 0 } set)
             {
                 int kit = tileKits.IndexOf(set); if (kit < 0) { kit = tileKits.Count; tileKits.Add(set); }
-                float length = int.Parse(name.Groups["l"].Value) / 100f, width = name.Groups["w"].Success ? int.Parse(name.Groups["w"].Value) / 100f : length;
                 if (MathF.Abs(tile.Size.X - length) < .1f && MathF.Abs(tile.Size.Y - width) < .1f) tiles.Add(new(item.Id, item.Transform, length, width, KitStart(tile.Min.X, length), KitStart(tile.Min.Y, width), kit));
             }
         }
@@ -174,14 +197,14 @@ internal sealed partial class StudioSession
 
     private void PullTiles(WallDrag pull, WallPull.Plan plan)
     {
-        float floor = pull.Walls.First(w => w.Id == pull.Id).At.Position.Z, top = floor + MeshBox(Document.Project.Changes.Added[pull.Id].Mesh)!.Value.Max.Z;
+        float floor = pull.Walls.First(w => w.Id == pull.Id).At.Position.Z, top = floor + MeshBox(Document.Project.Changes.Added[pull.Id].Mesh)!.Value.Max.Z * Document.Project.Changes.Added[pull.Id].Transform.Scale.Z;
         foreach (var level in pull.Tiles.GroupBy(t => MathF.Round(t.At.Position.Z * 20)))
         {
             float z = level.First().At.Position.Z;
-            // This storey's floor and ceiling, not the floor over it.
-            bool Ours(WallPull.Tile t) => TilePiece.Match(Path.GetFileNameWithoutExtension(Document.Project.Changes.Added[t.Id].Mesh.Path)).Groups["kind"].Value.Equals("floor", StringComparison.OrdinalIgnoreCase)
+            // The floor and the ceiling of these walls, not what is over them.
+            bool Ours(WallPull.Tile t) => TileSize(Document.Project.Changes.Added[t.Id].Mesh.Path) is (true, _, _)
                 ? MathF.Abs(z - floor) < .3f : z > floor + 1.8f && z < top + .6f;
-            foreach (var kind in level.Where(Ours).GroupBy(t => Path.GetFileNameWithoutExtension(Document.Project.Changes.Added[t.Id].Mesh.Path).Contains("floor", StringComparison.OrdinalIgnoreCase)))
+            foreach (var kind in level.Where(Ours).GroupBy(t => TileSize(Document.Project.Changes.Added[t.Id].Mesh.Path)?.Floor))
             {
                 var (dropped, laid) = WallPull.Tiles(plan, [.. kind]);
                 var pieces = new List<(MeshReference, PlacementTransform, string)>(); bool whole = true;
@@ -189,7 +212,7 @@ internal sealed partial class StudioSession
                 {
                     var set = pull.TileKits[lay.Kit].Select(t => (Tile: t, Box: MeshBox(t.Mesh))).Where(t => t.Box is not null).ToArray();
                     var filled = RoomPlan.Fill(new([], lay.Width, lay.Depth, lay.Corner, plan.Frame.T, plan.Frame.N),
-                        [.. set.Select(t => new RoomPlan.Tile(t.Tile.Length, t.Tile.Width, KitStart(t.Box!.Value.Min.X, t.Tile.Length), KitStart(t.Box!.Value.Min.Y, t.Tile.Width)))], lay.Corner.Z);
+                        [.. set.Select(t => new RoomPlan.Tile(t.Tile.Length, t.Tile.Width, KitStart(t.Box!.Value.Min.X, t.Tile.Length), KitStart(t.Box!.Value.Min.Y, t.Tile.Width)))], lay.Corner.Z, float.PositiveInfinity);
                     whole &= filled.Count > 0; pieces.AddRange(filled.Select(p => (set[p.Index].Tile.Mesh, p.At, lay.Like)));
                 }
                 // Tiles that cannot be laid again stay as they are.
@@ -206,7 +229,7 @@ internal sealed partial class StudioSession
         var walls = plan.Side.Select(id => Document.Project.Changes.Added[id]).Where(w => _assets.ContainsKey(w.Mesh.Hash))
             .Select(w => ConstructionCut.AsWall(w.Id, _assets[w.Mesh.Hash].Bounds, w.Transform.ViewMatrix)).OfType<ConstructionCut.Wall>().ToArray();
         if (walls.Length == 0) return carried;
-        // Only what the walls hide: no storey, no ceiling.
+        // Only what the walls hide: no cut, no ceiling.
         var on = new ConstructionCut(walls[0].Center, PullReach, 1e6f, 1e6f, walls); var built = pull.Walls.Select(w => w.Id).Concat(pull.Tiles.Select(t => t.Id)).ToHashSet(StringComparer.Ordinal);
         foreach (var item in Document.Project.Changes.Added.Values)
             if (!built.Contains(item.Id) && IsShown(item.Id) && _assets.TryGetValue(item.Mesh.Hash, out var asset) && on.Hides(InstanceBounds.From(asset.Bounds, item.Transform.ViewMatrix))) carried.Add(item.Id);

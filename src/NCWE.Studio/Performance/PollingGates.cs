@@ -199,7 +199,7 @@ internal static class PollingGates
 		"SelectedId", "SelectedRoadId", "SelectedLane", "SelectedLanePoint", "SelectedElevatorId", "SelectedElevatorFloor",
 		"MeshSelectMode", "MeshSelected", "MeshHover", "_occluderVersion", "_navVersion", "_cookedVersion", "_fillVersion",
 		"_xrayVersion", "_publishedRevision", "_drawableVersion", "_assetsVersion", "_elevatorGhost", "_meshCut",
-		"_meshEditPreview", "_buildGhost", "_draw", "_draw.Plan", "_cut", "_pull", "_pull.Plan", "_pullHover", "_ghostStretch", "_roadGhost", "_lanePreview", "_drag", "_drawPoints.Count", "_puppetPose",
+		"_meshEditPreview", "_buildGhost", "_draw", "_draw.Plan", "_drawAt", "_floorHover", "_cut", "_pull", "_pull.Plan", "_pullHover", "_ghostStretch", "_roadGhost", "_lanePreview", "_drag", "_drawPoints.Count", "_puppetPose",
 		"_puppetTransform", "Camera.Eye", "Camera.Forward",
 	};
 
@@ -368,7 +368,9 @@ internal static class PollingGates
 	{
 		foreach (string name in path.Split('.'))
 		{
-			on = Expression.PropertyOrField(on, name);
+			Expression next = Expression.PropertyOrField(on, name);
+			// Nothing there yet (no room being drawn): its members count as empty.
+			on = on is MemberExpression && !on.Type.IsValueType ? Expression.Condition(Expression.ReferenceEqual(on, Expression.Constant(null)), Expression.Default(next.Type), next) : next;
 		}
 		return on;
 	}

@@ -67,8 +67,20 @@ internal sealed class StudioSettings
     public bool PlacePreview { get; set; } = true;
     // A room drawn with a kit's wall gets: 0 nothing more, 1 a floor, 2 a floor and a ceiling (StudioSession.Rooms).
     public int DrawSurfaces { get; set; } = 1;
-    // The construction view leaves out the walls in front of what is looked at (StudioSession.Construction).
-    public bool CutFrontWalls { get; set; } = true;
+    // What it draws (DrawShape), how high (metres; 0: as the kit has it), with pieces of which length (centimetres; 0: any), and the wall last used.
+    public int DrawShape { get; set; }
+    public float DrawHeight { get; set; }
+    public int DrawLength { get; set; }
+    public string DrawKit { get; set; } = @"base\environment\architecture\common\int\int_ent_industrial_a\int_ent_industrial_a_wall_gf_h400_l300_a.mesh";
+    // The look of its floors and ceilings (a mesh of it, chosen in the catalog); empty: what goes with the wall.
+    public string DrawFloor { get; set; } = "";
+    public string DrawCeiling { get; set; } = "";
+    // The colour of each (an appearance of the mesh); empty: its first.
+    public string DrawKitLook { get; set; } = "";
+    public string DrawFloorLook { get; set; } = "";
+    public string DrawCeilingLook { get; set; } = "";
+    // How the construction mode shows the walls (StudioSession.Construction).
+    public WallView ConstructionWalls { get; set; } = WallView.Front;
     // Blender shortcuts: G, R and S move, turn and scale the selection with the mouse alone
     // (Edit ▸ Preferences). Null: not asked yet (the first G over a selected object asks).
     public bool? BlenderKeys { get; set; }
@@ -140,7 +152,7 @@ internal sealed class StudioSettings
         ("Hide", "Hide selection (Shift: isolate it, Alt: show everything)", "H"), ("Lock", "Lock / unlock selection (Alt: unlock everything)", "L"),
         ("Radial", "Radial menu of shortcuts (hold it over the 3D view)", ShortcutKeys.Radial()), ("MeshEdit", "Edit the selected mesh (openings, vertices, faces, UVs)", "Tab"),
         ("MoveToFolder", "Move the selection to a folder", "M"), ("Isolate", "Isolate selection (on / off)", "None"),
-        ("Construction", "Construction view: one storey, open from above (on / off)", "B"),
+        ("Construction", "Construction mode: a floor open from above, and its tools (on / off)", "B"),
         ("PullWall", "Pull walls: drag a wall and what is beside it follows (on / off)", "P")
     ];
 

@@ -48,9 +48,10 @@ internal sealed class PlacementGrid
                 if (!visited.Add(index)) continue;
                 var entry = _entries[index];
                 if (entry.Id == ignore || (ignorePrefix is not null && entry.Id.StartsWith(ignorePrefix, StringComparison.Ordinal)) || ignoreIds?.Contains(entry.Id) == true || !RayBox(ray, entry.Bounds, best)) continue;
-                if (cut is not null && cut.Hides(new(entry.Bounds.Center, entry.Bounds.Size / 2))) continue;
+                var box = new InstanceBounds(entry.Bounds.Center, entry.Bounds.Size / 2); var stub = cut?.Stub(entry.Id, box);
+                if (stub is null && cut?.Hides(box) == true) continue;
                 var hit = cut is null ? ScenePicking.Intersect(ray, entry.Mesh, entry.Model, entry.Mesh.LodMasks[0], frontOnly)
-                    : cut.Through(ray, Vector3.Zero, r => ScenePicking.Intersect(r, entry.Mesh, entry.Model, entry.Mesh.LodMasks[0], frontOnly));
+                    : cut.Through(ray, Vector3.Zero, r => ScenePicking.Intersect(r, entry.Mesh, entry.Model, entry.Mesh.LodMasks[0], frontOnly && stub is null), stub);
                 if (hit is { } distance && distance < best) { best = distance; found = true; hitId = entry.Id; }
             }
         }

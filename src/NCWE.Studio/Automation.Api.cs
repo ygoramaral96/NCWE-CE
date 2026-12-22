@@ -59,14 +59,18 @@ internal sealed partial class Automation
             }
             case "api.construction":
             {
-                // on: a storey (floor_z, or the one the view is centred on); storey: steps up or down.
+                // on: a floor (floor_z, or the one the view is centred on).
                 if (c.TryGetProperty("on", out var on)) { if (!on.GetBoolean()) s.ExitConstruction(); else if (!s.Constructing || c.TryGetProperty("floor_z", out _)) s.EnterConstruction(OptFloat(c, "floor_z")); }
                 else if (c.TryGetProperty("floor_z", out _)) s.EnterConstruction(OptFloat(c, "floor_z"));
-                if (c.TryGetProperty("hide_front_walls", out var fronts) && fronts.GetBoolean() != s.Settings.CutFrontWalls) s.ToggleFrontWalls();
-                for (int by = Int(c, "storey", 0); by != 0 && s.Constructing; by -= Math.Sign(by)) s.StepStorey(Math.Sign(by));
+                if (Str(c, "walls") is { } walls) s.SetWalls(Enum.TryParse<WallView>(walls, true, out var shown) && Enum.IsDefined(shown) ? shown : throw new ArgumentException("walls: full, front or low"));
+                else if (c.TryGetProperty("hide_front_walls", out var fronts)) s.SetWalls(fronts.GetBoolean() ? WallView.Front : WallView.Full);
+                // The mode as the B key enters and leaves it, camera included.
+                if (c.TryGetProperty("mode", out var mode) && mode.GetBoolean() != s.Constructing) s.ToggleConstruction();
+                if (c.TryGetProperty("storey", out _)) throw new ArgumentException("storey is gone: give the height of the floor in floor_z");
+                if (c.TryGetProperty("roof", out var roof)) s.SetRoof(roof.GetBoolean());
                 if (OptFloat(c, "cut_lift") is { } lift) s.LiftCut(lift);
                 await Task.Delay(150);
-                return new { ok = true, on = s.Constructing, floor_z = s.Storey?.Level, cut_z = s.Storey?.Top, hide_front_walls = s.Settings.CutFrontWalls, hidden_walls = s.CutWalls.Select(w => w.Id).Distinct().ToArray(), status = s.Status };
+                return new { ok = true, on = s.Constructing, floor_z = s.WorkFloor?.Level, cut_z = s.WorkFloor?.Top, roof = s.ShowsRoof, walls = s.Settings.ConstructionWalls.ToString().ToLowerInvariant(), hidden_walls = s.CutWalls.Select(w => w.Id).Distinct().ToArray(), status = s.Status };
             }
             case "api.screenshot": return await Screenshot(s, v, c);
             case "api.pick":
@@ -196,6 +200,8 @@ internal sealed partial class Automation
             // --- Building ------------------------------------------------------------------------------
             case "api.place": return await Place(s, c);
             case "api.place_in_wall": return await PlaceInWall(s, v, c);
+            case "api.build_catalog":
+                return _window.BuildCatalogApi(s, Str(c, "action") ?? "list", Str(c, "category"), [.. Ids(c, "ids")], Str(c, "asset"), Str(c, "appearance"), Str(c, "name"), Str(c, "query"), Int(c, "limit", 60));
             case "api.open_wall":
             {
                 // As "Open the wall here" on the selection: the pieces stay, the wall they stand in opens.

@@ -274,6 +274,10 @@ internal sealed partial class ViewportController : IDisposable
                     if (!_roadPress) Session.UpdateRoadHover(hoverAt, ViewportPixels, KeysDown(NativeInput.VkShift), KeysDown(NativeInput.VkControl));
                     if (!Session.RoadDrawing && now >= _nextRoadPick) { _nextRoadPick = now + .1; Session.UpdateRoadPickHover(hoverAt, ViewportPixels); }
                 }
+                else if (Session.FloorArmed && Tool == EditorTool.Select)
+                {
+                    _nextHover = now + .04; Session.UpdateFloorHover(hoverAt, ViewportPixels); Session.UpdateHover(null, ViewportPixels);
+                }
                 else if (Session.PullArmed && Tool == EditorTool.Select)
                 {
                     _nextHover = now + .05; Session.UpdatePullHover(_leftDown ? null : hoverAt, ViewportPixels); Session.UpdateHover(null, ViewportPixels);
@@ -488,6 +492,7 @@ internal sealed partial class ViewportController : IDisposable
         }
         else if (_navZoneDragging) { Session.CommitNavZonePreview(); _navZoneDragging = false; }
         DrawElevatorLabels(draw);
+        DrawRoomLabels(draw);
         if (active && !_vertexDrag)
         {
             var frame = Session.Camera.GetFrame((float)_pixelWidth / _pixelHeight, Renderer.CameraRelative);
@@ -642,6 +647,17 @@ internal sealed partial class ViewportController : IDisposable
 
     // The selected elevator's floors (name and height at their plate) and, with the Elevators tool,
     // the other elevators' names; clicking one selects it (Session.ElevatorFloorAt).
+    // The sizes of the walls being drawn (StudioSession.Rooms).
+    private void DrawRoomLabels(ImDrawListPtr draw)
+    {
+        var pad = new Vector2(7, 3); uint text = ImGui.ColorConvertFloat4ToU32(new(.93f, .98f, 1, 1)), back = ImGui.ColorConvertFloat4ToU32(new(.04f, .1f, .13f, .88f)), border = ImGui.ColorConvertFloat4ToU32(new(.35f, .85f, 1, .8f));
+        foreach (var (screen, label) in Session.DrawLabels(ViewportPixels))
+        {
+            var size = ImGui.CalcTextSize(label); var at = screen - size / 2 - pad;
+            draw.AddRectFilled(at, at + size + pad * 2, back, 4); draw.AddRect(at, at + size + pad * 2, border, 4); draw.AddText(at + pad, text, label);
+        }
+    }
+
     private void DrawElevatorLabels(ImDrawListPtr draw)
     {
         Session.ElevatorLabelRects.Clear();
@@ -1217,7 +1233,8 @@ internal sealed partial class ViewportController : IDisposable
             else if (Tool == EditorTool.Note && _leftDragging && !_gizmoCaptured) Session.NoteDrag(_pressPosition, position, ViewportPixels);
             else if (!_leftDragging && !_gizmoCaptured)
             {
-                if (Session.BuildArmed && Session.UpdateBuild(position, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkMenu))) Session.PlaceBuild();
+                if (Session.FloorArmed && Tool == EditorTool.Select) Session.ClickFloor(position, ViewportPixels);
+                else if (Session.BuildArmed && Session.UpdateBuild(position, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkMenu))) Session.PlaceBuild();
                 else if (Tool == EditorTool.Place) PlaceRequested?.Invoke(Session.PlacementPoint(position, ViewportPixels));
                 else if (Tool == EditorTool.Road) Session.RoadClick(position, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkShift), NativeInput.IsVirtualKeyDown(NativeInput.VkControl));
                 else if (Tool == EditorTool.Elevator) Session.ElevatorClick(position, ViewportPixels);

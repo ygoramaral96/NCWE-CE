@@ -29,14 +29,16 @@ public sealed partial class EditorDocument
     // Puts a piece in a wall and opens the wall for it: one undo step. The piece is new, or an object
     // already placed (it moves; an opening it had elsewhere closes). The cut is in the wall's mesh
     // space; `moves` are other objects moved along; a new piece may be an element (a working door),
-    // and bring its collision. Returns the wall's id (a game wall becomes a project copy) and the piece's.
+    // and bring its collision. `beside` are the other modules of the wall it reaches: each is opened
+    // too. Returns the wall's id (a game wall becomes a project copy) and the piece's.
     public (string Wall, string Piece) PlaceInWall(string wallId, AuthoredPlacement? created, string? pieceId, PlacementTransform at, CutBoxOp cut, string name, IReadOnlyDictionary<string, PlacementTransform>? moves = null,
-        AuthoredElement? element = null, AuthoredCollision? collision = null)
+        AuthoredElement? element = null, AuthoredCollision? collision = null, IReadOnlyCollection<(string Wall, CutBoxOp Cut)>? beside = null)
     {
         at = at.Validated();
         if ((created is null ? 0 : 1) + (pieceId is null ? 0 : 1) + (element is null ? 0 : 1) != 1) throw new ArgumentException("A new piece or a placed one, not both.");
-        if (pieceId == wallId) throw new InvalidOperationException("A wall cannot be its own window.");
-        var (changes, wall) = WithMeshEdit(Project.Changes, wallId);
+        var opened = new List<(string Wall, CutBoxOp Cut)> { (wallId, cut) }; opened.AddRange(beside ?? []);
+        if (opened.Any(o => o.Wall == pieceId)) throw new InvalidOperationException("A wall cannot be its own window.");
+        var changes = Project.Changes;
         if (created is not null)
         {
             if (!created.Id.StartsWith("a:", StringComparison.Ordinal) || changes.Added.ContainsKey(created.Id)) throw new InvalidOperationException("An added object needs a new a: identity.");
@@ -67,12 +69,19 @@ public sealed partial class EditorDocument
             var validated = (collision with { AttachedTo = pieceId, Transform = at }).Validated(); var before = changes;
             changes = PlaceNewObjects(before, before with { Collisions = before.Collisions.Add(validated.Id, validated) });
         }
-        var item = changes.Added[wall]; var edit = item.MeshEdit!;
-        var linked = cut with { Link = OpeningLink.Of(pieceId!, at, cut, item.Transform) };
-        var next = edit with { Ops = (edit.Ops.IsDefault ? [] : edit.Ops).Add(linked) };
-        MeshEdits.Validate(next, item.Mesh);
-        Execute(name, changes with { Added = changes.Added.SetItem(wall, item with { MeshEdit = next }) }, placeNew: false);
-        return (wall, pieceId!);
+        string first = "";
+        foreach (var (id, own) in opened)
+        {
+            (changes, string wall) = WithMeshEdit(changes, id); if (first.Length == 0) first = wall;
+            var item = changes.Added[wall];
+            var edit = item.MeshEdit ?? new MeshEditDefinition(wall, item.Name, item.Mesh);
+            var linked = own with { Link = OpeningLink.Of(pieceId!, at, own, item.Transform) };
+            var next = edit with { Ops = (edit.Ops.IsDefault ? [] : edit.Ops).Add(linked) };
+            MeshEdits.Validate(next, item.Mesh);
+            changes = changes with { Added = changes.Added.SetItem(wall, item with { MeshEdit = next }) };
+        }
+        Execute(name, changes, placeNew: false);
+        return (first, pieceId!);
     }
 
     // Keeps a piece's opening as an ordinary cut: from now on they move apart.
@@ -89,7 +98,8 @@ public sealed partial class EditorDocument
     private static IEnumerable<CutBoxOp> Openings(AuthoredPlacement wall) =>
         wall.MeshEdit is { Ops.IsDefaultOrEmpty: false } edit ? edit.Ops.OfType<CutBoxOp>().Where(c => c.Link is not null) : [];
 
-    private static AuthoredPlacement WithOps(AuthoredPlacement wall, ImmutableArray<MeshEditOp> ops) => wall with { MeshEdit = wall.MeshEdit! with { Ops = ops } };
+    // A wall whose last opening closed is the plain mesh again.
+    private static AuthoredPlacement WithOps(AuthoredPlacement wall, ImmutableArray<MeshEditOp> ops) => wall with { MeshEdit = ops.IsEmpty ? null : wall.MeshEdit! with { Ops = ops } };
 
     // Operations after a cut that name faces or vertices by number: moving the cut would renumber them.
     private static bool Pinned(ImmutableArray<MeshEditOp> ops, int cut)
@@ -187,13 +197,14 @@ public sealed partial class EditorDocument
     }
 
     // The piece a new wall's opening belongs to: one that came with the wall and fits the opening,
-    // else its own piece while no other wall has it.
+    // else its own piece while no other wall has it (a game wall turned into the project's is no copy:
+    // one piece may open several modules).
     private string? PieceOfCopy(ChangeSet before, ChangeSet after, AuthoredPlacement wall, CutBoxOp cut, OpeningLink link)
     {
         bool Fits(PlacementTransform at) => OpeningLink.Same(link.Cut(at, wall.Transform, cut.Jambs), cut, OpeningMatch);
         foreach (var item in after.Added.Values) if (item.Id != wall.Id && !before.Added.ContainsKey(item.Id) && Fits(item.Transform)) return item.Id;
         foreach (var item in after.Elements.Values) if (!before.Elements.ContainsKey(item.Id) && Fits(item.Transform)) return item.Id;
         var own = PieceIn(after, link.Piece);
-        return own.State == PieceState.Standing && Fits(own.At) && !after.Added.Values.Any(w => w.Id != wall.Id && Openings(w).Any(c => c.Link!.Piece == own.Id)) ? own.Id : null;
+        return own.State == PieceState.Standing && Fits(own.At) && (!wall.Replaces.IsDefaultOrEmpty || !after.Added.Values.Any(w => w.Id != wall.Id && Openings(w).Any(c => c.Link!.Piece == own.Id))) ? own.Id : null;
     }
 }
