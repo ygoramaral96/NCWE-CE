@@ -172,6 +172,8 @@
                     <MenuFlyoutSubItem Text="Overlays">
                         <MenuFlyoutSubItem.Icon><FontIcon Glyph="&#xE890;" /></MenuFlyoutSubItem.Icon>
                         <ToggleMenuFlyoutItem x:Name="SelectionBoundsMenu" Text="Selection and hover boxes" IsChecked="True" Click="OnSelectionBoundsMenu"><ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B3;" /></ToggleMenuFlyoutItem.Icon></ToggleMenuFlyoutItem>
+                        <ToggleMenuFlyoutItem x:Name="DoorOpeningsMenu" x:FieldModifier="internal" Text="How doors open" Click="OnDoorOpeningsMenu"
+                                              ToolTipService.ToolTip="Every door around the camera: where a sliding leaf goes, the floor a turning one sweeps, an arrow up for those that rise. Red: the leaf opens where there is no wall to take it. A selected door always shows it."><ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE8AB;" /></ToggleMenuFlyoutItem.Icon></ToggleMenuFlyoutItem>
                         <ToggleMenuFlyoutItem x:Name="CollisionMenu" x:FieldModifier="internal" Text="Collision shapes" Click="OnCollisionMenu"><ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE81E;" /></ToggleMenuFlyoutItem.Icon></ToggleMenuFlyoutItem>
                         <ToggleMenuFlyoutItem x:Name="TrafficMenu" Text="Traffic paths around the camera" Click="OnTrafficMenu"><ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE7EC;" /></ToggleMenuFlyoutItem.Icon></ToggleMenuFlyoutItem>
                         <ToggleMenuFlyoutItem x:Name="NavigationMenu" x:FieldModifier="internal" Text="Navigation mesh around the camera" Click="OnNavigationMenu"><ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE8F0;" /></ToggleMenuFlyoutItem.Icon></ToggleMenuFlyoutItem>

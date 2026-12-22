@@ -58,6 +58,33 @@ internal sealed class PlacementGrid
         return found ? (best, hitId) : null;
     }
 
+    // Whether anything stands on a ray within a distance: the lightest meshes first (a wall before a
+    // whole facade), and the first hit answers. Safe off the UI thread: a published grid does not change.
+    public bool Blocked(Ray3 ray, float maximum, string? ignorePrefix = null, ConstructionCut? cut = null)
+    {
+        var near = new List<(int Triangles, Entry Entry)>(); var visited = new HashSet<int>();
+        foreach (var cell in Cells(ray, maximum))
+        {
+            if (!_cells.TryGetValue(cell, out var list)) continue;
+            foreach (int index in list)
+            {
+                if (!visited.Add(index)) continue;
+                var entry = _entries[index];
+                if (!RayBox(ray, entry.Bounds, maximum) || ignorePrefix is not null && entry.Id.StartsWith(ignorePrefix, StringComparison.Ordinal)) continue;
+                near.Add((entry.Mesh.Parts.Sum(p => p.Indices.Length), entry));
+            }
+        }
+        foreach (var (_, entry) in near.OrderBy(n => n.Triangles))
+        {
+            var box = new InstanceBounds(entry.Bounds.Center, entry.Bounds.Size / 2); var stub = cut?.Stub(entry.Id, box);
+            if (stub is null && cut?.Hides(box) == true) continue;
+            var hit = cut is null ? ScenePicking.Intersect(ray, entry.Mesh, entry.Model, entry.Mesh.LodMasks[0])
+                : cut.Through(ray, Vector3.Zero, r => ScenePicking.Intersect(r, entry.Mesh, entry.Model, entry.Mesh.LodMasks[0]), stub);
+            if (hit < maximum) return true;
+        }
+        return false;
+    }
+
     // The walls whose middle is within a horizontal distance of a point (ConstructionCut).
     public ConstructionCut.Wall[] Walls(Vector3 around, float radius)
     {

@@ -4,6 +4,25 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — Como cada porta abre, desenhado na cena
+
+- **A porta selecionada mostra como abre, lida do arquivo dela** (a mesma animação que o jogo toca): a de correr mostra o contorno da folha aberta e
+  uma seta para o lado certo; a de abrir, o arco no chão, com a dobradiça no lugar; a que sobe, uma seta para cima. Porta dupla mostra as duas folhas,
+  e a que abre para os dois lados mostra os dois arcos. Antes a seta ia sempre para o mesmo lado e a dobradiça podia ficar do lado errado.
+- **Vermelho = folha à mostra:** a folha de correr abre onde não há parede para recebê-la (a partir de um quinto da folha, e só onde alguém pode
+  pisar). As últimas dezenas de centímetros depois de uma quina não contam: muitas portas do próprio jogo são assim.
+- **Todas de uma vez:** Exibir > Sobreposições > "Como as portas abrem" (também nas Configurações). Mostra as portas à vista até 60 m, não as que estão
+  atrás de paredes. Vem desligado.
+- **MCP:** `view_settings` com `door_openings:true` põe o desenho nas fotos; `get_objects` devolve `opens` (movimento, direção, quanto anda ou gira
+  e se a folha fica dentro da parede).
+- **Corrigido, folha da porta fechada:** a folha simples aparecia dentro da parede ao lado e as duas da porta dupla apareciam trocadas. Agora ficam
+  fechadas no vão, como no jogo.
+- **Limites:** persiana e portão que enrola mostram só a seta para cima; algumas portas de missão, com animação própria, não mostram nada. Miniatura
+  de porta já guardada continua com a folha antiga até ser refeita.
+- Cache de setores renovado (`ncwe-snapshot-v34p2`): a 1ª abertura relê os setores.
+- **Provado:** 568 testes; nas 228 portas do jogo, as 2.948 posições fechadas lidas da animação batem com as desenhadas (175 portas têm movimento
+  lido); e no Studio com um mapa real, sem perda de quadros por segundo. Falta testar no jogo.
+
 ## 2026-12-22 — Portas em parede de camadas e cômodos em casca montada à mão
 
 - **Corrigido, porta e janela:** abrir a parede abria só uma das peças quando ela é feita de camadas (a parede e o forro fino, ou a parede da sala ao

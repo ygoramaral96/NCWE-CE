@@ -1860,6 +1860,8 @@
   "Selected: {0:N0} faces, {1:N0} vertices.": "Selecionado: {0:N0} faces, {1:N0} vértices.",
   "Selecting": "Selecionando",
   "Selection": "Seleção",
+  "How doors open": "Como as portas abrem",
+  "Every door around the camera: where a sliding leaf goes, the floor a turning one sweeps, an arrow up for those that rise. Red: the leaf opens where there is no wall to take it. A selected door always shows it.": "Todas as portas ao redor da câmera: para onde vai a folha de correr, o chão que a folha de abrir varre, uma seta para cima nas que sobem. Vermelho: a folha abre onde não há parede para recebê-la. A porta selecionada sempre mostra.",
   "Selection and hover boxes": "Caixas ao selecionar e ao passar o mouse",
   "Selection centre": "Centro da seleção",
   "Send (Enter)": "Enviar (Enter)",

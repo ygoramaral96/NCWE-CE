@@ -855,6 +855,38 @@ foreach (float turn in new[] { 0f, .7f, 2.4f })
     Check(speck.TriangleCount == 1 && speckSize.X > 0 && speckSize.Y > 0 && speckSize.Z > 0 && speckSize.Length() < .005f && plate.TriangleCount == 2, "Floor mesh: a tile that is all hole leaves a speck, for the export");
 }
 
+// How doors open: the drawing follows the path read from the game.
+{
+    PlacementTransform At(float x, float y, float z, float yaw = 0) => new(new(x, y, z), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, yaw * MathF.PI / 180), Vector3.One);
+    ImmutableArray<PlacementTransform> Way(Func<float, PlacementTransform> at) => [.. Enumerable.Range(0, 13).Select(i => at(i / 12f))];
+    // A leaf whose mesh runs from its pivot to +X, 1.4 m wide, and its glass.
+    var leaf = new Bounds3(new(0, -.05f, 0), new(1.4f, .05f, 2.4f)); var glass = new Bounds3(new(.2f, -.02f, 1), new(1.2f, .02f, 2));
+    bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < .01f;
+
+    var slide = Way(s => At(-1.4f + 1.39f * s, 0, 0));
+    var sliding = DoorSweep.Of([(leaf, [slide]), (glass, [slide])]);
+    Check(sliding is [{ Kind: DoorSweepKind.Slides } one] && Near(one.Travel, new(1.39f, 0, 0)) && Near(one.Open()[0], new(-.01f, 0, 0)) && Near(one.Open()[2], new(1.39f, 0, 2.4f)),
+        "Door: panel and glass that slide together are one leaf, open beside the doorway");
+    var (points, across) = sliding[0].Pocket();
+    Check(points.Length == 15 && points.All(p => p.X is > 0 and < 1.39f && p.Z is > 0 and < 2.4f) && across == Vector3.UnitY, "Door: the wall is asked for where the open leaf is, not in the doorway");
+    Check(sliding[0].Arrow() is { Length: 7 } arrow && arrow[3].X > arrow[0].X + 1.3f, "Door: the arrow points the way the leaf goes");
+
+    var turned = DoorSweep.Of([(leaf, [Way(s => At(-1.4f, 0, 0, 0)), Way(s => At(0, 0, 0, 180 + 90 * s))])]);
+    Check(turned is [{ Kind: DoorSweepKind.Turns } back] && MathF.Abs(back.Angle - 90) < .1f, "Door: a way that does not move is not drawn");
+    var (hinge, edge) = turned[0].Floor();
+    Check(hinge.X == Math.Clamp(hinge.X, -.01f, .01f) && edge[0].X < -1.39f && MathF.Abs(edge[^1].X) < .01f && edge[^1].Y < -1.39f, "Door: a turning leaf sweeps from its hinge");
+    Check(turned[0].Pocket().Points.Length == 0, "Door: a turning leaf needs no wall");
+    var both = DoorSweep.Of([(leaf, [Way(s => At(0, 0, 0, 90 * s)), Way(s => At(0, 0, 0, -90 * s))])]);
+    Check(both.Count == 2 && both[0].Floor().Edge[^1].Y > 1.3f && both[1].Floor().Edge[^1].Y < -1.3f, "Door: one that opens either way sweeps both sides");
+
+    var pair = DoorSweep.Of([(leaf, [Way(s => At(-1.4f - 1.39f * s, 0, 0))]), (leaf, [Way(s => At(1.39f * s, 0, 0))])]);
+    Check(pair.Count == 2 && pair[0].Travel.X < -1.3f && pair[1].Travel.X > 1.3f && pair[0].Pocket().Points.All(p => p.X < -1.4f), "Door: the leaves of a double door each go to their side");
+    var up = DoorSweep.Of([(leaf, [Way(s => At(0, 0, 2.4f * s))])]);
+    Check(up is [{ Kind: DoorSweepKind.Rises }] && up[0].Arrow()[3].Z > 3.5f, "Door: a gate that rises has its arrow up");
+    var turnedSide = DoorSweep.Of([(new Bounds3(new(-.05f, 0, 0), new(.05f, 1.4f, 2.4f)), [Way(s => At(0, 1.39f * s, 0))])]);
+    Check(turnedSide[0].Pocket() is { Points.Length: 15, Across: var side } && side == Vector3.UnitX, "Door: a leaf built along Y looks for its wall across X");
+}
+
 sealed class RecordingStudio : IStudio
 {
     public string? Operation;

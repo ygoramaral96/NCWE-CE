@@ -513,6 +513,8 @@ internal sealed partial class Automation
                 if (c.TryGetProperty("decals", out var decals)) v.Renderer.ShowDecals = decals.GetBoolean();
                 if (c.TryGetProperty("distant_city", out var far)) s.DistantCity = far.GetBoolean();
                 if (c.TryGetProperty("icons", out var icons)) s.ShowMarkers = icons.GetBoolean();
+                // How the doors around the camera open.
+                if (c.TryGetProperty("door_openings", out var doorOpenings)) _window.SetDoorOpenings(doorOpenings.GetBoolean());
                 // Quest variants shown beside the game's default state: "default", "all" or names.
                 if (c.TryGetProperty("variants", out var variants))
                     s.SetVariants(variants.ValueKind == JsonValueKind.Array ? VariantSelection.Of(false, variants.EnumerateArray().Select(n => n.GetString()!))
@@ -523,7 +525,7 @@ internal sealed partial class Automation
                             var name => VariantSelection.Of(false, [name])
                         });
                 return new { ok = true, layer = s.Layer.ToString(), shading = v.Renderer.Shading.ToString(), night = v.Renderer.NightPreview, game_faces = v.Renderer.GameFaces, decals = v.Renderer.ShowDecals,
-                    show_collision = s.ShowCollision, show_occluders = s.ShowOccluders, shadings = Enum.GetNames<SceneShading>(),
+                    show_collision = s.ShowCollision, show_occluders = s.ShowOccluders, door_openings = s.ShowDoorOpenings, shadings = Enum.GetNames<SceneShading>(),
                     variants = new { all = s.Variants.All, shown = s.Variants.Names.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
                         hidden_here = s.NearbyVariants().Where(n => !s.Variants.Shows(n.Name)).Take(60).Select(n => new { name = n.Name, objects = n.Objects, distance = R(n.Distance) }).ToArray() } };
             }
@@ -717,6 +719,8 @@ internal sealed partial class Automation
             hide_near = detail && o.Original is { NearHideDistance: > 0 } hiding ? hiding.NearHideDistance : (float?)null,
             properties = detail && element is not null ? ElementJson(element) : null,
             shapes = detail && o.IsCollision ? o.CollisionShapes.Select((x, i) => ShapeJson(x, i, s.Document.Project.Changes.Modified.GetValueOrDefault(o.Id)?.DisabledShapes)).ToArray() : null,
+            // How a door opens, leaf by leaf, as the game moves it.
+            opens = detail && s.DoorOpening(o) is { } opens ? opens.Select(x => new { motion = x.Motion, travel = R(x.Travel), angle = x.Angle >= 5 ? R(x.Angle) : (float?)null, in_wall = x.InWall }).ToArray() : null,
             attached_to = o.AuthoredCollision?.AttachedTo,
             occlusion = detail ? o.Occluder : null,
             // Shadows the mesh casts, when not left to the mesh file (project meshes and game nodes alike).
