@@ -61,6 +61,8 @@ internal sealed partial class ViewportController : IDisposable
     private (Vector3 Point, bool Vertex)? _vertexTarget;
     // A room is drawn with the button held (StudioSession.Rooms), or this drag could not start one.
     private bool _drawing, _drawRefused;
+    // A wall being pulled (StudioSession.Pull).
+    private bool _pulling;
     private const int VkV = 0x56;
     public bool VertexSnapHeld => NativeInput.IsVirtualKeyDown(VkV) && KeysActive;
     public bool LocalSpace { get; set; } = true;
@@ -271,6 +273,10 @@ internal sealed partial class ViewportController : IDisposable
                     _nextHover = now + .03;
                     if (!_roadPress) Session.UpdateRoadHover(hoverAt, ViewportPixels, KeysDown(NativeInput.VkShift), KeysDown(NativeInput.VkControl));
                     if (!Session.RoadDrawing && now >= _nextRoadPick) { _nextRoadPick = now + .1; Session.UpdateRoadPickHover(hoverAt, ViewportPixels); }
+                }
+                else if (Session.PullArmed && Tool == EditorTool.Select)
+                {
+                    _nextHover = now + .05; Session.UpdatePullHover(_leftDown ? null : hoverAt, ViewportPixels); Session.UpdateHover(null, ViewportPixels);
                 }
                 else if (Session.BuildArmed)
                 {
@@ -1058,7 +1064,7 @@ internal sealed partial class ViewportController : IDisposable
         }
         else if (point.Properties.IsLeftButtonPressed)
         {
-            _leftDown = true; _leftDragging = false; _pressPosition = position; _drawing = _drawRefused = false;
+            _leftDown = true; _leftDragging = false; _pressPosition = position; _drawing = _drawRefused = _pulling = false;
             _gizmoCaptured = GizmoHot;
             // Mesh edit mode: an opening is drawn on the surface, or faces and vertices picked (a
             // drag draws a selection rectangle; the right button turns the view).
@@ -1134,7 +1140,9 @@ internal sealed partial class ViewportController : IDisposable
             if (!_leftDragging && Vector2.Distance(position, _pressPosition) > 5) _leftDragging = true;
             // A kit's wall on the cursor: the drag draws a room instead of turning the view.
             if (_leftDragging && !_drawing && !_drawRefused && Session.DrawsWalls) { _drawing = Session.BeginDraw(_pressPosition, ViewportPixels); _drawRefused = !_drawing; }
-            if (_drawing) Session.UpdateDraw(position, ViewportPixels);
+            if (_leftDragging && !_pulling && !_drawing && !_drawRefused && Session.PullArmed && Tool == EditorTool.Select) { _pulling = Session.BeginPull(_pressPosition, ViewportPixels); _drawRefused = !_pulling; }
+            if (_pulling) Session.UpdatePull(position, ViewportPixels);
+            else if (_drawing) Session.UpdateDraw(position, ViewportPixels);
             else if (_leftDragging) { var d = position - _lastPointer; camera.Orbit(-d.X * .0035f, d.Y * .0035f); }
         }
         else if (_middleDown)
@@ -1205,6 +1213,7 @@ internal sealed partial class ViewportController : IDisposable
                 else Session.Pick(position, ViewportPixels, true, PickDecals);
             }
             else if (_drawing) Session.EndDraw();
+            else if (_pulling) { Session.EndPull(); _pulling = false; }
             else if (Tool == EditorTool.Note && _leftDragging && !_gizmoCaptured) Session.NoteDrag(_pressPosition, position, ViewportPixels);
             else if (!_leftDragging && !_gizmoCaptured)
             {
@@ -1296,6 +1305,7 @@ internal sealed partial class ViewportController : IDisposable
         StopLook(); _leftDown = _leftDragging = _middleDown = _gizmoCaptured = _marquee = _marqueeDragging = false;
         if (_terrainStroking) { Session.EndTerrainStroke(); _terrainStroking = false; }
         if (_drawing) { Session.CancelDraw(); _drawing = false; }
+        if (_pulling) { Session.CancelPull(); _pulling = false; }
         if (_roadPress) { Session.CancelRoadDrag(); _roadPress = _roadPressMoved = false; }
         if (_vertexDrag) { Session.CancelPreview(); _vertexDrag = false; _vertexSource = null; _vertexTarget = null; }
         if (_meshCutting) { Session.CancelMeshCut(); _meshCutting = false; }

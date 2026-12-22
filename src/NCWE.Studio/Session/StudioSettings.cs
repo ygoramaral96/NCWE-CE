@@ -140,7 +140,8 @@ internal sealed class StudioSettings
         ("Hide", "Hide selection (Shift: isolate it, Alt: show everything)", "H"), ("Lock", "Lock / unlock selection (Alt: unlock everything)", "L"),
         ("Radial", "Radial menu of shortcuts (hold it over the 3D view)", ShortcutKeys.Radial()), ("MeshEdit", "Edit the selected mesh (openings, vertices, faces, UVs)", "Tab"),
         ("MoveToFolder", "Move the selection to a folder", "M"), ("Isolate", "Isolate selection (on / off)", "None"),
-        ("Construction", "Construction view: one storey, open from above (on / off)", "B")
+        ("Construction", "Construction view: one storey, open from above (on / off)", "B"),
+        ("PullWall", "Pull walls: drag a wall and what is beside it follows (on / off)", "P")
     ];
 
     public string KeyFor(string action) => Shortcuts.TryGetValue(action, out var key) ? key : DefaultShortcuts.First(d => d.Action == action).Key;

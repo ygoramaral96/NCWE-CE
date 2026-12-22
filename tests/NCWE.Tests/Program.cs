@@ -222,6 +222,87 @@ catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
     Check(RoomPlan.Join(near, side.At, 30, -3, 3) is { } joined && Vector3.Distance(joined, first.Corner + first.U * 3) < .001f && RoomPlan.Join(near + first.U * 3, side.At, 30, -3, 3) is null, "the next room starts at the corner of the last");
 }
 
+// A wall pulled along its normal (WallPull): the walls that end at it and the tiles follow.
+foreach (float turn in new[] { 0f, 30, 90, 200 })
+foreach (bool outside in new[] { false, true })
+{
+    string of = $"({turn}, {(outside ? "outer" : "inner")})";
+    // Pieces of 1, 2 and 3 m, 0.2 thick, that run from -L to 0 with their back at the origin.
+    var kit = new[] { 3f, 2, 1 }.Select(l => new RoomPlan.Wall(l, -l, 0, .2f)).ToArray();
+    IReadOnlyList<IReadOnlyList<WallPull.Size>> sizes = [[.. kit.Select(k => new WallPull.Size(k.Length, k.Start))]];
+    int next = 0; var spin = new EulerAngles(turn, 0, 0).ToQuaternion(); var origin = new Vector3(100, 50, 7);
+    Vector3 W(float x, float y) => origin + Vector3.Transform(new Vector3(x, y, 0), spin);
+    List<WallPull.Wall> Room(float x, float y, float w, float d) => [.. RoomPlan.Room(kit, W(x, y), turn, w, d, outside, default).Walls.Select(p => new WallPull.Wall($"w{next++}", p.At, kit[p.Index].Length, kit[p.Index].Start, 0, .2f, 0, false))];
+    List<WallPull.Wall> After(List<WallPull.Wall> walls, WallPull.Plan plan) => [.. walls.Where(w => !plan.Dropped.Contains(w.Id)).Select(w => plan.Side.Contains(w.Id) ? w with { At = w.At with { Position = w.At.Position + plan.Move } } : w),
+        .. plan.Added.Select(p => new WallPull.Wall($"w{next++}", p.At, kit[p.Size].Length, kit[p.Size].Start, 0, .2f, 0, false))];
+    // What the walls cover, in tenths of a metre, whatever the pieces are.
+    HashSet<(int, int, int)> Cover(IEnumerable<WallPull.Wall> walls)
+    {
+        var set = new HashSet<(int, int, int)>(); var back = Quaternion.Inverse(spin);
+        foreach (var w in walls) for (float x = w.Start + .05f; x < w.Start + w.Length; x += .1f)
+            if (Vector3.Transform(w.At.Position + Vector3.Transform(new Vector3(x, .1f, 0), w.At.Rotation) - origin, back) is var p) set.Add(((int)MathF.Floor(p.X * 10 + .001f), (int)MathF.Floor(p.Y * 10 + .001f), 0));
+        return set;
+    }
+    float Length(IEnumerable<WallPull.Wall> walls) => walls.Sum(w => w.Length);
+    // The piece of the far side of a room (its line at y) whose middle is at x.
+    string Far(List<WallPull.Wall> walls, float x, float y) => walls.OrderBy(w => Vector3.Distance(w.At.Position + Vector3.Transform(new Vector3(w.Start + w.Length / 2, .1f, 0), w.At.Rotation), W(x, y))).First().Id;
+    float Out(List<WallPull.Wall> walls, string id) => Vector3.Dot(Vector3.Transform(Vector3.UnitY, walls.First(w => w.Id == id).At.Rotation), Vector3.Transform(Vector3.UnitY, spin));
+    foreach (float pull in new[] { 1f, 4, -1, -2 })
+    {
+        var room = Room(0, 0, 6, 4); string id = Far(room, 1.5f, 4); float face = Out(room, id) > 0 ? 1 : -1;
+        var plan = WallPull.Pull(room, id, pull * face + .1f, sizes)!; var made = After(room, plan); var wanted = Room(0, 0, 6, 4 + pull);
+        Check(MathF.Abs(plan.Distance - pull * face) < .001f && plan.Side.Count == 2 && Cover(made).SetEquals(Cover(wanted)) && MathF.Abs(Length(made) - Length(wanted)) < .01f, $"a wall pulled {pull} m is the room drawn that size {of}");
+        // Back again: the room as it was.
+        var again = WallPull.Pull(made, id, -pull * face, sizes)!;
+        Check(Cover(After(made, again)).SetEquals(Cover(room)), $"and pushed back it is the first room {of}");
+    }
+    {
+        // Two rooms side by side, a wall each along x = 6: only the first one's far wall goes, and what is between them reaches it.
+        var a = Room(0, 0, 6, 4); var b = Room(6, 0, 3, 4); var both = a.Concat(b).ToList(); string id = Far(a, 1.5f, 4); float face = Out(a, id) > 0 ? 1 : -1;
+        var plan = WallPull.Pull(both, id, 2 * face, sizes)!; var made = After(both, plan);
+        Check(MathF.Abs(plan.Distance - 2 * face) < .001f && plan.Side.All(s => a.Any(w => w.Id == s)) && Cover(made).IsSupersetOf(Cover(Room(0, 0, 6, 6))) && Cover(made).IsSupersetOf(Cover(b)), $"the next room keeps its wall {of}");
+        plan = WallPull.Pull(both, id, -2 * face, sizes)!; made = After(both, plan);
+        Check(MathF.Abs(plan.Distance + 2 * face) < .001f && Cover(made).IsSupersetOf(Cover(b)), $"nor is it opened by a push {of}");
+        // The wall between them, both faces: one room gains what the other loses.
+        string mid = Far(a, 6, 2); face = Vector3.Dot(Vector3.Transform(Vector3.UnitY, a.First(w => w.Id == mid).At.Rotation), Vector3.Transform(Vector3.UnitX, spin)) > 0 ? 1 : -1;
+        plan = WallPull.Pull(both, mid, face, sizes)!; made = After(both, plan);
+        Check(MathF.Abs(plan.Distance - face) < .001f && Cover(made).SetEquals(Cover(Room(0, 0, 7, 4).Concat(Room(7, 0, 2, 4)))), $"the wall between two rooms moves both faces {of}");
+    }
+    {
+        // A door in the wall beside: it can be left behind but not eaten.
+        var room = Room(0, 0, 6, 6); string id = Far(room, 1.5f, 6), door = Far(room, 0, 4.5f), low = Far(room, 0, 1.5f); float face = Out(room, id) > 0 ? 1 : -1;
+        var held = room.Select(w => w.Id == low ? w with { Fixed = true } : w).ToList();
+        var plan = WallPull.Pull(held, id, -5 * face, sizes)!;
+        Check(MathF.Abs(plan.Distance + 3 * face) < .001f && !plan.Dropped.Contains(low), $"a door stops the wall {of}");
+        plan = WallPull.Pull([.. room.Select(w => w with { Fixed = true })], id, -5 * face, sizes)!;
+        Check(plan.Distance == 0 && plan.Dropped.Count == 0 && WallPull.Pull(room, "none", 1, sizes) is null, $"held on all sides it stays {of}");
+        plan = WallPull.Pull([.. room, .. RoomPlan.Line(kit, W(0, 9), Vector3.Transform(Vector3.UnitX, spin), 6, false, W(3, 0)).Walls.Select(p => new WallPull.Wall($"w{next++}", p.At, kit[p.Index].Length, kit[p.Index].Start, 0, .2f, 0, false))], id, 8 * face, sizes)!;
+        Check(MathF.Abs(plan.Distance) is > 1 and < 3, $"the next wall stops it too {of}");
+        _ = door;
+    }
+    {
+        // The floor: tiles of 3, 2 and 1 m laid as the room was drawn.
+        var tiles = new RoomPlan.Tile[] { new(3, 3, 0, 0), new(2, 2, 0, 0), new(1, 1, 0, 0) };
+        var drawn = RoomPlan.Room(kit, W(0, 0), turn, 6, 4, outside, default);
+        WallPull.Tile Of(RoomPlan.Piece p, string name) => new(name, p.At, tiles[p.Index].Length, tiles[p.Index].Width, 0, 0, 0);
+        var floor = RoomPlan.Fill(drawn, tiles, 7).Select((p, i) => Of(p, $"t{i}")).ToList(); var room = drawn.Walls.Select(p => new WallPull.Wall($"w{next++}", p.At, kit[p.Index].Length, kit[p.Index].Start, 0, .2f, 0, false)).ToList();
+        string id = Far(room, 1.5f, 4); float face = Out(room, id) > 0 ? 1 : -1;
+        bool Covers(IReadOnlyList<WallPull.Tile> laid, float depth)
+        {
+            var count = new Dictionary<(int, int), int>(); var back = Quaternion.Inverse(spin);
+            foreach (var t in laid) for (float x = .25f; x < t.Length; x += .5f) for (float y = .25f; y < t.Width; y += .5f)
+                if (Vector3.Transform(t.At.Position + Vector3.Transform(new Vector3(x, y, 0) * t.At.Scale, t.At.Rotation) - origin, back) is var p && ((int)MathF.Floor(p.X * 2), (int)MathF.Floor(p.Y * 2)) is var k) count[k] = count.GetValueOrDefault(k) + 1;
+            return count.Count == (int)(6 * depth * 4) && count.Values.All(c => c == 1) && count.Keys.All(k => k.Item1 is >= 0 and < 12 && k.Item2 >= 0 && k.Item2 < depth * 2);
+        }
+        foreach (float pull in new[] { 3f, -1, -3 })
+        {
+            var plan = WallPull.Pull(room, id, pull * face, sizes)!; var (dropped, laid) = WallPull.Tiles(plan, floor);
+            var made = floor.Where(t => !dropped.Contains(t.Id)).Concat(laid.SelectMany(l => RoomPlan.Fill(new([], l.Width, l.Depth, l.Corner, plan.Frame.T, plan.Frame.N), tiles, 7).Select(p => Of(p, "n")))).ToArray();
+            Check(Covers(floor, 4) && Covers(made, 4 + pull), $"the floor follows {pull} m {of}");
+        }
+    }
+}
+
 // The construction view (ConstructionCut): one storey, without the walls in front.
 {
     // A module 3 m long, 0.2 thick, 4 high, in view axes, turned about the upright.

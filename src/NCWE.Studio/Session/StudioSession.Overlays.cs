@@ -133,6 +133,7 @@ internal sealed partial class StudioSession
         BuildOpeningOverlay();
         DrawOverlay();
         ConstructionOverlay();
+        PullOverlay();
         long meshOverlay = System.Diagnostics.Stopwatch.GetTimestamp();
         BuildMeshEditOverlay();
         if (MeshEditing) FrameProfile.Record("meshedit.overlay", System.Diagnostics.Stopwatch.GetElapsedTime(meshOverlay).TotalMilliseconds);

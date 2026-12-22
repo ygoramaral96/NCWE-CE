@@ -42,7 +42,7 @@ public sealed partial class MainWindow
                 new("\uE70F", Loc.T("Mesh edit: delete the selected faces"), Loc.T("Delete")),
                 new("\uE70F", Loc.T("Mesh edit: cancel, then leave the mode"), "Esc")
             ]),
-            new(Loc.T("Selection"), "", ["Focus", "Deselect", "Delete", "Drop", "Hide", "Lock", "Finish", "Isolate", "MoveToFolder", "Construction"],
+            new(Loc.T("Selection"), "", ["Focus", "Deselect", "Delete", "Drop", "Hide", "Lock", "Finish", "Isolate", "MoveToFolder", "Construction", "PullWall"],
             [
                 new("", Loc.T("Rename in the outliner"), "F2"),
                 new("", Loc.T("Isolate selection (on / off)"), shift, "+", KeyText(_settings.KeyFor("Hide"))),
