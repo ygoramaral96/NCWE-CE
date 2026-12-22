@@ -1099,6 +1099,7 @@ public static partial class RenderMenu
 				more: Pick(("10", "10 m"), ("25", "25 m"), ("50", "50 m"), ("75", "75 m"), ("150", "150 m")));
 			P("studio.game_icons", L.T("The game's lights, sounds and effects"), "bool", () => S("ShowMarkerIcons"), v => StudioSwitch("ShowMarkerIcons", "MarkersMenu", v is true), () => false);
 			P("studio.door_icons", L.T("The game's doors"), "bool", () => S("ShowDoorIcons"), v => StudioSwitch("ShowDoorIcons", "DoorIconsMenu", v is true), () => true);
+			P("studio.door_openings", L.T("How doors open"), "bool", () => S("ShowDoorOpenings"), v => StudioSwitch("ShowDoorOpenings", "DoorOpeningsMenu", v is true), () => false);
 			P("studio.icon_range", L.T("Distance of the game's icons"), "choice", () => Convert.ToDouble(S("IconRange")).ToString(CultureInfo.InvariantCulture), v => SetS("IconRange", (float)D(v)), () => "50",
 				more: Pick(("25", "25 m"), ("50", "50 m"), ("100", "100 m"), ("200", "200 m")));
 

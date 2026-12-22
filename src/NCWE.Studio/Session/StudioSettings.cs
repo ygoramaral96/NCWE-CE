@@ -102,6 +102,8 @@ internal sealed class StudioSettings
     public bool ShowProjectIcons { get; set; } = true;
     public float ProjectIconRange { get; set; } = 75;
     public bool ShowDoorIcons { get; set; } = true;
+    // How every door around the camera opens, drawn over the scene (the selected ones always).
+    public bool ShowDoorOpenings { get; set; }
     // Open77 world resource folder last exported to, per project id.
     public Dictionary<string, string> Open77Resources { get; set; } = [];
     public string? CollabUrl { get; set; }

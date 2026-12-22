@@ -699,6 +699,9 @@ public sealed partial class MainWindow : Window
     internal void OnMarkersMenu(object sender, RoutedEventArgs e) { if (Session is not null) { Session.ShowMarkers = MarkersMenu.IsChecked; _settings.Save(); } }
     internal void OnDoorIconsMenu(object sender, RoutedEventArgs e) { if (Session is not null) { Session.ShowDoorIcons = DoorIconsMenu.IsChecked; _settings.Save(); } }
 
+    internal void OnDoorOpeningsMenu(object sender, RoutedEventArgs e) { if (Session is not null) { Session.ShowDoorOpenings = DoorOpeningsMenu.IsChecked; _settings.Save(); } }
+    internal void SetDoorOpenings(bool on) { DoorOpeningsMenu.IsChecked = _settings.ShowDoorOpenings = on; }
+
     private void OnIconRangeMenu(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string tag } || !float.TryParse(tag, System.Globalization.CultureInfo.InvariantCulture, out var range)) return;
@@ -725,7 +728,7 @@ public sealed partial class MainWindow : Window
 
     private void SyncIconMenus()
     {
-        MarkersMenu.IsChecked = _settings.ShowMarkerIcons; DoorIconsMenu.IsChecked = _settings.ShowDoorIcons;
+        MarkersMenu.IsChecked = _settings.ShowMarkerIcons; DoorIconsMenu.IsChecked = _settings.ShowDoorIcons; DoorOpeningsMenu.IsChecked = _settings.ShowDoorOpenings;
         ProjectIconsMenu.IsChecked = _settings.ShowProjectIcons;
         foreach (var item in new[] { ProjectIconRange10, ProjectIconRange25, ProjectIconRange50, ProjectIconRange75, ProjectIconRange150 })
             item.IsChecked = float.TryParse(item.Tag as string, System.Globalization.CultureInfo.InvariantCulture, out var p) && MathF.Abs(p - _settings.ProjectIconRange) < .5f;

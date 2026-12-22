@@ -200,7 +200,7 @@ internal static class PollingGates
 		"MeshSelectMode", "MeshSelected", "MeshHover", "_occluderVersion", "_navVersion", "_cookedVersion", "_fillVersion",
 		"_xrayVersion", "_publishedRevision", "_drawableVersion", "_assetsVersion", "_elevatorGhost", "_meshCut",
 		"_meshEditPreview", "_buildGhost", "_draw", "_draw.Plan", "_drawAt", "_floorHover", "_cut", "_pull", "_pull.Plan", "_pullHover", "_structure", "_chain", "_chain.Next", "_taken", "_stairs", "_ghostStretch", "_roadGhost", "_lanePreview", "_drag", "_drawPoints.Count", "_puppetPose",
-		"_puppetTransform", "Camera.Eye", "Camera.Forward",
+		"_puppetTransform", "ShowDoorOpenings", "_doorSketchVersion", "Camera.Eye", "Camera.Forward",
 	};
 
 	// Work under way: while any is, every frame builds, as Studio does.
