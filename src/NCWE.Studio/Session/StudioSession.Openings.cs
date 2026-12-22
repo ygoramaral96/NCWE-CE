@@ -30,7 +30,15 @@ internal sealed partial class StudioSession
         return new(Coordinates.GameToView(center), thinIsY ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2), half, jambs);
     }
 
-    // The box of loaded pieces together, in the axes of the first (unscaled), or null.
+    // A loaded entity part's size in its entity's game axes.
+    private Vector3 PartSize(EntityPart part)
+    {
+        var size = InstanceBounds.From(_assets[part.Mesh.Hash].Bounds, part.Local.ViewMatrix).Extents * 2;
+        return new(size.X, size.Z, size.Y);
+    }
+
+    // The box of loaded pieces together, in the axes of the first (unscaled), or null. An entity
+    // counts by the parts its opening is measured by.
     private Bounds3? PieceBox(IReadOnlyList<ScenePlacement> pieces, PlacementTransform frame)
     {
         if (!Matrix4x4.Invert((frame with { Position = Vector3.Zero }).ViewMatrix, out var inverse)) return null;
@@ -47,7 +55,13 @@ internal sealed partial class StudioSession
         foreach (var piece in pieces)
         {
             var parts = piece.Original?.EntityParts is { IsDefaultOrEmpty: false } own ? own : piece.Element is { } element ? ElementParts(element) : default;
-            if (!parts.IsDefaultOrEmpty) { foreach (var part in parts) if (_assets.TryGetValue(part.Mesh.Hash, out var mesh)) Add(mesh.Bounds, part.Local.ViewMatrix, piece.Transform); }
+            if (!parts.IsDefaultOrEmpty)
+            {
+                var loaded = parts.Where(part => _assets.ContainsKey(part.Mesh.Hash)).ToArray();
+                // Half a door says nothing of its opening.
+                if (loaded.Length < parts.Length && piece.Id == BuildGhostId) return null;
+                foreach (int i in WallFit.OpeningParts([.. loaded.Select(part => (part.Mesh.Path, PartSize(part)))])) Add(_assets[loaded[i].Mesh.Hash].Bounds, loaded[i].Local.ViewMatrix, piece.Transform);
+            }
             else if (piece.Mesh is not null && _assets.TryGetValue(MeshKeyFor(piece.Id, piece.Mesh), out var mesh)) Add(mesh.Bounds, Matrix4x4.Identity, piece.Transform);
         }
         return float.IsFinite(min.X) ? new(min, max) : null;
@@ -71,16 +85,19 @@ internal sealed partial class StudioSession
             foreach (var direction in new[] { normal, -normal })
             {
                 var ignore = new HashSet<string>(pieces, StringComparer.Ordinal);
-                for (int i = 0; i < 6 && RaycastGame(start, direction, reach, ignore) is { } hit; i++)
+                for (int i = 0; i < 10 && RaycastGame(start, direction, reach, ignore) is { } hit; i++)
                 {
                     ignore.Add(hit.Id);
                     if (!found.TryGetValue(hit.Id, out float known) || hit.Distance < known) found[hit.Id] = hit.Distance;
                 }
             }
         // A wall holds the piece: at least as tall and as wide (a picture, a curtain or a pipe does not).
-        return [.. found.OrderBy(f => f.Value).Select(f => f.Key).Where(id => Document.TryGetObject(id) is { Mesh: not null, Deleted: false } wall && Document.CanEditMesh(id, out _)
+        return [.. found.OrderBy(f => f.Value).Select(f => f.Key).Where(id => Document.TryGetObject(id) is { Mesh: not null, Deleted: false } wall && !IsStandIn(id) && Document.CanEditMesh(id, out _)
             && GameBounds(wall) is { } box && box.Size.Z >= height * .95f && new Vector2(box.Size.X, box.Size.Y).Length() >= width * .95f)];
     }
+
+    // A distant stand-in of a building: loaded with it, not drawn this close, and often before its real wall.
+    private bool IsStandIn(string id) => Document.TryGetObject(id)?.Original is { } game && NodeFamilies.IsProxy(game.Source.NodeType);
 
     // The opening's depth reaches walls a little in front of or behind the piece.
     private float OpeningDepth(Bounds3 box, Vector3 scale)

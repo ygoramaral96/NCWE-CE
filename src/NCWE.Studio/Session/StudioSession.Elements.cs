@@ -74,9 +74,7 @@ internal sealed partial class StudioSession
             return created;
         }
         float lift = stamp.Properties.Kind switch { ElementKind.Light => .5f, ElementKind.Decal => .02f, ElementKind.Door or ElementKind.Entity or ElementKind.NativeInteraction or ElementKind.Workspot or ElementKind.NpcSpawner or ElementKind.Community or ElementKind.CrowdExclusion => 0, _ => .2f };
-        // A new door or entity takes its template's default look (and door behaviour) once resolved.
-        if (stamp.Properties.Kind is ElementKind.Door or ElementKind.Entity && stamp.Template is null && DoorVisual(stamp.Properties.Resource, stamp.Properties.Appearance) is { } visual)
-            stamp = stamp with { Properties = stamp.Properties with { Appearance = visual.Appearance, Door = stamp.Properties.Kind == ElementKind.Door ? visual.Door ?? stamp.Properties.Door : null } };
+        stamp = Resolved(stamp);
         bool decal = stamp.Properties.Kind == ElementKind.Decal;
         var transform = PlacementTransform.Identity with
         {
@@ -92,6 +90,11 @@ internal sealed partial class StudioSession
         { Select(id, recordHistory: false); ElementVersion++; Status = Loc.F("{0} placed.", stamp.Name); }
         return id;
     }
+
+    // A new door or entity takes its template's default look (and door behaviour) once resolved.
+    private ElementStamp Resolved(ElementStamp stamp) =>
+        stamp.Properties.Kind is ElementKind.Door or ElementKind.Entity && stamp.Template is null && DoorVisual(stamp.Properties.Resource, stamp.Properties.Appearance) is { } visual
+            ? stamp with { Properties = stamp.Properties with { Appearance = visual.Appearance, Door = stamp.Properties.Kind == ElementKind.Door ? visual.Door ?? stamp.Properties.Door : null } } : stamp;
 
     // The surface under a pixel: its point and the normal facing the camera (game space), from
     // the pixel's ray and two neighbours'. Null on an edge, or where there is nothing.

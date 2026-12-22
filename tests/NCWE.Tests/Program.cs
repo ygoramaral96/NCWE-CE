@@ -168,6 +168,61 @@ catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
     Check(house.UnlinkOpening("a:window") && house.WallOf("a:window") is null && Ops("a:wall").Length == 1, "unlink keeps the opening");
 }
 
+// Windows and doors placed with the cursor (WallFit): what they are, the wall under the ray, where they stand.
+{
+    Check(WallFit.KindOf(@"base\doors\window_frame_w100_a.mesh") == WallPieceKind.Window && WallFit.KindOf(@"base\x\door_frame_single_a.mesh") == WallPieceKind.Door
+        && WallFit.KindOf(@"base\doors\doorbell_a.mesh") is null && WallFit.KindOf(@"base\windows\chair_a.mesh") is null && WallFit.KindOf(@"base\outdoor_lamp.mesh") is null, "windows and doors by their file name");
+    // A wall 4 m long, 3 m high and 0.2 m thick in mesh space (Y up), turned and far from the origin.
+    var wall = new EditableMesh { Parts = [new EditablePart()] };
+    var part = wall.Parts[0]; Vector3 half = new(2, 1.5f, .1f);
+    for (int i = 0; i < 8; i++) part.Positions.Add(new((i & 1) == 0 ? -half.X : half.X, (i & 2) == 0 ? -half.Y : half.Y, (i & 4) == 0 ? -half.Z : half.Z));
+    foreach (int i in new[] { 0, 1, 3, 0, 3, 2, 4, 7, 5, 4, 6, 7, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3 }) part.Indices.Add(i);
+    foreach (float turn in new[] { 0f, .7f, 2.4f, -1.9f })
+    {
+        var at = new PlacementTransform(new(-2210.5f, 1840.25f, 12), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, turn), Vector3.One);
+        var outward = Vector3.Transform(Vector3.UnitY, at.Rotation);
+        var eye = at.Position + outward * 5;
+        var hit = WallFit.Hit(wall, at.ViewMatrix, new(Coordinates.GameToView(eye), Coordinates.GameToView(-outward)));
+        Check(hit is { } h && MathF.Abs(h.Distance - 4.9f) < .01f && Vector3.Dot(h.Normal, outward) > .999f, $"the wall's face under the ray, facing the viewer ({turn})");
+        var face = at.Position + outward * .1f;
+        Check(MathF.Abs(WallFit.Thickness(wall, at.ViewMatrix, face, outward) - .2f) < .01f, $"the wall's thickness ({turn})");
+        var along = Vector3.Cross(Vector3.UnitZ, outward); var (from, to) = WallFit.Extent(wall, at.ViewMatrix, along);
+        Check(MathF.Abs(to - from - 4) < .01f && MathF.Abs(WallFit.Within(to, 1, from, to) - (to - .5f)) < .001f && MathF.Abs(WallFit.Within(to, 9, from, to) - (from + to) / 2) < .001f, $"a piece stays whole within the wall ({turn})");
+        // Pieces thin along Y and along X, their origin away from their middle.
+        foreach (var box in new[] { new Bounds3(new(0, -.05f, 0), new(1, .05f, 1.4f)), new Bounds3(new(-.05f, 0, .2f), new(.05f, 1, 1.6f)) })
+        {
+            var stands = WallFit.Stand(box, Vector3.One, at.Position, 10.9f, outward);
+            var turned = WallFit.Stand(box, Vector3.One, at.Position, 10.9f, outward, flip: true);
+            Vector3 Middle(PlacementTransform t) => t.Position + Vector3.Transform(box.Center, t.Rotation);
+            var thin = box.Size.Y < box.Size.X ? Vector3.UnitY : Vector3.UnitX;
+            var wanted = new Vector3(at.Position.X, at.Position.Y, 10.9f + box.Size.Z / 2);
+            Check(Vector3.Distance(Middle(stands), wanted) < .002f && Vector3.Distance(Middle(turned), wanted) < .002f
+                && Vector3.Dot(Vector3.Transform(thin, stands.Rotation), outward) > .999f && Vector3.Dot(Vector3.Transform(thin, turned.Rotation), outward) < -.999f, $"a piece stands in the wall, facing out, or in when turned round ({turn}, {(thin.X > 0 ? "X" : "Y")})");
+        }
+    }
+
+    // A working door drawn open, its keypad on the wall: the frame gives the opening.
+    Check(WallFit.OpeningParts([(@"d\door_leaf.mesh", new(1.4f, .1f, 2.5f)), (@"d\door_frame_a.mesh", new(1.6f, .3f, 2.6f)), (@"d\keypad.mesh", new(.2f, .1f, .4f)), (@"d\keypad_frame.mesh", new(.2f, .1f, .4f))]).SequenceEqual([1])
+        && WallFit.OpeningParts([(@"d\leaf_l.mesh", new(1, .1f, 2.5f)), (@"d\leaf_r.mesh", new(1, .1f, 2.5f)), (@"d\keypad.mesh", new(.2f, .1f, .4f))]).SequenceEqual([0, 1]), "a working door opens the wall to its frame");
+    Check(WallFit.OpeningParts([(@"d\door_frame_single_a.mesh", new(1.66f, .03f, 2.63f)), (@"d\door_sliding_casing_single_a.mesh", new(1.5f, .4f, 2.55f)), (@"d\door_sliding_c.mesh", new(1.41f, .1f, 2.47f))]).SequenceEqual([1]), "to its casing when it has one: the frame covers the edge");
+
+    // A window with its collision, or a working door, and the opening: one undo step.
+    var doc2 = new EditorDocument(ProjectData.Create("Building"));
+    var stand = PlacementTransform.Identity;
+    doc2.AddBatch([new("a:w", "w", new(7, @"base\7.mesh"), stand)], [], [], "Wall");
+    var hole = new CutBoxOp(Vector3.Zero, Quaternion.Identity, new(.5f, .5f, .3f));
+    var solid = new AuthoredCollision(AuthoredCollision.NewId(), "c", stand, [CollisionShape.Box(new(.5f), Vector3.Zero)]);
+    doc2.PlaceInWall("a:w", new("a:p", "p", new(9, @"base\9.mesh"), stand), null, stand, hole, "Place window", collision: solid);
+    Check(doc2.WallOf("a:p") == "a:w" && doc2.Project.Changes.Collisions.Values.Single().AttachedTo == "a:p", "a window comes with its collision");
+    doc2.Undo();
+    Check(doc2.WallOf("a:p") is null && doc2.Project.Changes.Collisions.IsEmpty && doc2.Project.Changes.Added.Count == 1, "one undo takes all of it back");
+    var door = new AuthoredElement(AuthoredElement.NewId(), "door", ElementProperties.Preset(ElementKind.Door) with { Resource = @"base\door.ent", Door = new DoorSettings() }, stand);
+    var made = doc2.PlaceInWall("a:w", null, null, stand, hole, "Place door", element: door);
+    Check(doc2.WallOf(made.Piece) == "a:w" && doc2.Project.Changes.Elements.ContainsKey(made.Piece), "a working door opens the wall");
+    doc2.Undo();
+    Check(doc2.Project.Changes.Elements.IsEmpty && doc2.WallOf(made.Piece) is null, "and one undo takes it back");
+}
+
 sealed class RecordingStudio : IStudio
 {
     public string? Operation;

@@ -4,6 +4,22 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-21 — Janelas e portas encaixam na parede sob o cursor
+
+- **Novo:** ao colocar uma janela ou porta (ferramenta Place ou uma porta funcional da biblioteca), ela gruda na parede sob o cursor,
+  virada para fora: porta no chão, janela a 0,9 m. A parede já aparece recortada **antes do clique**, e o clique grava peça e recorte
+  num passo só de desfazer. A prévia não entra no projeto.
+- **Controles:** roda = altura (Shift: ajuste fino) · R = virar · T = janela, porta ou nenhuma das duas · Alt = colocar livremente.
+  A peça fica inteira dentro da parede e, com o Snap ligado, anda pelo passo da grade. Janela ou porta é reconhecida pelo nome do arquivo.
+  Desliga em Edit ▸ Preferences ▸ **Encaixar janelas e portas nas paredes**.
+- **Novo:** em porta funcional (`.ent`) o recorte segue o **batente**. A folha, que o modelo desenha aberta, e o teclado não contam.
+  Em parede fina o batente encosta na face, para a folha correr por trás. Vale também para "Abrir a parede aqui".
+- **Corrigido:** "Abrir a parede aqui" podia escolher a cópia distante do prédio (proxy) no lugar da parede de verdade.
+- **Limites:** parede com material do projeto mostra só o contorno do recorte durante a prévia. O recorte muda a malha; a colisão do jogo
+  naquela parede continua. Porta de malha simples não ganha caixa de colisão, para não tapar a passagem.
+- **Provado:** testes novos no `tests/NCWE.Tests` e conferência num Studio do build (janela, porta de malha, sete portas funcionais, parede do
+  projeto e parede do jogo). Não testado no jogo.
+
 ## 2026-12-21 — O recorte da parede acompanha a janela ou a porta
 
 - **Novo:** o recorte pertence à peça. Mover, girar ou redimensionar a janela leva o recorte junto; apagar a janela faz a parede

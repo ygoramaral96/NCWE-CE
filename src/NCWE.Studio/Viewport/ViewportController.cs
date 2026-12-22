@@ -86,6 +86,8 @@ internal sealed partial class ViewportController : IDisposable
         _nextHover = 0;
     }
     public Vector2 PointerPixels => _pointer;
+    // What follows the cursor is looked at again on the next frame.
+    internal void HoverNow() => _nextHover = 0;
     public Vector2 ViewportPixels => new(Math.Max(1, _pixelWidth), Math.Max(1, _pixelHeight));
     public bool IsLooking => _looking || _leftDragging;
     public event Action? Rendered;
@@ -267,6 +269,13 @@ internal sealed partial class ViewportController : IDisposable
                     _nextHover = now + .03;
                     if (!_roadPress) Session.UpdateRoadHover(hoverAt, ViewportPixels, KeysDown(NativeInput.VkShift), KeysDown(NativeInput.VkControl));
                     if (!Session.RoadDrawing && now >= _nextRoadPick) { _nextRoadPick = now + .1; Session.UpdateRoadPickHover(hoverAt, ViewportPixels); }
+                }
+                else if (Session.BuildArmed)
+                {
+                    // A window or a door on the cursor: it stands in the wall there, which shows its hole.
+                    _nextHover = now + .03;
+                    if (!Session.UpdateBuild(hoverAt, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkMenu))) Session.UpdateHover(hoverAt, ViewportPixels);
+                    else Session.UpdateHover(null, ViewportPixels);
                 }
                 else { _nextHover = now + .1; Session.UpdateHover(hoverAt, ViewportPixels); }
                 if (Tool == EditorTool.Elevator) Session.UpdateElevatorGhost(hoverAt, ViewportPixels);
@@ -1193,7 +1202,8 @@ internal sealed partial class ViewportController : IDisposable
             else if (Tool == EditorTool.Note && _leftDragging && !_gizmoCaptured) Session.NoteDrag(_pressPosition, position, ViewportPixels);
             else if (!_leftDragging && !_gizmoCaptured)
             {
-                if (Tool == EditorTool.Place) PlaceRequested?.Invoke(Session.PlacementPoint(position, ViewportPixels));
+                if (Session.BuildArmed && Session.UpdateBuild(position, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkMenu))) Session.PlaceBuild();
+                else if (Tool == EditorTool.Place) PlaceRequested?.Invoke(Session.PlacementPoint(position, ViewportPixels));
                 else if (Tool == EditorTool.Road) Session.RoadClick(position, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkShift), NativeInput.IsVirtualKeyDown(NativeInput.VkControl));
                 else if (Tool == EditorTool.Elevator) Session.ElevatorClick(position, ViewportPixels);
                 else if (Tool == EditorTool.Traffic) Session.TrafficClick(position, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkControl), NativeInput.IsVirtualKeyDown(NativeInput.VkMenu));
@@ -1227,6 +1237,8 @@ internal sealed partial class ViewportController : IDisposable
             else Session.ResizeTerrainBrush(MathF.Exp(wheel / 120f * .12f));
             e.Handled = true; return;
         }
+        // A window or a door in a wall: the wheel sets its height (Shift: finely).
+        if (!IsLooking && Session.BuildWheel(wheel / 120f, NativeInput.IsVirtualKeyDown(NativeInput.VkShift))) { _nextHover = 0; e.Handled = true; return; }
         Wheel(wheel,
             e.KeyModifiers.HasFlag(Windows.System.VirtualKeyModifiers.Control) || NativeInput.IsVirtualKeyDown(NativeInput.VkControl));
         e.Handled = true;

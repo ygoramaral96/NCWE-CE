@@ -41,13 +41,12 @@ internal sealed partial class Automation
         }
         var facts = await s.AssetFactsAsync(assetPath, appearance == "default" ? "" : appearance);
         var size = (facts.Max - facts.Min) * Vector3.Abs(scale);
-        var localCenter = (facts.Min + facts.Max) / 2 * scale;
         if (size.Z <= 0 || Math.Max(size.X, size.Y) <= 0) throw new InvalidOperationException("The piece has no measurable box.");
         // A window or a door is a thin slab: the thin horizontal axis crosses the wall, the other is its width.
         bool thinIsY = size.Y <= size.X;
         float width = thinIsY ? size.X : size.Y, thickness = thinIsY ? size.Y : size.X, height = size.Z;
-        float gap = OptFloat(c, "gap") ?? .03f;
-        float sill = door ? 0 : OptFloat(c, "sill") ?? .9f;
+        float gap = OptFloat(c, "gap") ?? WallFit.Gap;
+        float sill = door ? 0 : OptFloat(c, "sill") ?? WallFit.WindowSill;
         float depth = OptFloat(c, "depth") ?? s.CutDepth;
 
         // The wall's outward normal at the point: given, or the nearest near-vertical face's, towards the camera.
@@ -78,22 +77,10 @@ internal sealed partial class Automation
 
         float bottom = ground + sill;
 
-        // The piece faces out of the wall: its thin axis along the normal (yaw checked against the engine's convention).
-        float heading = MathF.Atan2(normal.Y, normal.X) * 180 / MathF.PI;
-        Vector3 thin = thinIsY ? Vector3.UnitY : Vector3.UnitX;
-        float yaw = (thinIsY ? heading - 90 : heading) + (OptFloat(c, "yaw_offset") ?? 0);
-        if (c.TryGetProperty("flip", out var flip) && flip.ValueKind == JsonValueKind.True) yaw += 180;
-        var rotation = new EulerAngles(yaw, 0, 0).ToQuaternion();
-        if (MathF.Abs(Vector3.Dot(Vector3.Transform(thin, rotation), normal)) < .9f && OptFloat(c, "yaw_offset") is null)
-        {
-            // The engine's yaw runs the other way round: mirror it.
-            yaw = -yaw; rotation = new EulerAngles(yaw, 0, 0).ToQuaternion();
-        }
-        // The box's centre goes to the wall point (plane), the door's base on the ground or the window's sill.
-        var turnedCenter = Vector3.Transform(localCenter, rotation);
-        var boxCentre = new Vector3(point.X, point.Y, bottom + height / 2);
-        var position = boxCentre - turnedCenter;
-        var transform = new PlacementTransform(position, rotation, scale);
+        // The piece faces out of the wall, its box centred on the wall point, on the ground or at the window's sill.
+        bool flip = c.TryGetProperty("flip", out var flipped) && flipped.ValueKind == JsonValueKind.True;
+        var transform = WallFit.Stand(new Bounds3(facts.Min, facts.Max), scale, point, bottom, normal, flip, OptFloat(c, "yaw_offset") ?? 0);
+        var position = transform.Position; float yaw = EulerAngles.FromQuaternion(transform.Rotation).Yaw;
         // The opening: the piece's width and height plus the gap; a door's starts on the ground.
         var opening = StudioSession.OpeningFor(new Bounds3(facts.Min, facts.Max), scale, gap, door, depth, s.CutJambs);
         var wallAt = s.Document.TryGetObject(wallId)!.Transform;

@@ -263,6 +263,26 @@ internal sealed partial class Automation : IDisposable
                 s.AddMesh(resource, new(p[0].GetSingle(), p[1].GetSingle(), p[2].GetSingle()), c.TryGetProperty("lineUp", out var lineUp) && lineUp.GetBoolean());
                 return new { ok = s.Error.Length == 0, id = s.SelectedId, error = s.Error, status = s.Status };
             }
+            case "build":
+            {
+                // Windows and doors on the cursor (StudioSession.Building): arm a mesh, or a door template with entity;
+                // then hover x, y; wheel notches; press R or T; click. Answers where the piece would go.
+                if (c.TryGetProperty("arm", out var armed))
+                {
+                    var path = armed.GetString()!; bool entity = c.TryGetProperty("entity", out var isEntity) && isEntity.GetBoolean();
+                    var chosen = s.Index?.Find(WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(path)) ?? throw new FileNotFoundException(path);
+                    _window.PlaceFromLibrary(chosen, entity, "default", false);
+                }
+                if (c.TryGetProperty("fit", out var fit)) _window.SetFitWalls(fit.GetBoolean());
+                if (c.TryGetProperty("press", out var key)) { if (key.GetString() == "R") s.FlipBuild(); else s.NextBuildKind(); }
+                if (c.TryGetProperty("x", out _)) v.SimulatePointer(new(F("x"), F("y")));
+                if (c.TryGetProperty("leave", out _)) v.SimulatePointer(null);
+                if (c.TryGetProperty("notches", out _)) { s.BuildWheel(F("notches"), c.TryGetProperty("fine", out var fine) && fine.GetBoolean()); v.HoverNow(); }
+                await Task.Delay(Int(c, "wait_ms", 400));
+                string? made = null;
+                if (c.TryGetProperty("click", out _) && s.UpdateBuild(v.PointerPixels, v.ViewportPixels, false)) made = s.PlaceBuild();
+                return new { ok = s.Error.Length == 0, error = s.Error, status = s.Status, made, build = s.BuildState, viewport = new[] { v.ViewportPixels.X, v.ViewportPixels.Y } };
+            }
             case "preferences":
                 if (c.TryGetProperty("blenderKeys", out var blenderKeys)) _window.SetBlenderKeys(blenderKeys.GetBoolean());
                 if (c.TryGetProperty("alignPlaced", out var alignPlaced)) _window.SetAlignPlaced(alignPlaced.GetBoolean());

@@ -28,11 +28,13 @@ public sealed partial class EditorDocument
 
     // Puts a piece in a wall and opens the wall for it: one undo step. The piece is new, or an object
     // already placed (it moves; an opening it had elsewhere closes). The cut is in the wall's mesh
-    // space; `moves` are other objects moved along. Returns the wall's id (a game wall becomes a project copy) and the piece's.
-    public (string Wall, string Piece) PlaceInWall(string wallId, AuthoredPlacement? created, string? pieceId, PlacementTransform at, CutBoxOp cut, string name, IReadOnlyDictionary<string, PlacementTransform>? moves = null)
+    // space; `moves` are other objects moved along; a new piece may be an element (a working door),
+    // and bring its collision. Returns the wall's id (a game wall becomes a project copy) and the piece's.
+    public (string Wall, string Piece) PlaceInWall(string wallId, AuthoredPlacement? created, string? pieceId, PlacementTransform at, CutBoxOp cut, string name, IReadOnlyDictionary<string, PlacementTransform>? moves = null,
+        AuthoredElement? element = null, AuthoredCollision? collision = null)
     {
         at = at.Validated();
-        if (created is null == pieceId is null) throw new ArgumentException("A new piece or a placed one, not both.");
+        if ((created is null ? 0 : 1) + (pieceId is null ? 0 : 1) + (element is null ? 0 : 1) != 1) throw new ArgumentException("A new piece or a placed one, not both.");
         if (pieceId == wallId) throw new InvalidOperationException("A wall cannot be its own window.");
         var (changes, wall) = WithMeshEdit(Project.Changes, wallId);
         if (created is not null)
@@ -43,6 +45,13 @@ public sealed partial class EditorDocument
             changes = PlaceNewObjects(before, before with { Added = before.Added.Add(created.Id, created with { Transform = at }) });
             pieceId = created.Id;
         }
+        else if (element is not null)
+        {
+            var validated = (element with { Transform = at }).Validated(); var before = changes;
+            if (changes.Elements.ContainsKey(validated.Id)) throw new InvalidOperationException("An element with this identity already exists.");
+            changes = PlaceNewObjects(before, before with { Elements = before.Elements.Add(validated.Id, validated) });
+            pieceId = validated.Id;
+        }
         else
         {
             changes = WithoutOpenings(changes, pieceId!);
@@ -52,6 +61,11 @@ public sealed partial class EditorDocument
                 var placed = RequireEditable(id); var validated = transform.Validated();
                 if (placed.Transform != validated) changes = WithTransform(changes, placed, validated);
             }
+        }
+        if (collision is not null)
+        {
+            var validated = (collision with { AttachedTo = pieceId, Transform = at }).Validated(); var before = changes;
+            changes = PlaceNewObjects(before, before with { Collisions = before.Collisions.Add(validated.Id, validated) });
         }
         var item = changes.Added[wall]; var edit = item.MeshEdit!;
         var linked = cut with { Link = OpeningLink.Of(pieceId!, at, cut, item.Transform) };
