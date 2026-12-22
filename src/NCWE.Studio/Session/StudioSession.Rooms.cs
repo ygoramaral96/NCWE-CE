@@ -7,8 +7,8 @@ using NCWE.Render;
 
 namespace NCWE.Studio.Session;
 
-// What a wall piece of a kit draws: a room, one straight wall, or walls around a floor.
-public enum DrawShape { Room, Wall, Around }
+// What a wall piece of a kit draws: a room, one straight wall, walls around a floor, or wall by wall (StudioSession.Chain).
+public enum DrawShape { Room, Wall, Around, Chain }
 
 // Drawing walls and rooms: with a wall piece of a building kit on the cursor, a drag over the floor
 // draws a room (or one straight wall) made of the kit's whole pieces (RoomPlan), with a floor and a
@@ -35,6 +35,7 @@ internal sealed partial class StudioSession
         public List<(MeshReference Mesh, PlacementTransform At)> Pieces = [];
         public float Top;                       // where its walls end
         public bool Around;                     // walls around a floor: shown before the click
+        public bool Corners;                    // wall by wall: so too, up to the cursor
     }
 
     private static readonly Regex WallPiece = BuildCatalog.WallName;
@@ -50,7 +51,7 @@ internal sealed partial class StudioSession
     private bool _drawFlip;
     // The place on the floor under the cursor, while walls are drawn in the construction mode.
     private Vector3? _drawAt;
-    private DrawShape Drawn => (DrawShape)Math.Clamp(Settings.DrawShape, 0, 2);
+    private DrawShape Drawn => (DrawShape)Math.Clamp(Settings.DrawShape, 0, 3);
 
     // A wall piece of a kit is on the cursor: a drag draws with it.
     public bool DrawsWalls => BuildArmed && Settings.PlacePreview && _armedMesh is not null && _buildKind is null && Kit is not null;
@@ -120,9 +121,9 @@ internal sealed partial class StudioSession
     // The kit's meshes, for the streamer.
     private IEnumerable<ScenePlacement> KitMeshes()
     {
-        if (!DrawsWalls || Kit is not { } kit) return [];
+        if (!DrawsWalls || DrawnKit is not { } kit) return [];
         var at = PlacementTransform.Identity with { Position = Coordinates.ViewToGame(Camera.Eye) };
-        return kit.Walls.Concat(Settings.DrawHeight > 0 ? kit.Others : []).Concat(Settings.DrawSurfaces >= 1 ? kit.Floors : []).Concat(Settings.DrawSurfaces >= 2 ? kit.Ceilings : [])
+        return kit.Walls.Concat(Settings.DrawHeight > 0 || _drawAs is not null ? kit.Others : []).Concat(Settings.DrawSurfaces >= 1 ? kit.Floors : []).Concat(Settings.DrawSurfaces >= 2 ? kit.Ceilings : [])
             .Select((piece, i) => new ScenePlacement($"{BuildGhostId}kit{i}", "", piece.Mesh, at, null, false, false, null)).ToArray();
     }
 
@@ -138,7 +139,9 @@ internal sealed partial class StudioSession
         new[] { -length, 0, -length / 2 }.OrderBy(s => MathF.Abs(s - min)).First() is var near && MathF.Abs(near - min) < .12f ? near : min;
 
     // The wall pieces that are loaded and are what their name says: a straight run along X.
-    private List<(KitPiece Piece, RoomPlan.Wall Wall)> KitWalls() => WallsOf(Kit?.Walls ?? []);
+    private List<(KitPiece Piece, RoomPlan.Wall Wall)> KitWalls() => WallsOf(DrawnKit?.Walls ?? []);
+    // The kit of the piece on the cursor, or of the wall the drawing started at.
+    private WallKit? DrawnKit => _drawAs?.Kit ?? Kit;
 
     private List<(KitPiece Piece, RoomPlan.Wall Wall)> WallsOf(IReadOnlyList<KitPiece> pieces)
     {
@@ -161,8 +164,8 @@ internal sealed partial class StudioSession
     {
         var own = KitWalls(); if (own.Count == 0) return (own, 0, 1);
         float Tall(List<(KitPiece Piece, RoomPlan.Wall Wall)> set) => MathF.Floor(set.Min(w => MeshBox(w.Piece.Mesh)!.Value.Max.Z) * 10 + .1f) / 10;
-        var walls = own; float height = Tall(own), want = Settings.DrawHeight;
-        if (want > 0 && Kit is { } kit)
+        var walls = own; float height = Tall(own), want = _drawAs?.Height ?? Settings.DrawHeight;
+        if (want > 0 && DrawnKit is { } kit)
         {
             // A height without the short pieces would not close every room.
             int shortest = own.Min(w => w.Piece.Length);
@@ -184,7 +187,7 @@ internal sealed partial class StudioSession
         // A colour belongs to the look it was chosen for.
         if (floor is not null || floorLook is not null) { Settings.DrawFloorLook = floorLook ?? ""; _kitPath = null; }
         if (ceiling is not null || ceilingLook is not null) { Settings.DrawCeilingLook = ceilingLook ?? ""; _kitPath = null; }
-        if (shape is { } s) { Settings.DrawShape = (int)s; CancelDraw(); }
+        if (shape is { } s) { Settings.DrawShape = (int)s; DropChain(); CancelDraw(); }
         if (height is { } h) Settings.DrawHeight = h <= 0 ? 0 : Math.Clamp(MathF.Round(h, 2), .5f, 20);
         if (length is { } l) Settings.DrawLength = l;
         if (surfaces is { } f) Settings.DrawSurfaces = Math.Clamp(f, 0, 2);
@@ -194,14 +197,25 @@ internal sealed partial class StudioSession
     // The button went down on the floor and the cursor moves: a room starts there.
     public bool BeginDraw(Vector2 pixel, Vector2 viewport)
     {
-        if (!DrawsWalls || Drawn == DrawShape.Around || KitWalls().Count == 0) return false;
+        if (!DrawsWalls || Drawn is DrawShape.Around or DrawShape.Chain || KitWalls().Count == 0) return false;
+        if (StartOfDraw(pixel, viewport) is not { } first) return false;
+        ClearBuild(); CancelDraw();
+        if (Drawn == DrawShape.Wall) TakeLookOf(first.Wall);
+        _draw = new() { Start = first.Start, Yaw = first.Yaw, Joined = first.Joined, To = first.Start };
+        UpdateDraw(pixel, viewport);
+        return true;
+    }
+
+    // Where walls drawn from a pixel start, and the standing wall they start at.
+    private (Vector3 Start, float Yaw, bool Joined, string? Wall)? StartOfDraw(Vector2 pixel, Vector2 viewport)
+    {
         // Where the drag starts, on the floor: before a wall, at its foot.
         var surface = SurfaceUnder(pixel, viewport, NotBuilding);
         var point = surface?.Point ?? PlacementPoint(pixel, viewport);
         if (surface is { } on && on.Normal.Z < .35f && GroundBelow(point + on.Normal * .05f, 0, 40, new HashSet<string>(StringComparer.Ordinal) { BuildGhostId }) is { } ground) point.Z = ground.Z;
         // In the construction mode the floor is the one chosen there, whatever is seen under the cursor.
-        if (WorkFloor is { } floor) { if (OnLevel(pixel, viewport, floor.Level) is not { } on2) return false; point = on2; }
-        float yaw = _buildTurn; bool joined = false; float nearest = float.PositiveInfinity; var start = point;
+        if (WorkFloor is { } floor) { if (OnLevel(pixel, viewport, floor.Level) is not { } on2) return null; point = on2; }
+        float yaw = _buildTurn; bool joined = false; string? wall = null; float nearest = float.PositiveInfinity; var start = point;
         // Beside a wall of the project: on its grid, at its height, so that rooms join. Looked for where the
         // cursor is on that wall's own level: on a slope the ground under the cursor is somewhere else.
         foreach (var added in Document.Project.Changes.Added.Values)
@@ -212,13 +226,10 @@ internal sealed partial class StudioSession
             float length = run / 100f, turn = EulerAngles.FromQuaternion(added.Transform.Rotation).Yaw;
             if (RoomPlan.Join(here, added.Transform, turn, KitStart(box.Min.X, length), length) is not { } corner) continue;
             float away = Vector2.Distance(new(corner.X, corner.Y), new(here.X, here.Y));
-            if (away < nearest) { nearest = away; start = corner; yaw = turn; joined = true; }
+            if (away < nearest) { nearest = away; start = corner; yaw = turn; joined = true; wall = added.Id; }
         }
         if (!joined && Snapping.StudioSnapOn && Snapping.TranslateStep is > 0 and var step) start = new(MathF.Round(start.X / step) * step, MathF.Round(start.Y / step) * step, start.Z);
-        ClearBuild(); CancelDraw();
-        _draw = new() { Start = start, Yaw = yaw, Joined = joined, To = start };
-        UpdateDraw(pixel, viewport);
-        return true;
+        return (start, yaw, joined, wall);
     }
 
     public void UpdateDraw(Vector2 pixel, Vector2 viewport)
@@ -241,7 +252,7 @@ internal sealed partial class StudioSession
 
     private void PlanDraw()
     {
-        if (_draw is not { } draw || Kit is not { } kit) return;
+        if (_draw is not { } draw || DrawnKit is not { } kit) return;
         if (draw.Around) return;
         var (walls, tall, stretch) = DrawnWalls(); if (walls.Count == 0) return;
         var sizes = walls.Select(w => w.Wall).ToArray(); var viewer = Coordinates.ViewToGame(Camera.Eye);
@@ -253,7 +264,10 @@ internal sealed partial class StudioSession
         if (Drawn == DrawShape.Wall)
         {
             var along = drag.LengthSquared() < 1e-6f ? RoomPlan.Eighth(Vector3.UnitX, draw.Yaw) : RoomPlan.Eighth(drag, draw.Yaw);
-            plan = RoomPlan.Line(sizes, corner, along, Vector3.Dot(drag, along), _drawFlip, viewer);
+            float length = Vector3.Dot(drag, along);
+            plan = RoomPlan.Line(sizes, corner, along, length, _drawFlip, viewer);
+            // Up to a wall that stands there: exactly to it, whatever the pieces add up to.
+            if (MeetsWall(corner, along, length) is { } met) { bool left = Vector3.Dot(plan.V, Vector3.Cross(Vector3.UnitZ, along)) > 0; plan = RoomPlan.Chain(sizes, [corner, corner + along * met], false, false, !left) with { Width = met, Corner = corner, U = along, V = plan.V }; }
         }
         else
         {
@@ -266,7 +280,7 @@ internal sealed partial class StudioSession
     // The walls of a plan, and over each of its rooms the tiles wanted.
     private void ShowDraw(RoomDraw draw, RoomPlan.Plan plan, IReadOnlyList<RoomPlan.Plan> rooms, List<(KitPiece Piece, RoomPlan.Wall Wall)> walls, float level, float tall, float stretch, bool floor)
     {
-        if (Kit is not { } kit) return;
+        if (DrawnKit is not { } kit) return;
         var pieces = plan.Walls.Select(p => (walls[p.Index].Piece.Mesh, p.At)).ToList();
         // Some floors stand on their origin instead of ending there: walked on at the same height all the same.
         static float Over(Bounds3 box, bool walked) => walked && box.Max.Z > .03f ? box.Max.Z : 0;
@@ -285,14 +299,14 @@ internal sealed partial class StudioSession
         string size = SizeText(draw) + " · " + Loc.F("{0} m high", Short(tall));
         // Past half as much again the picture on the wall is visibly pulled long.
         if (stretch is > 1.5f or < .6f) size += " " + Loc.F("(stretched {0}×)", Short(stretch));
-        Status = draw.Around ? Loc.F("{0} · {1} pieces · click: build · F: {2} · R: turn the faces · T: other shape", size, pieces.Count, Settings.DrawSurfaces == 2 ? Loc.T("with a ceiling") : Loc.T("walls only"))
+        if (!draw.Corners) Status = draw.Around ? Loc.F("{0} · {1} pieces · click: build · F: {2} · R: turn the faces · T: other shape", size, pieces.Count, Settings.DrawSurfaces == 2 ? Loc.T("with a ceiling") : Loc.T("walls only"))
             : Loc.F("{0} · {1} pieces · let go: build · T: {2} · F: {3} · R: turn the faces · wheel: height · Esc: cancel", size, pieces.Count, ShapeName, SurfacesName);
     }
 
     private static string Short(float value) => value.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture);
-    private static string SizeText(RoomDraw draw) => draw is not { Plan: { } plan } ? "" : draw.Around ? Loc.F("Walls around a floor of {0} × {1} m", Short(plan.Width), Short(plan.Depth))
+    private static string SizeText(RoomDraw draw) => draw is not { Plan: { } plan } ? "" : draw.Corners ? plan.Depth > 0 ? Loc.F("Room of {0} walls", plan.Sides.Count) : Loc.F("{0} walls", plan.Sides.Count) : draw.Around ? Loc.F("Walls around a floor of {0} × {1} m", Short(plan.Width), Short(plan.Depth))
         : plan.Depth > 0 ? Loc.F("Room {0} × {1} m", Short(plan.Width), Short(plan.Depth)) : Loc.F("Wall {0} m", Short(plan.Width));
-    private string ShapeName => Drawn switch { DrawShape.Room => Loc.T("room"), DrawShape.Wall => Loc.T("wall"), _ => Loc.T("around a floor") };
+    private string ShapeName => Drawn switch { DrawShape.Room => Loc.T("room"), DrawShape.Wall => Loc.T("wall"), DrawShape.Chain => Loc.T("wall by wall"), _ => Loc.T("around a floor") };
 
     // Walls around a floor: the flat piece of the project under the cursor and those that go on from it,
     // side by side on one level. Shown at once; the click builds them.
@@ -356,11 +370,15 @@ internal sealed partial class StudioSession
     private string DrawHint => Loc.F("drag: draw a {0}, {1} (T, F)", ShapeName, SurfacesName);
 
     // While one is drawn, only what a drag draws.
-    public void NextDrawShape() { var next = (int)Drawn + 1; if (Drawing) { Settings.DrawShape = next % 2; Settings.Save(); PlanDraw(); } else SetDraw((DrawShape)(next % 3)); }
+    public void NextDrawShape()
+    {
+        if (Drawing) { Settings.DrawShape = Drawn == DrawShape.Room ? 1 : 0; Settings.Save(); PlanDraw(); return; }
+        SetDraw(Drawn switch { DrawShape.Room => DrawShape.Wall, DrawShape.Wall => DrawShape.Chain, DrawShape.Chain => DrawShape.Around, _ => DrawShape.Room });
+    }
     public void NextDrawSurfaces() { Settings.DrawSurfaces = (Settings.DrawSurfaces + 1) % 3; Settings.Save(); _nextPlan = 0; PlanDraw(); }
     public void FlipDraw() { _drawFlip = !_drawFlip; PlanDraw(); }
 
-    public void CancelDraw() { if (_draw is null) return; _draw = null; _buildMoved = true; }
+    public void CancelDraw(bool keepChain = false) { if (!keepChain && _chain is null) _drawAs = null; if (_draw is null) return; _draw = null; _buildMoved = true; }
 
     // The button is let go: the room as shown, one undo step, in a folder of its own.
     public IReadOnlyList<string> EndDraw()
@@ -396,8 +414,17 @@ internal sealed partial class StudioSession
     // The outline on the floor, through what hides it.
     private void DrawOverlay()
     {
+        void Dashed(Vector3 from, Vector3 to)
+        {
+            var guide = new Vector4(1, .82f, .25f, .9f); float length = Vector3.Distance(from, to); var way = (to - from) / length;
+            for (float t = 0; t < length; t += .5f) _renderer.OverlayLines.Add(new(Coordinates.GameToView(from + way * t), Coordinates.GameToView(from + way * MathF.Min(t + .3f, length)), guide));
+        }
+        // The corner a click would start at.
+        if (_draw is null && _drawAt is { } start && DrawsWalls && Drawn == DrawShape.Chain)
+            foreach (var way in new[] { Vector3.UnitX, Vector3.UnitY }) _renderer.OverlayLines.Add(new(Coordinates.GameToView(start - way * .3f), Coordinates.GameToView(start + way * .3f), new(.35f, .85f, 1, .9f)));
         if (_draw is not { Plan: { } plan }) return;
         var colour = new Vector4(.35f, .85f, 1, .8f); float depth = MathF.Max(plan.Depth, .02f);
+        foreach (var (from, to) in Alignments()) Dashed(from, to);
         if (_draw.Around) { foreach (var (from, to) in plan.Sides) _renderer.OverlayLines.Add(new(Coordinates.GameToView(from), Coordinates.GameToView(to), colour)); return; }
         var turn = Matrix4x4.CreateTranslation(Coordinates.GameToView(plan.Corner + plan.U * plan.Width / 2 + plan.V * plan.Depth / 2));
         var rotation = new PlacementTransform(Vector3.Zero, new EulerAngles(MathF.Atan2(plan.U.Y, plan.U.X) * 180 / MathF.PI, 0, 0).ToQuaternion(), Vector3.One).ViewMatrix;

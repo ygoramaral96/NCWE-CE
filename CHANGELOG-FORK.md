@@ -4,6 +4,27 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — Cômodos como objetos, parede a parede, escadas e móveis por cômodo
+
+- **Cômodo e parede são um objeto só:** no modo de construção, clique numa parede e ela vem inteira; clique de novo e vem o cômodo (o clique no
+  piso também); mais uma vez, só a peça. Uma barra ao lado gira, duplica, muda a altura e a aparência, copia e cola o acabamento,
+  guarda como prefab e apaga. Parede dividida com o vizinho fica quando o cômodo é apagado.
+- **Trocar o que já está pronto:** altura, estilo ou cor da parede, do piso e do teto, com portas, janelas, furos e colisão mantidos. Porta e janela
+  também se trocam por outra, com o furo no tamanho novo.
+- **Alças** no meio de cada lado do cômodo escolhido puxam a parede. Móvel no caminho gera aviso; nada é apagado.
+- **Parede a parede** (barra Desenhar): clique canto a canto, em 8 direções, com linhas de alinhamento. **Esc** volta um trecho, **Enter** termina;
+  no primeiro canto o cômodo fecha, com piso e teto na forma desenhada (em L, por exemplo).
+- **Como a parede inicial:** parede começada em outra herda o estilo e a altura dela (botão com o elo).
+- **Ajuda ao lado do cursor:** teclas do momento, medidas e o motivo quando não cabe. O botão (i) da barra liga e desliga.
+- **Escadas abrem a laje:** a escada mostra o espaço de quem sobe, abre o piso de cima e a abertura a acompanha se ela mudar de lugar. A colisão é
+  uma rampa pelos degraus. Uma que já está no lugar: "Abrir a parede aqui". No catálogo, as que sobem de verdade vêm primeiro.
+- **Móveis por cômodo:** quarto, sala, cozinha, banheiro, escritório, lazer, área externa e outros, com cerca de 2.600 peças do jogo e filtro por
+  tipo. A busca sugere categorias ("geladeira" leva a Cozinha ▸ Geladeira).
+- **MCP:** ferramenta nova `structure`; `open_wall` aceita escadas; `build_catalog` lista móveis por `room` e `kind`.
+- **Corrigido:** paredes esticadas para fechar uma medida exata eram ignoradas ao ler o cômodo; uma peça de piso toda dentro de uma abertura
+  impediria o export do projeto.
+- **Provado:** 449 testes, provas no Studio e um export com cômodo, laje aberta e escada. Falta testar no jogo e com mouse e teclado de verdade.
+
 ## 2026-12-22 — Catálogo de construção: categorias, cores e as suas próprias peças
 
 - **Catálogo maior (Adicionar ▸ Construção):** de 387 para 535 estilos de parede, piso e teto, e categorias novas: portas, janelas, escadas,

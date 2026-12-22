@@ -6,7 +6,7 @@ using NCWE.Core.MeshEditing;
 namespace NCWE.Core;
 
 // A wall's collision box with its openings left out: without this a door cut in a wall of the project
-// shows a way through that the player cannot take.
+// shows a way through that the player cannot take. A floor over a stair the same way, seen from above.
 public static class OpeningCollision
 {
     private const float Least = .01f;
@@ -17,6 +17,21 @@ public static class OpeningCollision
     // The boxes left of `whole` around the cuts (in the wall's mesh space); [whole] when none crosses it.
     public static ImmutableArray<CollisionShape> Around(CollisionShape whole, IEnumerable<CutBoxOp> cuts)
     {
+        // Flat: its plan is what the holes are in.
+        if (whole.Size.Z < MathF.Min(whole.Size.X, whole.Size.Y))
+        {
+            var upright = whole with { Position = Lay(whole.Position), Size = Vector3.Abs(Lay(whole.Size)) };
+            var parts = Around(upright, cuts, Lay);
+            return parts.Length == 1 && parts[0] == upright ? [whole] : [.. parts.Select(p => whole with { Position = Lay(p.Position), Size = Vector3.Abs(Lay(p.Size)) })];
+        }
+        return Around(whole, cuts, v => v);
+    }
+
+    // Its depth and its height change places; the same again puts them back.
+    private static Vector3 Lay(Vector3 v) => new(v.X, v.Z, v.Y);
+
+    private static ImmutableArray<CollisionShape> Around(CollisionShape whole, IEnumerable<CutBoxOp> cuts, Func<Vector3, Vector3> axes)
+    {
         bool alongX = whole.Size.X >= whole.Size.Y;
         float Along(Vector3 v) => alongX ? v.X : v.Y; float Deep(Vector3 v) => alongX ? v.Y : v.X;
         Vector3 low = whole.Position - whole.Size, high = whole.Position + whole.Size;
@@ -26,7 +41,7 @@ public static class OpeningCollision
             Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
             for (int i = 0; i < 8; i++)
             {
-                var corner = Coordinates.ViewToGame(cut.Center + Vector3.Transform(cut.HalfSize * new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1), cut.Rotation));
+                var corner = axes(Coordinates.ViewToGame(cut.Center + Vector3.Transform(cut.HalfSize * new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1), cut.Rotation)));
                 min = Vector3.Min(min, corner); max = Vector3.Max(max, corner);
             }
             if (Deep(max) <= Deep(low) || Deep(min) >= Deep(high)) continue;
@@ -48,7 +63,9 @@ public static class OpeningCollision
             }
         }
         // A wall that is all hole, or cut into more than a collision holds, keeps its box.
-        if (left.Count is 0 or > 64) return [whole];
+        if (left.Count > 64) return [whole];
+        // All hole: a wall keeps its box; of a tile right over a stair only a crumb stays, which nobody meets.
+        if (left.Count == 0) return axes(Vector3.UnitY).Z == 0 ? [whole] : [whole with { Position = whole.Position - whole.Size + new Vector3(Least), Size = new(Least) }];
         return [.. left.Select(r =>
         {
             float along = (r.Left + r.Right) / 2, half = (r.Right - r.Left) / 2;

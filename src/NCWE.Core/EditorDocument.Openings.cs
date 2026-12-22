@@ -32,13 +32,20 @@ public sealed partial class EditorDocument
     // and bring its collision. `beside` are the other modules of the wall it reaches: each is opened
     // too. Returns the wall's id (a game wall becomes a project copy) and the piece's.
     public (string Wall, string Piece) PlaceInWall(string wallId, AuthoredPlacement? created, string? pieceId, PlacementTransform at, CutBoxOp cut, string name, IReadOnlyDictionary<string, PlacementTransform>? moves = null,
-        AuthoredElement? element = null, AuthoredCollision? collision = null, IReadOnlyCollection<(string Wall, CutBoxOp Cut)>? beside = null)
+        AuthoredElement? element = null, AuthoredCollision? collision = null, IReadOnlyCollection<(string Wall, CutBoxOp Cut)>? beside = null, string? insteadOf = null)
     {
         at = at.Validated();
         if ((created is null ? 0 : 1) + (pieceId is null ? 0 : 1) + (element is null ? 0 : 1) != 1) throw new ArgumentException("A new piece or a placed one, not both.");
         var opened = new List<(string Wall, CutBoxOp Cut)> { (wallId, cut) }; opened.AddRange(beside ?? []);
         if (opened.Any(o => o.Wall == pieceId)) throw new InvalidOperationException("A wall cannot be its own window.");
         var changes = Project.Changes;
+        // A window in the place of another: that one goes, its opening closes.
+        if (insteadOf is not null)
+        {
+            if (!changes.Added.ContainsKey(insteadOf) && !changes.Elements.ContainsKey(insteadOf)) throw new InvalidOperationException("Only a piece of the project can be exchanged.");
+            changes = WithoutOpenings(changes, insteadOf);
+            changes = changes with { Added = changes.Added.Remove(insteadOf), Elements = changes.Elements.Remove(insteadOf), Collisions = changes.Collisions.RemoveRange(changes.Collisions.Values.Where(c => c.AttachedTo == insteadOf).Select(c => c.Id).ToArray()) };
+        }
         if (created is not null)
         {
             if (!created.Id.StartsWith("a:", StringComparison.Ordinal) || changes.Added.ContainsKey(created.Id)) throw new InvalidOperationException("An added object needs a new a: identity.");
@@ -70,6 +77,9 @@ public sealed partial class EditorDocument
             changes = PlaceNewObjects(before, before with { Collisions = before.Collisions.Add(validated.Id, validated) });
         }
         string first = "";
+        // It goes to the folder of the one it takes the place of.
+        if (insteadOf is not null && (changes.Outliner ?? ProjectOutliner.Empty) is var tree && tree.Entries.GetValueOrDefault(insteadOf) is { } entry)
+            changes = changes with { Outliner = tree.Update([pieceId!, .. changes.Collisions.Values.Where(c => c.AttachedTo == pieceId).Select(c => c.Id)], _ => entry with { Label = null }) };
         foreach (var (id, own) in opened)
         {
             (changes, string wall) = WithMeshEdit(changes, id); if (first.Length == 0) first = wall;
@@ -197,7 +207,8 @@ public sealed partial class EditorDocument
     }
 
     // The piece a new wall's opening belongs to: one that came with the wall and fits the opening,
-    // else its own piece while no other wall has it (a game wall turned into the project's is no copy:
+    // else its own piece while no wall that stood before has it (modules that replace a wall share its
+    // window; a game wall turned into the project's is no copy:
     // one piece may open several modules).
     private string? PieceOfCopy(ChangeSet before, ChangeSet after, AuthoredPlacement wall, CutBoxOp cut, OpeningLink link)
     {
@@ -205,6 +216,6 @@ public sealed partial class EditorDocument
         foreach (var item in after.Added.Values) if (item.Id != wall.Id && !before.Added.ContainsKey(item.Id) && Fits(item.Transform)) return item.Id;
         foreach (var item in after.Elements.Values) if (!before.Elements.ContainsKey(item.Id) && Fits(item.Transform)) return item.Id;
         var own = PieceIn(after, link.Piece);
-        return own.State == PieceState.Standing && Fits(own.At) && (!wall.Replaces.IsDefaultOrEmpty || !after.Added.Values.Any(w => w.Id != wall.Id && Openings(w).Any(c => c.Link!.Piece == own.Id))) ? own.Id : null;
+        return own.State == PieceState.Standing && Fits(own.At) && (!wall.Replaces.IsDefaultOrEmpty || !after.Added.Values.Any(w => w.Id != wall.Id && before.Added.ContainsKey(w.Id) && Openings(w).Any(c => c.Link!.Piece == own.Id))) ? own.Id : null;
     }
 }

@@ -160,7 +160,7 @@ public static class WallPull
                 foreach (int i in up ? pieces : pieces.Reverse())
                 {
                     float origin = with ? from - sizes[i].Start : from + sizes[i].Start + sizes[i].Length;
-                    added.Add(new(like.Kit, i, like.At with { Position = frame.At(x, origin, like.At.Position.Z) }, like.Id));
+                    added.Add(new(like.Kit, i, like.At with { Position = frame.At(x, origin, like.At.Position.Z), Scale = like.At.Scale with { X = 1 } }, like.Id));
                     from += sizes[i].Length;
                 }
                 return true;

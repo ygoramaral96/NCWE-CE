@@ -37,7 +37,7 @@ public sealed partial class MainWindow
         if (ConstructionText.Text != floor) ConstructionText.Text = floor;
         static void Check(ToggleButton button, bool on) { if (button.IsChecked != on) button.IsChecked = on; }
         Check(BuildSelect, v.Tool == EditorTool.Select && !s.PullArmed && !s.FloorArmed); Check(BuildWalls, v.Tool == EditorTool.Place && s.DrawsWalls); Check(BuildPull, s.PullArmed); Check(BuildFloor, s.FloorArmed); Check(BuildRoof, s.ShowsRoof);
-        Check(BuildSnap, v.Snap);
+        Check(BuildSnap, v.Snap); Check(BuildHints, _settings.CursorHints);
         Check(WallsFull, _settings.ConstructionWalls == WallView.Full); Check(WallsFront, _settings.ConstructionWalls == WallView.Front); Check(WallsLow, _settings.ConstructionWalls == WallView.Low);
         if (BuildDelete.IsEnabled != s.Selected is not null) BuildDelete.IsEnabled = s.Selected is not null;
     }
@@ -70,13 +70,16 @@ public sealed partial class MainWindow
         }
         int length = Math.Max(0, _drawLengths.ToList().IndexOf(_settings.DrawLength) + 1); if (DrawLengthBox.SelectedIndex != length) DrawLengthBox.SelectedIndex = length;
         if (DrawWithBox.SelectedIndex != _settings.DrawSurfaces) DrawWithBox.SelectedIndex = _settings.DrawSurfaces;
-        foreach (var (button, shape) in new[] { (DrawRoom, DrawShape.Room), (DrawWall, DrawShape.Wall), (DrawAround, DrawShape.Around) }) { bool on = _settings.DrawShape == (int)shape; if (button.IsChecked != on) button.IsChecked = on; }
+        foreach (var (button, shape) in new[] { (DrawRoom, DrawShape.Room), (DrawWall, DrawShape.Wall), (DrawAround, DrawShape.Around), (DrawChain, DrawShape.Chain) }) { bool on = _settings.DrawShape == (int)shape; if (button.IsChecked != on) button.IsChecked = on; }
         double height = Math.Round(s.DrawHeight, 2); if (DrawHeightBox.FocusState == FocusState.Unfocused && DrawHeightBox.Value != height) DrawHeightBox.Value = height;
         var own = _settings.DrawHeight > 0 ? Visibility.Visible : Visibility.Collapsed; if (DrawHeightReset.Visibility != own) DrawHeightReset.Visibility = own;
+        if (DrawInheritCheck.IsChecked != _settings.DrawInherit) DrawInheritCheck.IsChecked = _settings.DrawInherit;
         _drawBarUpdating = false;
     }
 
     private void OnDrawShape(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: string tag }) Session?.SetDraw(shape: Enum.Parse<DrawShape>(tag)); }
+    private void OnDrawInherit(object sender, RoutedEventArgs e) { _settings.DrawInherit = !_settings.DrawInherit; _settings.Save(); }
+    private void OnBuildHints(object sender, RoutedEventArgs e) { _settings.CursorHints = !_settings.CursorHints; _settings.Save(); }
     private void OnDrawLength(object sender, SelectionChangedEventArgs e) { if (!_drawBarUpdating && DrawLengthBox.SelectedIndex is >= 0 and var i) Session?.SetDraw(length: i == 0 ? 0 : _drawLengths[i - 1]); }
     private void OnDrawWith(object sender, SelectionChangedEventArgs e) { if (!_drawBarUpdating && DrawWithBox.SelectedIndex is >= 0 and var i) Session?.SetDraw(surfaces: i); }
     private void OnDrawHeight(NumberBox sender, NumberBoxValueChangedEventArgs e) { if (!_drawBarUpdating) Session?.SetDraw(height: double.IsNaN(e.NewValue) ? 0 : (float)e.NewValue); }
@@ -95,13 +98,9 @@ public sealed partial class MainWindow
         if (kind == "Doors") ShowAddCategory("Door");
         else if (kind is "Walls" or "Floors" or "Ceilings") ShowKitCatalog(kind);
         else if (kind == "Windows") ShowKitCatalog("Window");
-        else if (kind != "Furniture") ShowKitCatalog(kind);
-        else
-        {
-            ShowAddCategory("Props");
-            PropCategoryFilter.SelectedItem = "Furniture";
-            AddSearch.Text = "";
-        }
+        // By the room it belongs to; the list beside the search has the other rooms.
+        else if (kind == "Furniture") ShowKitCatalog("Furniture:Living");
+        else ShowKitCatalog(kind);
         // The wall used last is on the cursor at once; another card changes the look.
         if (kind is "Walls" or "Floors" or "Ceilings" && !s.DrawsWalls) ArmLastWall(s);
         s.Status = kind == "Walls" ? Loc.T("Drag on the floor to draw. The bar says what: a room, a wall, or walls around a floor. The cards change the look of the wall.")

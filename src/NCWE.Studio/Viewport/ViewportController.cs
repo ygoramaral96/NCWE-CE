@@ -648,8 +648,37 @@ internal sealed partial class ViewportController : IDisposable
     // The selected elevator's floors (name and height at their plate) and, with the Elevators tool,
     // the other elevators' names; clicking one selects it (Session.ElevatorFloorAt).
     // The sizes of the walls being drawn (StudioSession.Rooms).
+    // The handle a press took hold of, and what it belongs to.
+    private string? _handle;
+    private StudioSession.Structure? _handled;
+
+    // Beside the cursor, clear of it; within the view.
+    private void DrawCursorTip(ImDrawListPtr draw)
+    {
+        if (!PointerOverViewport || IsLooking || Session.CursorTip is not { } tip) return;
+        var pad = new Vector2(8, 5); var size = ImGui.CalcTextSize(tip.Text); var at = _pointer + new Vector2(20, 24);
+        if (at.X + size.X + pad.X * 2 > _pixelWidth) at.X = _pointer.X - size.X - pad.X * 2 - 12;
+        if (at.Y + size.Y + pad.Y * 2 > _pixelHeight) at.Y = _pointer.Y - size.Y - pad.Y * 2 - 12;
+        uint edge = ImGui.ColorConvertFloat4ToU32(tip.Warn ? new(1, .38f, .3f, 1) : new(.35f, .85f, 1, .55f));
+        draw.AddRectFilled(at, at + size + pad * 2, ImGui.ColorConvertFloat4ToU32(tip.Warn ? new(.24f, .05f, .04f, .93f) : new(.04f, .08f, .11f, .88f)), 5); draw.AddRect(at, at + size + pad * 2, edge, 5);
+        draw.AddText(at + pad, ImGui.ColorConvertFloat4ToU32(new(.95f, .98f, 1, 1)), tip.Text);
+    }
+
+    private void DrawSideHandles(ImDrawListPtr draw)
+    {
+        uint back = ImGui.ColorConvertFloat4ToU32(new(.04f, .1f, .13f, .92f)), line = ImGui.ColorConvertFloat4ToU32(new(.35f, .85f, 1, 1)), hot = ImGui.ColorConvertFloat4ToU32(new(1f, .82f, .25f, 1));
+        string? under = Session.HandleAt(_pointer, ViewportPixels);
+        foreach (var (wall, at, way) in Session.SideHandles(ViewportPixels))
+        {
+            uint colour = wall == under ? hot : line; var side = new Vector2(-way.Y, way.X);
+            draw.AddCircleFilled(at, 13, back); draw.AddCircle(at, 13, colour, 24, 2);
+            foreach (float s in new[] { 1f, -1 }) draw.AddTriangleFilled(at + way * s * 9, at + way * s * 3 + side * 4, at + way * s * 3 - side * 4, colour);
+        }
+    }
+
     private void DrawRoomLabels(ImDrawListPtr draw)
     {
+        DrawSideHandles(draw); DrawCursorTip(draw);
         var pad = new Vector2(7, 3); uint text = ImGui.ColorConvertFloat4ToU32(new(.93f, .98f, 1, 1)), back = ImGui.ColorConvertFloat4ToU32(new(.04f, .1f, .13f, .88f)), border = ImGui.ColorConvertFloat4ToU32(new(.35f, .85f, 1, .8f));
         foreach (var (screen, label) in Session.DrawLabels(ViewportPixels))
         {
@@ -1082,6 +1111,8 @@ internal sealed partial class ViewportController : IDisposable
         {
             _leftDown = true; _leftDragging = false; _pressPosition = position; _drawing = _drawRefused = _pulling = false;
             _gizmoCaptured = GizmoHot;
+            // The handle of a side of the wall or the room picked in the construction mode.
+            _handle = !_gizmoCaptured && !Session.MeshEditing && Tool is EditorTool.Select or EditorTool.Move ? Session.HandleAt(position, ViewportPixels) : null; _handled = null;
             // Mesh edit mode: an opening is drawn on the surface, or faces and vertices picked (a
             // drag draws a selection rectangle; the right button turns the view).
             if (Session.MeshEditing && !_gizmoCaptured)
@@ -1157,6 +1188,7 @@ internal sealed partial class ViewportController : IDisposable
             // A kit's wall on the cursor: the drag draws a room instead of turning the view.
             if (_leftDragging && !_drawing && !_drawRefused && Session.DrawsWalls) { _drawing = Session.BeginDraw(_pressPosition, ViewportPixels); _drawRefused = !_drawing; }
             if (_leftDragging && !_pulling && !_drawing && !_drawRefused && Session.PullArmed && Tool == EditorTool.Select) { _pulling = Session.BeginPull(_pressPosition, ViewportPixels); _drawRefused = !_pulling; }
+            if (_leftDragging && !_pulling && _handle is { } handle) { _handle = null; _handled = Session.Picked; _pulling = Session.BeginHandle(handle); _drawRefused = !_pulling; }
             if (_pulling) Session.UpdatePull(position, ViewportPixels);
             else if (_drawing) Session.UpdateDraw(position, ViewportPixels);
             else if (_leftDragging) { var d = position - _lastPointer; camera.Orbit(-d.X * .0035f, d.Y * .0035f); }
@@ -1229,7 +1261,7 @@ internal sealed partial class ViewportController : IDisposable
                 else Session.Pick(position, ViewportPixels, true, PickDecals);
             }
             else if (_drawing) Session.EndDraw();
-            else if (_pulling) { Session.EndPull(); _pulling = false; }
+            else if (_pulling) { Session.EndPull(); _pulling = false; if (_handled is { } was) Session.TakeAgain(was); _handled = null; }
             else if (Tool == EditorTool.Note && _leftDragging && !_gizmoCaptured) Session.NoteDrag(_pressPosition, position, ViewportPixels);
             else if (!_leftDragging && !_gizmoCaptured)
             {
@@ -1242,6 +1274,8 @@ internal sealed partial class ViewportController : IDisposable
                 else if (Tool == EditorTool.Element && Session.ArmedElement is not null) Session.PlaceElement(position, ViewportPixels);
                 else if (Tool == EditorTool.Terrain) { }
                 else if (Tool == EditorTool.Note) Session.NoteClick(position, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkControl));
+                // The construction mode takes walls and rooms whole; Ctrl and Alt pick single pieces.
+                else if (!NativeInput.IsVirtualKeyDown(NativeInput.VkControl) && !NativeInput.IsVirtualKeyDown(NativeInput.VkMenu) && Session.ClickStructure(position, ViewportPixels)) { }
                 else Session.Pick(position, ViewportPixels, NativeInput.IsVirtualKeyDown(NativeInput.VkControl), PickDecals);
             }
             _leftDown = _leftDragging = _gizmoCaptured = _marquee = _marqueeDragging = false;

@@ -279,7 +279,7 @@ internal sealed partial class Automation : IDisposable
                     s.SetDraw(c.TryGetProperty("shape", out var shape) ? Enum.Parse<DrawShape>(shape.GetString()!, true) : null, c.TryGetProperty("height", out _) ? F("height") : null, c.TryGetProperty("length", out _) ? Int(c, "length", 0) : null, c.TryGetProperty("surfaces", out _) ? Int(c, "surfaces", 0) : null);
                 if (c.TryGetProperty("floor_look", out _) || c.TryGetProperty("ceiling_look", out _)) s.SetDraw(floor: c.TryGetProperty("floor_look", out var under) ? under.GetString() : null, ceiling: c.TryGetProperty("ceiling_look", out var over) ? over.GetString() : null);
                 if (c.TryGetProperty("floor", out var floorAt)) { s.SetFloorArmed(true); s.UpdateFloorHover(new(floorAt[0].GetSingle(), floorAt[1].GetSingle()), v.ViewportPixels); await Task.Delay(300); if (!c.TryGetProperty("hold", out _)) s.ClickFloor(new(floorAt[0].GetSingle(), floorAt[1].GetSingle()), v.ViewportPixels); }
-                if (c.TryGetProperty("press", out var key)) { switch (key.GetString()) { case "R": s.FlipBuild(); break; case "Z": s.TurnBuild(45); break; case "C": s.TurnBuild(-45); break; case "F": s.NextDrawSurfaces(); break; default: s.NextBuildKind(); break; } v.HoverNow(); }
+                if (c.TryGetProperty("press", out var key)) { switch (key.GetString()) { case "R": s.FlipBuild(); break; case "Z": s.TurnBuild(45); break; case "C": s.TurnBuild(-45); break; case "F": s.NextDrawSurfaces(); break; case "Esc": s.StepBackChain(); break; case "Enter": s.FinishChain(); break; default: s.NextBuildKind(); break; } v.HoverNow(); }
                 if (c.TryGetProperty("x", out _)) v.SimulatePointer(new(F("x"), F("y")));
                 if (c.TryGetProperty("leave", out _)) v.SimulatePointer(null);
                 if (c.TryGetProperty("notches", out _)) { s.BuildWheel(F("notches"), c.TryGetProperty("fine", out var fine) && fine.GetBoolean()); v.HoverNow(); }
@@ -296,7 +296,7 @@ internal sealed partial class Automation : IDisposable
                 string? made = null; bool free = c.TryGetProperty("free", out var isFree) && isFree.GetBoolean();
                 if (free) s.UpdateBuild(v.PointerPixels, v.ViewportPixels, true);
                 if (c.TryGetProperty("click", out _) && s.UpdateBuild(v.PointerPixels, v.ViewportPixels, free)) made = s.PlaceBuild();
-                return new { ok = s.Error.Length == 0, error = s.Error, status = s.Status, made, drawn, build = s.BuildState, viewport = new[] { v.ViewportPixels.X, v.ViewportPixels.Y } };
+                return new { ok = s.Error.Length == 0, error = s.Error, status = s.Status, made, drawn, build = s.BuildState, tip = s.CursorTip?.Text, warn = s.CursorTip?.Warn, viewport = new[] { v.ViewportPixels.X, v.ViewportPixels.Y } };
             }
             // A wall pulled with the pointer: from a pixel to another; hold: the button stays down.
             case "pull":

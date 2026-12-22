@@ -280,6 +280,7 @@ public sealed partial class MainWindow : Window
         TickLive(s, v);
         UpdateMapMarker();
         UpdateConstructionBar(s);
+        UpdateStructureBar(s);
         Mark("chrome");
         UpdateOutliner();
         Mark("outliner");
@@ -413,6 +414,7 @@ public sealed partial class MainWindow : Window
             if (!e.KeyStatus.WasKeyDown) { if (e.Key == VirtualKey.R) v.Session.FlipBuild(); else v.Session.NextBuildKind(); v.HoverNow(); }
             e.Handled = true; return;
         }
+        if (e.Key == VirtualKey.Enter && v.Session.Chaining) { v.Session.FinishChain(); v.HoverNow(); e.Handled = true; return; }
         // A kit's wall on the cursor (StudioSession.Rooms): F says what a drawn room gets besides its walls.
         if (!alt && !v.IsLooking && v.PointerOverViewport && e.Key == VirtualKey.F && v.Session.DrawsWalls)
         {
@@ -420,6 +422,12 @@ public sealed partial class MainWindow : Window
             e.Handled = true; return;
         }
         // Any piece being placed: Z and C turn it by an eighth, Shift finely (held: goes on turning).
+        // A wall, a room or a door picked in the construction mode: a quarter turn each.
+        if (!alt && !NativeInput.IsVirtualKeyDown(NativeInput.VkControl) && !v.IsLooking && v.PointerOverViewport && e.Key is VirtualKey.Z or VirtualKey.C && !v.Session.BuildArmed && v.Session.Picked is not null)
+        {
+            if (!e.KeyStatus.WasKeyDown) v.Session.TurnStructure(e.Key == VirtualKey.Z ? 90 : -90);
+            e.Handled = true; return;
+        }
         if (!alt && !v.IsLooking && v.PointerOverViewport && e.Key is VirtualKey.Z or VirtualKey.C && v.Session.BuildTurns)
         {
             bool fine = NativeInput.IsVirtualKeyDown(NativeInput.VkShift);
@@ -476,6 +484,7 @@ public sealed partial class MainWindow : Window
             case "Deselect":
                 // A room being drawn: only that is dropped.
                 if (v.Session.Drawing) { v.Session.CancelDraw(); break; }
+                if (v.Session.StepBackChain()) { v.HoverNow(); break; }
                 if (v.Session.Pulling) { v.Session.CancelPull(); break; }
                 if (v.Session.PullArmed) { v.Session.SetPullArmed(false); break; }
                 if (v.Session.FloorArmed) { v.Session.SetFloorArmed(false); break; }
