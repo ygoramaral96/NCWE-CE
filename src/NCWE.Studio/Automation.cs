@@ -294,6 +294,23 @@ internal sealed partial class Automation : IDisposable
                 if (c.TryGetProperty("click", out _) && s.UpdateBuild(v.PointerPixels, v.ViewportPixels, free)) made = s.PlaceBuild();
                 return new { ok = s.Error.Length == 0, error = s.Error, status = s.Status, made, drawn, build = s.BuildState, viewport = new[] { v.ViewportPixels.X, v.ViewportPixels.Y } };
             }
+            // A wall pulled with the pointer: from a pixel to another; hold: the button stays down.
+            case "pull":
+            {
+                if (c.TryGetProperty("arm", out var pullOn)) { if (pullOn.GetBoolean() != s.PullArmed) _window.PullWalls(); }
+                if (c.TryGetProperty("x", out _)) { v.SimulatePointer(new(F("x"), F("y"))); await Task.Delay(Int(c, "wait_ms", 400)); }
+                bool began = false; float went = 0; object? shown = null;
+                if (c.TryGetProperty("drag", out var path))
+                {
+                    began = s.BeginPull(new Vector2(path[0].GetSingle(), path[1].GetSingle()), v.ViewportPixels); s.UpdatePull(new(path[2].GetSingle(), path[3].GetSingle()), v.ViewportPixels);
+                    await Task.Delay(Int(c, "wait_ms", 400));
+                    shown = s.PullState is { } p ? new { p.Distance, p.Moved, p.Dropped, p.Added } : null;
+                    if (!c.TryGetProperty("hold", out _)) went = s.EndPull();
+                }
+                if (c.TryGetProperty("release", out _)) went = s.EndPull();
+                if (c.TryGetProperty("cancel", out _)) s.CancelPull();
+                return new { ok = s.Error.Length == 0, error = s.Error, status = s.Status, armed = s.PullArmed, began, shown, went };
+            }
             case "preferences":
                 if (c.TryGetProperty("blenderKeys", out var blenderKeys)) _window.SetBlenderKeys(blenderKeys.GetBoolean());
                 if (c.TryGetProperty("alignPlaced", out var alignPlaced)) _window.SetAlignPlaced(alignPlaced.GetBoolean());

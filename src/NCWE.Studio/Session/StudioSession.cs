@@ -284,7 +284,7 @@ internal sealed partial class StudioSession : IDisposable
                 var added = Document.Project.Changes.Added;
                 // Authored objects remain available even if their source sector is evicted.
                 // Held: meshes keep the order they had from the hold's centre, so none is swapped out as the camera moves.
-                _streamer.SetDesired(desired, held ? HoldCentre : position, added.Values.Select(a => new ScenePlacement(a.Id, a.Name, a.Mesh, a.Transform, null, false, false, null)).Concat(DoorElementMeshes()).Concat(ElevatorMeshes()).Concat(BuildMeshes()).ToArray());
+                _streamer.SetDesired(desired, held ? HoldCentre : position, added.Values.Select(a => new ScenePlacement(a.Id, a.Name, a.Mesh, a.Transform, null, false, false, null)).Concat(DoorElementMeshes()).Concat(ElevatorMeshes()).Concat(BuildMeshes()).Concat(PullMeshes()).ToArray());
                 _buildWanted = false;
                 _plannedAt = position; _plannedAdded = added; _plannedElements = Document.Project.Changes.Elements; _plannedDoorVisuals = _doorVisualsVersion; _plannedElevators = Document.Project.Changes.Elevators;
                 _nextPlan = now + .25;
@@ -678,15 +678,15 @@ internal sealed partial class StudioSession : IDisposable
                 }
             foreach (var (id, edit) in edits)
             {
-                if (edit.Deleted || _selectionSet.Contains(id) || id == _buildWall?.Id || !IsShown(id) || !Document.ResidentSectors.ContainsKey(edit.Source.Sector.Hash)) continue;
+                if (edit.Deleted || _selectionSet.Contains(id) || id == _buildWall?.Id || PulledAway(id) || !IsShown(id) || !Document.ResidentSectors.ContainsKey(edit.Source.Sector.Hash)) continue;
                 var original = Document.PlacementOf(id);
                 if (original is not null && !original.OccluderNode && (original.Marker is null || !original.EntityParts.IsDefaultOrEmpty)) AddInstance(rest, id, original.Mesh, edit.Transform ?? original.Transform, false, original.InstanceOffsets, original.EntityParts);
             }
             foreach (var added in Document.Project.Changes.Added.Values)
-                if (!_selectionSet.Contains(added.Id) && added.Id != _buildWall?.Id && IsShown(added.Id)) AddInstance(rest, added.Id, added.Mesh, added.Transform, false);
+                if (!_selectionSet.Contains(added.Id) && added.Id != _buildWall?.Id && !PulledAway(added.Id) && IsShown(added.Id)) AddInstance(rest, added.Id, added.Mesh, added.Transform, false);
             // Project doors: the meshes of their template appearance.
             foreach (var element in Document.Project.Changes.Elements.Values)
-                if (element.Properties.Kind is ElementKind.Door or ElementKind.Entity or ElementKind.NpcSpawner && !_selectionSet.Contains(element.Id) && IsShown(element.Id) && ElementParts(element) is { IsDefaultOrEmpty: false } doorParts)
+                if (element.Properties.Kind is ElementKind.Door or ElementKind.Entity or ElementKind.NpcSpawner && !_selectionSet.Contains(element.Id) && !PulledAway(element.Id) && IsShown(element.Id) && ElementParts(element) is { IsDefaultOrEmpty: false } doorParts)
                     AddInstance(rest, element.Id, null, element.Transform, false, parts: doorParts);
             _restGroup = new RenderGroup(rest.ToArray());
             _restSet = new([_restGroup]);
@@ -694,7 +694,7 @@ internal sealed partial class StudioSession : IDisposable
         sets.Add(_restSet!);
         var dynamic = new List<RenderPlacement>();
         foreach (var selected in CachedSelection())
-            if (!selected.Deleted && selected.Id != _buildWall?.Id && IsShown(selected.Id) && selected.Original?.OccluderNode != true && (selected.Original is null ? selected.Element is null || ElementParts(selected.Element) is { IsDefaultOrEmpty: false } : selected.Original.Marker is null || !selected.Original.EntityParts.IsDefaultOrEmpty))
+            if (!selected.Deleted && selected.Id != _buildWall?.Id && !PulledAway(selected.Id) && IsShown(selected.Id) && selected.Original?.OccluderNode != true && (selected.Original is null ? selected.Element is null || ElementParts(selected.Element) is { IsDefaultOrEmpty: false } : selected.Original.Marker is null || !selected.Original.EntityParts.IsDefaultOrEmpty))
                 AddInstance(dynamic, selected.Id, selected.Mesh, _previews is not null && _previews.TryGetValue(selected.Id, out var preview) ? preview : selected.Transform, selected.Id != MeshEditId,
                     selected.Original?.InstanceOffsets ?? default, selected.Original?.EntityParts ?? (selected.Element is { } chosen ? ElementParts(chosen) : default));
         AddRoadInstances(dynamic);

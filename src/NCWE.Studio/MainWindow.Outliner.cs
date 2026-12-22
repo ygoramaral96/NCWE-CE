@@ -484,6 +484,15 @@ public sealed partial class MainWindow
         if (row.IsFolder) s.SetLocked([], [row.Id], !row.Locked); else s.SetLocked([row.Id], [], !row.Locked);
     }
 
+    private void OnPullWalls(object sender, RoutedEventArgs e) => TogglePull();
+    internal void PullWalls() => TogglePull();
+    private void TogglePull()
+    {
+        if (Session is not { } s) return;
+        bool on = !s.PullArmed;
+        if (on) SetTool(NCWE.Studio.Viewport.EditorTool.Select);
+        s.SetPullArmed(on);
+    }
     private void OnConstructionView(object sender, RoutedEventArgs e) => Session?.ToggleConstruction();
     private void OnStoreyUp(object sender, RoutedEventArgs e) => Session?.StepStorey(1);
     private void OnStoreyDown(object sender, RoutedEventArgs e) => Session?.StepStorey(-1);

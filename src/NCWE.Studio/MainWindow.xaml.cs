@@ -470,6 +470,8 @@ public sealed partial class MainWindow : Window
             case "Deselect":
                 // A room being drawn: only that is dropped.
                 if (v.Session.Drawing) { v.Session.CancelDraw(); break; }
+                if (v.Session.Pulling) { v.Session.CancelPull(); break; }
+                if (v.Session.PullArmed) { v.Session.SetPullArmed(false); break; }
                 v.EndInteractions();
                 if (v.Tool == EditorTool.Place) SetTool(EditorTool.Select);
                 else if (v.Session.PopulationLinking is not null) v.Session.CancelPopulationLink();
@@ -486,6 +488,7 @@ public sealed partial class MainWindow : Window
                 else v.Session.Select(null);
                 break;
             case "Hide": if (alt) v.Session.RevealAll(); else if (shift) v.Session.ToggleIsolation(); else v.Session.HideSelected(); break;
+            case "PullWall": if (!e.KeyStatus.WasKeyDown) TogglePull(); break;
             case "Construction": if (e.KeyStatus.WasKeyDown) break; if (alt) v.Session.ToggleFrontWalls(); else v.Session.ToggleConstruction(); break;
             case "Lock": if (alt) v.Session.UnlockAll(); else v.Session.ToggleLockSelected(); break;
             case "ToggleWalk": SetNavigation(v.Navigation == NavigationMode.Fly ? NavigationMode.Walk : NavigationMode.Fly); break;
@@ -511,6 +514,7 @@ public sealed partial class MainWindow : Window
         if (_viewport is null) return;
         if (_viewport.Tool != tool) App.Breadcrumb("tool " + tool);
         if (tool != EditorTool.Place) _armedPrefab = null;
+        if (tool != EditorTool.Select) Session?.SetPullArmed(false);
         if (tool == EditorTool.Place && _selectedAsset is null && _armedPrefab is null)
         {
             ShowAddCategory("Props");

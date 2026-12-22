@@ -398,6 +398,7 @@ internal sealed partial class StudioSession
     {
         if (_buildGhost is not null && !BuildArmed) ClearBuild();
         if (Drawing && !DrawsWalls) CancelDraw();
+        if (PullArmed && BuildArmed) SetPullArmed(false);
         if (_buildGhost is not { Cut: { } hole } ghost || (_buildNext ?? _buildWall) is not { } wall || wall.Id != ghost.Wall) return;
         if (wall.Work is { } work)
         {
@@ -436,7 +437,7 @@ internal sealed partial class StudioSession
 
     private void AddBuildInstances(List<RenderPlacement> instances)
     {
-        AddDrawInstances(instances);
+        AddDrawInstances(instances); AddPullInstances(instances);
         if (_buildWall is { Key: not 0 } wall) instances.Add(SpaceMode.Placement(wall.Id, wall.Key, wall.At.ViewMatrix, false, appearance: wall.Appearance));
         if (_buildGhost is not { } ghost || BuildPiece(ghost.At) is not { } piece) return;
         AddInstance(instances, piece.Id, piece.Mesh, ghost.At, true, parts: piece.Element is { } element ? ElementParts(element) : default);

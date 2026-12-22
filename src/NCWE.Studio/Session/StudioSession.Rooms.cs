@@ -119,10 +119,12 @@ internal sealed partial class StudioSession
         new[] { -length, 0, -length / 2 }.OrderBy(s => MathF.Abs(s - min)).First() is var near && MathF.Abs(near - min) < .12f ? near : min;
 
     // The wall pieces that are loaded and are what their name says: a straight run along X.
-    private List<(KitPiece Piece, RoomPlan.Wall Wall)> KitWalls()
+    private List<(KitPiece Piece, RoomPlan.Wall Wall)> KitWalls() => WallsOf(Kit?.Walls ?? []);
+
+    private List<(KitPiece Piece, RoomPlan.Wall Wall)> WallsOf(IReadOnlyList<KitPiece> pieces)
     {
         var walls = new List<(KitPiece, RoomPlan.Wall)>();
-        foreach (var piece in Kit?.Walls ?? [])
+        foreach (var piece in pieces)
         {
             if (MeshBox(piece.Mesh) is not { } box) continue;
             float length = piece.Length / 100f;

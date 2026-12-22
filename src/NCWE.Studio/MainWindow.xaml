@@ -205,6 +205,8 @@
                 <MenuBarItem Title="World">
                     <ToggleMenuFlyoutItem x:Name="DistantMenu" Text="Distant city (proxies)" IsChecked="True" Click="OnDistantMenu"><ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE825;" /></ToggleMenuFlyoutItem.Icon></ToggleMenuFlyoutItem>
                     <ToggleMenuFlyoutItem x:Name="EditLodsMenu" Text="Edit distant LODs" Click="OnEditLods" />
+                    <!-- A wall dragged with its room (StudioSession.Pull). -->
+                    <MenuFlyoutItem Text="Pull walls (on / off)" Click="OnPullWalls" KeyboardAcceleratorTextOverride="P"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7C2;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                     <!-- One storey seen from above (StudioSession.Construction). -->
                     <MenuFlyoutItem Text="Construction view (on / off)" Click="OnConstructionView" KeyboardAcceleratorTextOverride="B"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE80F;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                     <!-- Nothing drawn beyond a distance, for slower machines (MainWindow.DrawDistance). -->

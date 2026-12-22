@@ -48,6 +48,15 @@ internal sealed partial class Automation
                 bool idle = await WaitIdle(v, Int(c, "timeout_ms", 20000));
                 return new { ok = true, idle, streaming = Streaming(s, v) };
             }
+            case "api.pull_wall":
+            {
+                string pulled = Str(c, "wall") ?? throw new ArgumentException("wall: the id of a wall made of a building kit's pieces");
+                float want = OptFloat(c, "distance") ?? throw new ArgumentException("distance: metres along the wall's face, negative the other way");
+                if (OptV3(c, "towards") is { } towards && s.Document.TryGetObject(pulled) is { } facing)
+                    want = MathF.Abs(want) * (Vector3.Dot(Vector3.Transform(Vector3.UnitY, facing.Transform.Rotation), towards - facing.Transform.Position) < 0 ? -1 : 1);
+                float moved = await s.PullWall(pulled, want) ?? throw new ArgumentException($"wall: {pulled} is not a straight, unscaled wall piece of a kit (…wall…_lNNN…) placed in the project.");
+                return new { ok = s.Error.Length == 0 && moved != 0, error = s.Error, distance = MathF.Round(moved, 3), status = s.Status, note = moved == 0 ? "Nothing moved: a door, another wall or a missing size of the kit holds it." : null };
+            }
             case "api.construction":
             {
                 // on: a storey (floor_z, or the one the view is centred on); storey: steps up or down.

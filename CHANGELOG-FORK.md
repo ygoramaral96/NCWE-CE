@@ -4,6 +4,18 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — Puxar uma parede pronta: o cômodo acompanha
+
+- **Novo:** a tecla **P** (ou World ▸ Puxar paredes) liga o modo. Arraste uma parede para fora ou para dentro: ela anda reta, as paredes
+  que chegam nela esticam ou encurtam com peças inteiras do kit, e o piso e o teto do kit acompanham. Soltar constrói, num só desfazer.
+- Portas, janelas, quadros e luminárias que estão na parede vão junto com ela. Peças novas ficam na mesma pasta, com o mesmo material.
+- A parede vai de uma junção à outra: num prédio com cômodos vizinhos, só a parede do cômodo puxado sai do lugar, e a do vizinho fica.
+  A parede entre dois cômodos, com um lado para cada, anda inteira.
+- A distância é arredondada para o que as peças do kit conseguem cobrir. Uma porta na parede vizinha, ou outra parede no caminho, segura.
+- **Esc** cancela o arrasto; de novo, sai do modo.
+- **MCP:** ferramenta nova `pull_wall` (`wall`, `distance`, `towards`).
+- **Limites:** só paredes do projeto feitas com peças de kit (`…wall…_l300…`), sem escala. Móveis no caminho não saem do lugar.
+
 ## 2026-12-22 — Vista de construção: um andar por vez, aberto por cima
 
 - **Novo:** a tecla **B** (ou World ▸ Vista de construção) mostra só um andar: somem o teto, tudo o que está acima e as paredes entre a
