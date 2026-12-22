@@ -54,7 +54,7 @@ internal sealed partial class Automation
                 float want = OptFloat(c, "distance") ?? throw new ArgumentException("distance: metres along the wall's face, negative the other way");
                 if (OptV3(c, "towards") is { } towards && s.Document.TryGetObject(pulled) is { } facing)
                     want = MathF.Abs(want) * (Vector3.Dot(Vector3.Transform(Vector3.UnitY, facing.Transform.Rotation), towards - facing.Transform.Position) < 0 ? -1 : 1);
-                float moved = await s.PullWall(pulled, want) ?? throw new ArgumentException($"wall: {pulled} is not a straight, unscaled wall piece of a kit (…wall…_lNNN…) placed in the project.");
+                float moved = await s.PullWall(pulled, want) ?? throw new ArgumentException($"wall: {pulled} is not a straight, upright wall piece of a kit (…wall…_lNNN…) placed in the project.");
                 return new { ok = s.Error.Length == 0 && moved != 0, error = s.Error, distance = MathF.Round(moved, 3), status = s.Status, note = moved == 0 ? "Nothing moved: a door, another wall or a missing size of the kit holds it." : null };
             }
             // Rooms and walls as one thing: taken by a point, a wall or a pixel; then what is done to them.
@@ -65,7 +65,7 @@ internal sealed partial class Automation
                 // Just undone or placed: the walls are read once their meshes are there.
                 async Task<bool> Taken(Func<bool> take) { for (int i = 0; i < 25; i++) { if (take()) return true; await Task.Delay(120); } return false; }
                 if (c.TryGetProperty("pixel", out var pixel)) ok = s.ClickStructure(new(pixel[0].GetSingle(), pixel[1].GetSingle()), _window.Controller!.ViewportPixels);
-                else if (OptV3(c, "at") is { } at) ok = await Taken(() => s.SelectRoom(at with { Z = at.Z + .5f }, at.Z));
+                else if (OptV3(c, "at") is { } at) { if (!await Taken(() => s.SelectRoom(at with { Z = at.Z + .5f }, at.Z))) throw new ArgumentException("No room there. " + s.WhyNoRoom(at with { Z = at.Z + .5f }, at.Z)); }
                 else if (Str(c, "wall") is { } side) ok = await Taken(() => s.SelectWall(side));
                 else if (Str(c, "opening") is { } hole) ok = s.SelectOpening(hole);
                 if (!ok) throw new ArgumentException("No room or wall there: the walls around the point must close (their loose ends within 0.2 m) and be pieces of a building kit, placed in the project; the meshes must be loaded (wait_for_streaming).");
@@ -93,8 +93,8 @@ internal sealed partial class Automation
                     default: throw new ArgumentException("action: info, room, turn, move, duplicate, delete, height, look, colour, copy_finish, paste_finish or exchange");
                 }
                 await Task.Delay(120);
-                var now = s.Picked;
-                return new { ok = ok && s.Error.Length == 0, error = s.Error, status = s.Status, kind = now?.Kind.ToString().ToLowerInvariant(), ids = now?.Ids, walls = now?.Walls, shared = now?.Room?.Shared, tiles = now?.Tiles, sides = now?.Sides.Count,
+                var now = s.Picked; var way = act == "exchange" && now is { Kind: StructureKind.Opening } ? s.ReportOpening(now.Ids[0]) : null;
+                return new { ok = ok && s.Error.Length == 0, error = s.Error, status = s.Status, still_closed = way is null ? null : StillClosed(way), kind = now?.Kind.ToString().ToLowerInvariant(), ids = now?.Ids, walls = now?.Walls, shared = now?.Room?.Shared, behind = now?.Room?.Behind, left_out = now?.LeftOut.Select(p => new { id = p.Id, name = p.Name, why = p.Why }), tiles = now?.Tiles, sides = now?.Sides.Count,
                     floor_z = now?.Level, height = now is null ? (float?)null : MathF.Round(now.Top - now.Level, 2), area = now?.Room is { } r ? MathF.Round(r.Area, 1) : (float?)null, inside = now?.Room is { } i ? new[] { i.Inside.X, i.Inside.Y } : null };
             }
             case "api.construction":
@@ -247,7 +247,8 @@ internal sealed partial class Automation
                 // As "Open the wall here" on the selection: the pieces stay, the wall they stand in opens.
                 var pieces = Ids(c); s.SelectMany(pieces, recordHistory: false);
                 if (!s.OpenWallForSelection()) return new { ok = false, error = s.Error };
-                return new { ok = true, openings = s.Document.OpeningsOf(pieces).Select(o => new { wall = o.Wall, piece = o.Piece }).ToArray() };
+                var opened = s.Document.OpeningsOf(pieces); var report = opened.Count > 0 ? s.ReportOpening(opened[0].Piece) : new([], [], []);
+                return new { ok = true, openings = opened.Select(o => new { wall = o.Wall, piece = o.Piece }).ToArray(), collisions = report.Collisions, still_closed = StillClosed(report), warning = ClosedWarning(report) };
             }
             case "api.elements.add": return AddElements(s, c);
             case "api.elements.edit":

@@ -98,8 +98,9 @@ internal sealed partial class Automation
         int before = s.EditedCommitted(wallId)?.TriangleCount ?? (await s.EditSource(s.Document.TryGetObject(wallId)!.Mesh!.Hash)).Mesh.TriangleCount;
         var placement = existing is not null ? null : new AuthoredPlacement(EditorDocument.NewObjectId(), name, new MeshReference(index.Find(WolvenKit.Common.FNV1A.FNV1A64HashAlgorithm.HashString(assetPath))!.Hash, assetPath, appearance), transform);
         if (s.MeshEditId is not null) s.EndMeshEditing();
-        // A piece over the seam of two modules opens both.
-        var beside = s.WallAt(opening, transform, new HashSet<string>(existing is null ? [] : [existing.Id], StringComparer.Ordinal), only: wallId).Where(w => w.Wall != wallId).ToList();
+        // A piece over the seam of two modules opens both, and each layer of the wall.
+        var beside = s.WallAt(opening, transform, new HashSet<string>(existing is null ? [] : [existing.Id], StringComparer.Ordinal), only: wallId);
+        if (beside.FindIndex(w => w.Wall == wallId) is >= 0 and var self) { cut = beside[self].Cut; beside.RemoveAt(self); }
         if (s.RemoteLocked([wallId, .. beside.Select(w => w.Wall), .. existing is null ? Array.Empty<string>() : [existing.Id]])) return new { ok = false, error = s.Error };
         (string Wall, string Piece) done = ("", "");
         if (!s.ApplyDocument(() => done = s.Document.PlaceInWall(wallId, placement, existing?.Id, transform, cut, door ? "Place door" : "Place window", beside: beside))) return new { ok = false, error = s.Error };
@@ -107,6 +108,7 @@ internal sealed partial class Automation
         // The wall as it is now drawn.
         for (int i = 0; i < 200 && s.MeshEditError(done.Wall) is null && (s.EditedCommitted(done.Wall) is null || s.MeshEditPending(done.Wall)); i++) await Task.Delay(30);
         if (s.MeshEditError(done.Wall) is { } failed) throw new InvalidOperationException(failed);
+        var report = s.ReportOpening(done.Piece);
         int? after = s.MeshEditPending(done.Wall) ? null : s.EditedCommitted(done.Wall)?.TriangleCount;
         float cutHeight = height + (door ? gap : 2 * gap), cutBottom = door ? ground : bottom - gap;
         return new
@@ -114,11 +116,14 @@ internal sealed partial class Automation
             ok = true, kind, id = done.Piece, wall = done.Wall, normal = A(normal), ground = R(ground), ground_from = groundFrom, sill = R(sill),
             piece = new { size = A(size), width = R(width), thickness = R(thickness), height = R(height), position = A(position), yaw = R(yaw) },
             opening = new { center = A(new Vector3(point.X, point.Y, cutBottom + cutHeight / 2)), width = R(width + 2 * gap), height = R(cutHeight), depth = R(depth), bottom = R(cutBottom) },
-            faces_before = before, faces = after, beside = beside.Count,
-            warning = after == before ? "The wall's geometry did not change: the opening may have missed it (check point, normal and depth)." : null,
+            faces_before = before, faces = after, beside = beside.Count, walls = report.Walls, collisions = report.Collisions, still_closed = StillClosed(report),
+            warning = after == before ? "The wall's geometry did not change: the opening may have missed it (check point, normal and depth)." : ClosedWarning(report),
             note = "One undo step. The opening belongs to the piece: it follows it when it moves, and closes when it is deleted. Use the returned wall id (a game wall becomes a project copy)."
         };
     }
+
+    private static object[] StillClosed(StudioSession.OpeningReport report) => [.. report.Closed.Select(c => new { id = c.Id, name = c.Name, why = c.Why })];
+    private static string? ClosedWarning(StudioSession.OpeningReport report) => report.Closed.Count == 0 ? null : $"{report.Closed.Count} object(s) of the project still close the way through: see still_closed.";
 
     // The horizontal normal of the upright face nearest a point (mesh space), in game space.
     private static Vector3? UprightNormal(EditableMesh mesh, Matrix4x4 model, Vector3 point)

@@ -21,6 +21,8 @@ internal sealed partial class StudioSession
         public required IReadOnlyList<string> Ids;      // what is selected
         public required IReadOnlyList<string> Walls;    // its walls, those of a neighbour's too
         public IReadOnlyList<string> Tiles = [];
+        // Pieces called walls in or around it that do not count as such, and why.
+        public IReadOnlyList<(string Id, string Name, string Why)> LeftOut = [];
         public RoomShape? Room;
         public float Level, Top;
         // A wall of each side, for its handle.
@@ -59,9 +61,61 @@ internal sealed partial class StudioSession
         {
             if (level is { } z && MathF.Abs(item.Transform.Position.Z - z) > .3f || Vector3.Distance(item.Transform.Position, around) > PullReach || !IsShown(item.Id) || StraightWall(item) is not { Wall: var wall }) continue;
             var box = MeshBox(item.Mesh)!.Value;
-            walls.Add(new(item.Id, item.Transform, wall.Length, wall.Start, box.Min.Y, box.Max.Y, 0, item.MeshEdit is { Ops.IsDefaultOrEmpty: false } edit && edit.Ops.Any(op => op is not CutBoxOp) || item.Template is not null || IsLocked(item.Id)));
+            walls.Add(new(item.Id, item.Transform, wall.Length, wall.Start, box.Min.Y, box.Max.Y, 0, item.MeshEdit is { Ops.IsDefaultOrEmpty: false } edit && edit.Ops.Any(op => op is not CutBoxOp) || item.Template is not null || IsLocked(item.Id), item.Transform.Position.Z + TallOf(item)));
         }
         return walls;
+    }
+
+    // The pieces called walls that StandingWalls passes over at a level, and why (for a script: in English).
+    private List<(string Id, string Name, string Why)> PassedOver(float level, float top, Func<Vector3, Vector3, bool> there)
+    {
+        var found = new List<(string, string, string)>();
+        foreach (var item in Document.Project.Changes.Added.Values)
+        {
+            if (!BuildCatalog.NamedWall(item.Mesh.Path) && BuildCatalog.RunLength(item.Mesh.Path) is null) continue;
+            var at = item.Transform; var box = MeshBox(item.Mesh); Vector3 centre = at.Position, half = default;
+            if (box is { } size)
+            {
+                centre += Vector3.Transform(size.Center * at.Scale, at.Rotation); var extent = size.Size / 2 * Vector3.Abs(at.Scale);
+                foreach (var axis in new[] { Vector3.UnitX * extent.X, Vector3.UnitY * extent.Y, Vector3.UnitZ * extent.Z }) half += Vector3.Abs(Vector3.Transform(axis, at.Rotation));
+            }
+            if (centre.Z + half.Z < level + .1f || centre.Z - half.Z > top || !there(centre, half)) continue;
+            string? why = WallPull.Check(item.Mesh.Path, at) switch
+            {
+                WallPull.Refusal.NotStraight => "not a straight run of wall by its name",
+                WallPull.Refusal.Tilted => "tilted",
+                WallPull.Refusal.Mirrored => "mirrored or flat (a scale of zero or less)",
+                _ => !IsShown(item.Id) ? "hidden" : box is null ? "its mesh is not loaded" : StraightWall(item) is null ? "its mesh does not run along its X axis"
+                    : MathF.Abs(at.Position.Z - level) > .3f ? FormattableString.Invariant($"stands at z {at.Position.Z:0.##}, not on this floor") : null
+            };
+            if (why is not null) found.Add((item.Id, item.Name, why));
+        }
+        return found;
+    }
+
+    // Why no room is found at a point (for a script: in English): where the walls leave a way out, between
+    // which pieces, and which pieces there were passed over.
+    public string WhyNoRoom(Vector3 at, float level)
+    {
+        var walls = StandingWalls(at, level); var added = Document.Project.Changes.Added; var text = new System.Text.StringBuilder();
+        string Say(FormattableString s) => FormattableString.Invariant(s);
+        string Name(string? id) => id is null ? "nothing" : $"\"{added[id].Name}\" ({id})";
+        if (walls.Count == 0)
+        {
+            var levels = StandingWalls(at).Where(w => Vector3.Distance(w.At.Position, at) < 15).GroupBy(w => MathF.Round(w.At.Position.Z, 2)).OrderBy(g => MathF.Abs(g.Key - level)).Take(4).Select(g => Say($"{g.Key:0.##}")).ToArray();
+            return Say($"No wall stands on a floor at z {level:0.##}") + (levels.Length > 0 ? $"; walls nearby stand at z {string.Join(", ", levels)}." : ".");
+        }
+        var open = RoomShape.Leaks(walls, at);
+        if (open.InWall is { } inside) return Say($"The point is in the wall {Name(inside)}: give one further in the room.");
+        text.Append(Say($"The walls around the point do not close ({walls.Count} read on this floor)."));
+        if (open.Leaks.Count == 0) text.Append(" No way out could be told: the point may stand outside every room.");
+        foreach (var leak in open.Leaks)
+        {
+            text.Append(Say($" Open at [{leak.At.X:0.##}, {leak.At.Y:0.##}], {leak.Width:0.##} m wide, between {Name(leak.From)} and {Name(leak.To)}"));
+            var here = PassedOver(level, level + 2, (centre, half) => MathF.Abs(centre.X - leak.At.X) < half.X + leak.Width / 2 + .3f && MathF.Abs(centre.Y - leak.At.Y) < half.Y + leak.Width / 2 + .3f);
+            text.Append(here.Count == 0 ? "." : ", where these are not read as walls: " + string.Join("; ", here.Take(6).Select(p => $"\"{p.Name}\" ({p.Id}): {p.Why}")) + (here.Count > 6 ? $"; and {here.Count - 6} more." : "."));
+        }
+        return text.ToString();
     }
 
     // How high a wall piece stands, without the trim that sticks out over it.
@@ -91,7 +145,8 @@ internal sealed partial class StudioSession
         var walls = StandingWalls(at, level);
         if (RoomShape.Find(walls, at) is not { } room) return null;
         var added = Document.Project.Changes.Added; float top = room.Walls.Max(id => added[id].Transform.Position.Z + TallOf(added[id]));
-        var tiles = new List<string>(); var ids = room.Walls.Where(id => !room.Shared.Contains(id)).ToList(); var standing = walls.Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
+        // The wall behind a lining goes with the room, but keeps its look: it is not seen from it.
+        var tiles = new List<string>(); var ids = room.Walls.Where(id => !room.Shared.Contains(id)).Concat(room.Behind).ToList(); var standing = walls.Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
         var theirs = room.Shared.SelectMany(Document.OpeningPieces).ToHashSet(StringComparer.Ordinal); var ours = ids.SelectMany(Document.OpeningPieces).ToHashSet(StringComparer.Ordinal);
         var size = room.Max - room.Min;
         foreach (var item in added.Values)
@@ -114,7 +169,7 @@ internal sealed partial class StudioSession
         var sides = new List<(string, Vector3, Vector3)>(); var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (string id in room.Walls)
             if (!seen.Contains(id) && WallPull.Pull(walls, id, 0, [[]]) is { } plan) { seen.UnionWith(plan.Side); sides.Add(SideOf(plan, id, walls)); }
-        return new() { Kind = StructureKind.Room, Ids = [.. ids.Where(id => !IsLocked(id)).Distinct()], Walls = room.Walls, Tiles = tiles, Room = room, Level = level, Top = top, Sides = sides, Revision = Document.Revision };
+        return new() { Kind = StructureKind.Room, Ids = [.. ids.Where(id => !IsLocked(id)).Distinct()], Walls = room.Walls, Tiles = tiles, Room = room, Level = level, Top = top, Sides = sides, LeftOut = PassedOver(level, top, (centre, _) => room.Near(centre, .3f)), Revision = Document.Revision };
     }
 
     // --- Taking -------------------------------------------------------------------------------------------

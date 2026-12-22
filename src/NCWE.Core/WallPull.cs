@@ -11,7 +11,18 @@ public static class WallPull
 {
     // A straight wall piece: along its X from Start over Length, from Back to Front across. Kit: which
     // sizes it can be replaced with. Fixed: not to be replaced (it has an opening, or was edited).
-    public readonly record struct Wall(string Id, PlacementTransform At, float Length, float Start, float Back, float Front, int Kit, bool Fixed);
+    // Lengths and depths are the mesh's, before At's scale. Top: how high it stands in metres, 0 when not told.
+    public readonly record struct Wall(string Id, PlacementTransform At, float Length, float Start, float Back, float Front, int Kit, bool Fixed, float Top = 0);
+
+    // Why a piece is not read as a wall that stands.
+    public enum Refusal { None, NotStraight, Tilted, Mirrored }
+
+    // A wall made thinner, thicker, shorter or longer by its scale is a wall all the same: a lining, a
+    // piece that fills the last bit of a side.
+    public static Refusal Check(string path, PlacementTransform at) =>
+        BuildCatalog.RunLength(path) is null ? Refusal.NotStraight
+        : !(at.Scale is { X: > .001f, Y: > .001f, Z: > .001f }) ? Refusal.Mirrored
+        : MathF.Abs(Vector3.Transform(Vector3.UnitZ, at.Rotation).Z) < .9999f ? Refusal.Tilted : Refusal.None;
     public readonly record struct Size(float Length, float Start);
     // A new piece; Like: the piece whose settings and folder it takes.
     public readonly record struct Piece(int Kit, int Size, PlacementTransform At, string Like);

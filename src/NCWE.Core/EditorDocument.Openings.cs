@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Collections.Immutable;
+using System.Numerics;
 using NCWE.Core.MeshEditing;
 
 namespace NCWE.Core;
@@ -90,9 +91,30 @@ public sealed partial class EditorDocument
             MeshEdits.Validate(next, item.Mesh);
             changes = changes with { Added = changes.Added.SetItem(wall, item with { MeshEdit = next }) };
         }
-        Execute(name, changes, placeNew: false);
+        Execute(name, WithLooseCollisions(changes, opened.Select(o => o.Wall)), placeNew: false);
         return (first, pieceId!);
     }
+
+    // Where a wall and the box made for it stand, when they are not linked: the same place, to a rounding.
+    private static bool Together(PlacementTransform a, PlacementTransform b) => Vector3.Distance(a.Position, b.Position) < .01f && MathF.Abs(Quaternion.Dot(a.Rotation, b.Rotation)) > .99998f && Vector3.Distance(a.Scale, b.Scale) < .01f;
+
+    // The plain box made for a wall that stands in its very place without following it follows it from the
+    // wall's first opening on: it opens and closes with the wall.
+    private static ChangeSet WithLooseCollisions(ChangeSet changes, IEnumerable<string> walls)
+    {
+        foreach (string id in walls)
+        {
+            if (!changes.Added.TryGetValue(id, out var wall) || changes.Added.Values.Any(o => o.Id != id && Together(o.Transform, wall.Transform))) continue;
+            foreach (var box in changes.Collisions.Values.Where(c => c.AttachedTo is null && c.Shapes.Length == 1 && OpeningCollision.IsPlain(c.Shapes[0]) && Together(c.Transform, wall.Transform)).ToArray())
+                if (OpeningCollision.Around(box.Shapes[0], Openings(wall)) is var open && (open.Length != 1 || open[0] != box.Shapes[0]))
+                    changes = changes with { Collisions = changes.Collisions.SetItem(box.Id, box with { AttachedTo = id }) };
+        }
+        return changes;
+    }
+
+    // The cuts of a wall in the axes of a collision that follows it from another place.
+    private static CutBoxOp[] CutsIn(CutBoxOp[] cuts, PlacementTransform wall, PlacementTransform collision) =>
+        Together(wall, collision) ? cuts : [.. cuts.Select(c => OpeningLink.Of("", wall, c, wall).Cut(wall, collision, c.Jambs))];
 
     // Keeps a piece's opening as an ordinary cut: from now on they move apart.
     public bool UnlinkOpening(string piece)
@@ -194,7 +216,7 @@ public sealed partial class EditorDocument
         foreach (var collision in after.Collisions.Values)
         {
             if (collision.AttachedTo is not { } owner || !after.Added.TryGetValue(owner, out var wall) || !before.Added.TryGetValue(owner, out var stood) || ReferenceEquals(wall.MeshEdit, stood.MeshEdit)) continue;
-            var cuts = Cuts(wall); var had = Cuts(stood);
+            var cuts = CutsIn(Cuts(wall), wall.Transform, collision.Transform); var had = CutsIn(Cuts(stood), wall.Transform, collision.Transform);
             if (cuts.Length == 0 && had.Length == 0) continue;
             if (collision.Whole is null && collision.Shapes.Length != 1) continue;
             var whole = collision.Whole ?? collision.Shapes[0];

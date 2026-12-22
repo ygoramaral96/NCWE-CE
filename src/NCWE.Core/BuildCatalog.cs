@@ -160,6 +160,9 @@ public static class BuildCatalog
         return Of(path) is { Piece: { Kind: Kind.Wall } wall } ? (int)MathF.Round(wall.Length * 100) : null;
     }
 
+    // Called a wall of some kind, whether it is a straight run or not.
+    public static bool NamedWall(string path) => NameOnly(path) is var name && (WallName.IsMatch(name) || OtherWall.IsMatch(name));
+
     // --- Other parts of a building -------------------------------------------------------------------
 
     // What is placed piece by piece, by what its file is called.
