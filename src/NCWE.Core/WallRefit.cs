@@ -25,9 +25,11 @@ public static class WallRefit
         var result = new Result([], [], []);
         foreach (var run in Runs(walls))
         {
-            var first = run[0]; var along = Vector3.Transform(Vector3.UnitX, first.At.Rotation); var across = Vector3.Transform(Vector3.UnitY, first.At.Rotation);
-            PlacementTransform At(WallPull.Wall like, int size, float from, float x = 1) => new(like.At.Position + along * (from - Vector3.Dot(like.At.Position - first.At.Position, along) - sizes[size].Start * x) + across * (Base(first.Back, first.Front) - Base(sizes[size].Back, sizes[size].Front)),
-                like.At.Rotation, new(x, 1, stretch));
+            // A thinned or thickened wall stays as thick as it is, whatever the new pieces are.
+            var first = run[0]; float Thick(int size) => MathF.Abs(first.At.Scale.Y - 1) < .002f || sizes[size].Front - sizes[size].Back < .001f ? 1 : first.At.Scale.Y * (first.Front - first.Back) / (sizes[size].Front - sizes[size].Back);
+            var along = Vector3.Transform(Vector3.UnitX, first.At.Rotation); var across = Vector3.Transform(Vector3.UnitY, first.At.Rotation);
+            PlacementTransform At(WallPull.Wall like, int size, float from, float x = 1) => new(like.At.Position + along * (from - Vector3.Dot(like.At.Position - first.At.Position, along) - sizes[size].Start * x) + across * (Base(first.Back, first.Front) * first.At.Scale.Y - Base(sizes[size].Back, sizes[size].Front) * Thick(size)),
+                like.At.Rotation, new(x, Thick(size), stretch));
             float From(WallPull.Wall w) => Vector3.Dot(w.At.Position - first.At.Position, along) + w.Start * w.At.Scale.X;
             int[] alike = [.. run.Select(w => Enumerable.Range(0, sizes.Count).Where(i => MathF.Abs(sizes[i].Length - w.Length) < Same).DefaultIfEmpty(-1).First())];
             if (alike.All(i => i >= 0)) { for (int k = 0; k < run.Count; k++) result.Swaps[run[k].Id] = (alike[k], At(run[k], alike[k], From(run[k]), run[k].At.Scale.X)); continue; }
@@ -47,7 +49,7 @@ public static class WallRefit
         return result;
     }
 
-    // Pieces that touch end to end, in one line and turned the same way, from the lowest place on.
+    // Pieces that touch end to end, in one line, as thick and turned the same way, from the lowest place on.
     public static IReadOnlyList<List<WallPull.Wall>> Runs(IReadOnlyList<WallPull.Wall> walls)
     {
         var left = walls.ToList(); var runs = new List<List<WallPull.Wall>>();
@@ -58,7 +60,7 @@ public static class WallRefit
             var line = left.Where(w =>
             {
                 var off = w.At.Position - seed.At.Position;
-                return MathF.Abs(Quaternion.Dot(w.At.Rotation, seed.At.Rotation)) > .99999f && (off - along * Vector3.Dot(off, along)).Length() < .03f;
+                return MathF.Abs(Quaternion.Dot(w.At.Rotation, seed.At.Rotation)) > .99999f && MathF.Abs(w.At.Scale.Y - seed.At.Scale.Y) < .002f && (off - along * Vector3.Dot(off, along)).Length() < .03f;
             }).OrderBy(From).ToList();
             int at = line.FindIndex(w => w.Id == seed.Id), low = at, high = at;
             while (low > 0 && MathF.Abs(From(line[low - 1]) + line[low - 1].Length * line[low - 1].At.Scale.X - From(line[low])) < .05f) low--;

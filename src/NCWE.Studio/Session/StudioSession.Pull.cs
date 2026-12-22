@@ -61,11 +61,10 @@ internal sealed partial class StudioSession
         Status = on ? Loc.T("Pull walls: drag a wall of a kit; the walls beside it, the floor and the ceiling follow. Esc: done.") : Loc.T("Pulling walls ended.");
     }
 
-    // A wall piece as its kit names it: a straight run, stretched in height at most, whose mesh is loaded.
+    // A wall piece as its kit names it: a straight upright run, whatever its scale, whose mesh is loaded.
     private (KitPiece Piece, RoomPlan.Wall Wall)? StraightWall(AuthoredPlacement item)
     {
-        if (BuildCatalog.RunLength(item.Mesh.Path) is not { } length || item.Transform.Scale is not { X: > .4f and < 2.5f } scale || MathF.Abs(scale.Y - 1) > .002f) return null;
-        if (MathF.Abs(Vector3.Transform(Vector3.UnitZ, item.Transform.Rotation).Z) < .9999f) return null;
+        if (WallPull.Check(item.Mesh.Path, item.Transform) != WallPull.Refusal.None || BuildCatalog.RunLength(item.Mesh.Path) is not { } length) return null;
         return WallsOf([new(item.Mesh, length, 0)]) is [var one] ? one : null;
     }
 

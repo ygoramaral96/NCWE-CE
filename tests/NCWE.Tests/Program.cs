@@ -320,6 +320,66 @@ foreach (float turn in new[] { 0f, 30, 90, 200 })
     Check(tiles.Swaps.Count == 1 && tiles.Added.Count == 3 && tiles.Added.All(t => MathF.Abs(t.At.Position.Z - 6.9f) < .001f), $"a tile of 4 m by four of 2 m, tops level {of}");
 }
 
+// Rooms put together by hand: walls thinned, thickened or cut short by their scale, linings, and where a room is open.
+{
+    const string mesh = @"base\environment\architecture\common\int\int_ent_office_a\int_ent_office_a_wall_a_l300_b.mesh"; var plain = PlacementTransform.Identity;
+    foreach (var scale in new Vector3[] { new(1, .3f, 1), new(1, .96f, 1), new(.38f, 1, 1), new(.38f, .3f, 1), new(3, 1, 1.2f) })
+        Check(WallPull.Check(mesh, plain with { Scale = scale }) == WallPull.Refusal.None, $"a wall scaled {scale} is a wall");
+    Check(WallPull.Check(mesh, plain with { Scale = new(-1, 1, 1) }) == WallPull.Refusal.Mirrored && WallPull.Check(mesh, plain with { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, .2f) }) == WallPull.Refusal.Tilted
+        && WallPull.Check(@"a\x_wall_corner_l300_a.mesh", plain) == WallPull.Refusal.NotStraight, "a mirrored, a tilted and a corner piece are told apart");
+}
+foreach (float turn in new[] { 0f, 30, 45, 200 })
+{
+    var kit = new[] { 3f, 2, 1 }.Select(l => new RoomPlan.Wall(l, -l, 0, .2f)).ToArray(); int next = 0; string of = $"({turn})";
+    var spin = new EulerAngles(turn, 0, 0).ToQuaternion(); var origin = new Vector3(100, 50, 7); var u = Vector3.Transform(Vector3.UnitX, spin); var v = Vector3.Transform(Vector3.UnitY, spin);
+    Vector3 W(float x, float y) => origin + Vector3.Transform(new Vector3(x, y, .5f), spin);
+    Vector2 Flat(Vector3 p) => new(Vector3.Dot(p - W(0, 0), u), Vector3.Dot(p - W(0, 0), v));
+    List<WallPull.Wall> Room(float x, float y, float w, float d) => [.. RoomPlan.Room(kit, W(x, y) with { Z = 7 }, turn, w, d, false, default).Walls.Select(p => new WallPull.Wall($"w{next++}", p.At, kit[p.Index].Length, kit[p.Index].Start, 0, .2f, 0, false, 11))];
+    WallPull.Wall Scaled(WallPull.Wall w, Vector3 by) => w with { At = w.At with { Scale = by } };
+    var room = Room(0, 0, 6, 4);
+    foreach (float thick in new[] { .3f, .96f, 1.4f })
+    {
+        var made = room.Select(w => Scaled(w, new(1, thick, 1))).ToList(); var found = RoomShape.Find(made, W(3, 2));
+        Check(found is not null && found.Walls.Count == made.Count && found.Shared.Count == 0 && found.Behind.Count == 0, $"a room of walls {thick} thick {of}: {found?.Walls.Count} of {made.Count}");
+        // Another look: as thick as they were, on the same line.
+        var other = WallRefit.Walls(made, [new("", default, 3, 0, 0, .4f, 0, false), new("", default, 1, 0, 0, .4f, 0, false)], 1); var ends = other.Swaps.Values.Select(s => s.At).Concat(other.Added.Select(a => a.At)).ToList();
+        Check(other.Missing == 0 && ends.All(a => MathF.Abs(a.Scale.Y * .4f - thick * .2f) < .001f), $"walls {thick} thick keep it in another look {of}");
+    }
+    // The last bit of a side, a piece cut to .38 and one to .62 in the place of a whole one.
+    var whole = room.First(w => w.Length == 3); var along = Vector3.Transform(Vector3.UnitX, whole.At.Rotation);
+    List<WallPull.Wall> filled = [.. room.Where(w => w.Id != whole.Id), Scaled(whole, new(.38f, 1, 1)) with { Id = "short" }, Scaled(whole, new(.62f, 1, 1)) with { Id = "rest", At = whole.At with { Scale = new(.62f, 1, 1), Position = whole.At.Position - along * 3 * .38f } }];
+    var short1 = RoomShape.Find(filled, W(3, 2));
+    Check(short1 is not null && short1.Walls.Contains("short") && short1.Walls.Contains("rest"), $"a wall cut short closes its room {of}");
+    // Without the short one: open there, 1.14 m, between the two pieces beside it.
+    var gap = filled.Where(w => w.Id != "short").ToList(); var open = RoomShape.Leaks(gap, W(3, 2)); var middle = Flat(whole.At.Position - along * .57f);
+    Check(RoomShape.Find(gap, W(3, 2)) is null && open.InWall is null && open.Leaks.Count == 1 && MathF.Abs(open.Leaks[0].Width - 1.14f) < .3f && Vector2.Distance(Flat(new(open.Leaks[0].At, 7.5f)), middle) < .35f && (open.Leaks[0].From == "rest" || open.Leaks[0].To == "rest"),
+        $"where a room is open {of}: {open.Leaks.Count}, {open.Leaks.FirstOrDefault()}, {middle}");
+    // Two gaps on different sides: both.
+    var far = gap.Where(w => MathF.Abs(Vector3.Dot(Vector3.Transform(Vector3.UnitX, w.At.Rotation), along)) < .5f && w.Length == 1).Concat(gap.Where(w => MathF.Abs(Vector3.Dot(Vector3.Transform(Vector3.UnitX, w.At.Rotation), along)) < .5f)).First();
+    Check(RoomShape.Leaks([.. gap.Where(w => w.Id != far.Id)], W(3, 2)).Leaks.Count == 2, $"two openings are both told {of}: {string.Join(" ", RoomShape.Leaks([.. gap.Where(w => w.Id != far.Id)], W(3, 2)).Leaks)}");
+    // A whole side missing.
+    var side = room.Where(w => MathF.Abs(Vector3.Dot(Vector3.Transform(Vector3.UnitX, w.At.Rotation), u)) < .5f && Flat(w.At.Position).X < 3).Select(w => w.Id).ToHashSet();
+    var wide = RoomShape.Leaks([.. room.Where(w => !side.Contains(w.Id))], W(3, 2));
+    Check(side.Count > 0 && wide.Leaks.Count >= 1 && Flat(new(wide.Leaks[0].At, 7.5f)) is { X: < 1.5f and > -1.5f, Y: > .5f and < 3.5f } && wide.Leaks[0].Width > 2.5f, $"a side with no wall is told {of}: {string.Join(" ", wide.Leaks.Select(l => $"{Flat(new(l.At, 7.5f))} {l.Width}"))}");
+    Check(RoomShape.Leaks(room, W(3, 2)).Leaks.Count == 0 && RoomShape.Leaks(room, whole.At.Position - along + Vector3.Transform(new Vector3(0, .1f, 0), whole.At.Rotation)).InWall == whole.Id, $"a closed room has no opening, and a point in a wall is told {of}");
+
+    // A lining .06 thick inside the room, on the full walls, which are the neighbour's on one side.
+    var middleOf = W(3, 2) with { Z = 7 };
+    List<WallPull.Wall> lined = [.. room.Select(w =>
+    {
+        var n = Vector3.Transform(Vector3.UnitY, w.At.Rotation); var face = w.At.Position + n * .1f; bool front = Vector3.Dot(middleOf - face, n) > 0;
+        return w with { Id = "l" + w.Id, At = w.At with { Position = w.At.Position + n * (front ? .2f : -.06f), Scale = new(1, .3f, 1) } };
+    })];
+    var both = room.Concat(lined).ToList(); var seen = RoomShape.Find(both, W(3, 2));
+    Check(seen is not null && seen.Walls.ToHashSet().SetEquals(lined.Select(w => w.Id)) && seen.Shared.Count == 0 && seen.Behind.ToHashSet().SetEquals(room.Select(w => w.Id)), $"a lining is the room's wall, what it stands on is behind {of}: {seen?.Walls.Count} {seen?.Shared.Count} {seen?.Behind.Count} of {lined.Count}");
+    // A low panel hides nothing.
+    var low = RoomShape.Find([.. room, .. lined.Select(w => w with { Top = 8 })], W(3, 2));
+    Check(low is not null && room.All(w => low.Walls.Contains(w.Id)) && low.Behind.Count == 0, $"nor does a low panel hide its wall {of}");
+    var next1 = Room(6, 0, 3, 4).Where(b => MathF.Abs(Flat(b.At.Position).X - 6) > .3f || MathF.Abs(Vector3.Dot(Vector3.Transform(Vector3.UnitX, b.At.Rotation), u)) > .5f);
+    both.AddRange(next1); seen = RoomShape.Find(both, W(3, 2)); var beside = RoomShape.Find(both, W(7.5f, 2)); var between = seen is null || beside is null ? [] : beside.Walls.Where(id => room.Any(w => w.Id == id)).ToArray();
+    Check(between.Length > 0 && seen!.Shared.Count == 0 && !seen.Walls.Concat(seen.Behind).Intersect(between).Any(), $"the wall behind a lining that another room has is that room's {of}: {between.Length} {seen?.Shared.Count}");
+}
+
 // A wall that gets another mesh keeps its opening, its collision and its id; a window gives its place to another.
 {
     var refit = new EditorDocument(ProjectData.Create("Refit")); var stand = PlacementTransform.Identity; var small = new Bounds3(new(-3, 0, 0), new(0, .2f, 3)); var tall = new Bounds3(new(-3, 0, 0), new(0, .3f, 4));

@@ -4,6 +4,17 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-22 — Cômodo lido em casca montada à mão
+
+- **Corrigido:** parede afinada, engrossada ou cortada curta pela escala agora conta como parede (ao pegar a parede ou o cômodo, puxar e desenhar).
+  Antes era ignorada sem aviso, a sala não fechava e o forro fino entrava como objeto dela.
+- **Forro na frente de parede cheia:** a parede do cômodo é o forro, que é o que se vê. A de trás vai junto quando o cômodo muda de lugar, mas não
+  muda de aparência; se for de outro cômodo, fica com ele.
+- **Trocar estilo ou altura** mantém a espessura de parede afinada ou engrossada.
+- **MCP `structure`:** quando a sala não fecha, o erro diz onde está aberta, a largura do vão, entre quais peças, e quais peças dali não contam como
+  parede e por quê. A resposta ganhou `behind` (paredes atrás do forro) e `left_out` (peças que ficaram de fora).
+- **Provado:** 511 testes, e no Studio com um mapa real: salas que eram recusadas são lidas, a altura muda sem engrossar o forro. Falta no jogo.
+
 ## 2026-12-22 — Cômodos como objetos, parede a parede, escadas e móveis por cômodo
 
 - **Cômodo e parede são um objeto só:** no modo de construção, clique numa parede e ela vem inteira; clique de novo e vem o cômodo (o clique no
