@@ -165,6 +165,8 @@ public sealed partial class D3DRenderer
     // boxes; the pixel stages cut what reaches beyond the limit and thin out what nears it
     // (ClipFarFunction; the Lighting constants carry the distance).
     public float DrawDistance { get; set; }
+    // The construction view: what it leaves out is culled, the rest is cut at its height (ClipFar); null: off.
+    public ConstructionCut? Cut { get; set; }
     public int VisiblePlacements { get; private set; }
     public int CulledPlacements { get; private set; }
     public int UnbatchedDrawCalls { get; private set; }
@@ -352,7 +354,7 @@ public sealed partial class D3DRenderer
     private CameraFrame _cullFrame;
     private int _cullGeneration;
     private long _cullWorldVersion, _worldVersion;
-    private (int Height, bool Culling, bool Lod, bool Proxies, bool Materials, float Range, SceneShading Shading, float Far, bool EditProxies) _cullOptions;
+    private (int Height, bool Culling, bool Lod, bool Proxies, bool Materials, float Range, SceneShading Shading, float Far, bool EditProxies, ConstructionCut? Cut) _cullOptions;
     private int _cullCulled, _cullUnbatched;
     private readonly List<(ulong Mesh, float Distance)> _cullWanted = [];
 
@@ -697,7 +699,7 @@ public sealed partial class D3DRenderer
         Matrix4x4.Invert(frame.View, out var inverseView);
         var eyeRelative = inverseView.Translation;
         bool materials = GameMaterials;
-        var options = (SceneHeight, FrustumCulling, AutomaticWorldLod, ShowDistantProxies, materials, MaterialRange, Shading, DrawDistance, EditDistantProxies);
+        var options = (SceneHeight, FrustumCulling, AutomaticWorldLod, ShowDistantProxies, materials, MaterialRange, Shading, DrawDistance, EditDistantProxies, Cut);
         if (_cullValid && frame == _cullFrame && _cullGeneration == _groupGeneration && _cullWorldVersion == _worldVersion && options == _cullOptions)
         {
             // Nothing moved: last frame's batches are drawn again. Surfaces still missing are
@@ -725,7 +727,7 @@ public sealed partial class D3DRenderer
         bool material = Shading == SceneShading.Material;
         var context = new CullContext(new ViewFrustum(frame.ViewProjection), frame, eyeRelative + frame.Origin, SceneHeight,
             FrustumCulling, AutomaticWorldLod, ShowDistantProxies, materials ? MaterialRange * MaterialRange : 0, material ? 1 : 0,
-            DrawDistance > 0 ? DrawDistance * DrawDistance : float.PositiveInfinity, EditDistantProxies);
+            DrawDistance > 0 ? DrawDistance * DrawDistance : float.PositiveInfinity, EditDistantProxies, Cut);
         // Parallel pass: per instance, choose the LOD to draw (0 = culled).
         var chunks = _cullChunks; var groups = _worldGroups;
         var culled = new int[chunks.Length];
@@ -787,7 +789,7 @@ public sealed partial class D3DRenderer
     // Mode: 1 when batches split by material appearance (Material shading).
     // Far2: the square of the draw distance (infinite without one).
     private readonly record struct CullContext(ViewFrustum Frustum, CameraFrame Frame, Vector3 Eye, int Height,
-        bool Culling, bool AutomaticLod, bool DistantProxies, float DetailRange2, int Mode, float Far2, bool EditProxies);
+        bool Culling, bool AutomaticLod, bool DistantProxies, float DetailRange2, int Mode, float Far2, bool EditProxies, ConstructionCut? Cut);
 
     // Square of the distance from a point to a box (0 inside it).
     private static float DistanceSquared(Vector3 point, in InstanceBounds box) => Vector3.Max(Vector3.Abs(point - box.Center) - box.Extents, Vector3.Zero).LengthSquared();
@@ -837,6 +839,7 @@ public sealed partial class D3DRenderer
                 }
                 if (c.Culling && !c.Frustum.Intersects(instance.Bounds, c.Frame.Origin)) { culled++; continue; }
                 if (DistanceSquared(c.Eye, instance.Bounds) > c.Far2) { culled++; continue; }
+                if (c.Cut is { } cut && !source.Selected && !source.Ground && cut.Hides(instance.Bounds)) { culled++; continue; }
                 uint lod = c.AutomaticLod ? MeshLodPolicy.Choose(masks!, instance.Bounds.ProjectedDiameter(c.Frame, c.Height), source.Selected, instance.Lod) : masks![0];
                 instance.Lod = lod; instance.DrawLod = lod; any = true;
                 if (c.DetailRange2 > 0)

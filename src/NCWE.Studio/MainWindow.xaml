@@ -205,6 +205,8 @@
                 <MenuBarItem Title="World">
                     <ToggleMenuFlyoutItem x:Name="DistantMenu" Text="Distant city (proxies)" IsChecked="True" Click="OnDistantMenu"><ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE825;" /></ToggleMenuFlyoutItem.Icon></ToggleMenuFlyoutItem>
                     <ToggleMenuFlyoutItem x:Name="EditLodsMenu" Text="Edit distant LODs" Click="OnEditLods" />
+                    <!-- One storey seen from above (StudioSession.Construction). -->
+                    <MenuFlyoutItem Text="Construction view (on / off)" Click="OnConstructionView" KeyboardAcceleratorTextOverride="B"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE80F;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
                     <!-- Nothing drawn beyond a distance, for slower machines (MainWindow.DrawDistance). -->
                     <MenuFlyoutSubItem Text="Draw distance"
                                        ToolTipService.ToolTip="Nothing further than this from the camera is drawn, to lighten the view on slower machines; with the sky on, what nears the limit fades into it. It does not change what is loaded: the view presets of the toolbar and Loading, below, decide that.">
@@ -699,6 +701,20 @@
                             <TextBlock x:Name="ActiveFolderText" Grid.Column="1" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             <Button Grid.Column="2" Style="{StaticResource PaneIconButtonStyle}" Width="22" Height="22" FontSize="10" Content="&#xE711;" Click="OnClearActiveFolder"
                                     ToolTipService.ToolTip="New objects go to the root again" />
+                        </Grid>
+                        <Grid x:Name="ConstructionBar" ColumnSpacing="4" Visibility="Collapsed" Padding="8,3,2,3" Background="#335AB4E8" CornerRadius="3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ConstructionText" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <Button Grid.Column="1" Style="{StaticResource PaneIconButtonStyle}" Width="22" Height="22" FontSize="10" Content="&#xE70E;" Click="OnStoreyUp" ToolTipService.ToolTip="The storey above (Page Up)" />
+                            <Button Grid.Column="2" Style="{StaticResource PaneIconButtonStyle}" Width="22" Height="22" FontSize="10" Content="&#xE70D;" Click="OnStoreyDown" ToolTipService.ToolTip="The storey below (Page Down)" />
+                            <Button Grid.Column="3" Style="{StaticResource PaneIconButtonStyle}" Width="22" Height="22" FontSize="10" Content="&#xE7B3;" Click="OnFrontWalls" ToolTipService.ToolTip="Hide or show the walls in front" />
+                            <Button Grid.Column="4" Style="{StaticResource PaneIconButtonStyle}" Width="22" Height="22" FontSize="10" Content="&#xE711;" Click="OnConstructionView" ToolTipService.ToolTip="Leave the construction view" />
                         </Grid>
                         <Grid x:Name="IsolationBar" ColumnSpacing="6" Visibility="Collapsed" Padding="8,3,2,3" Background="#33E8934A" CornerRadius="3">
                             <Grid.ColumnDefinitions>

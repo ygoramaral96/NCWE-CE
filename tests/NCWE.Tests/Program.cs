@@ -222,6 +222,40 @@ catch (InvalidDataException) { Check(true, "negative sky scale refused"); }
     Check(RoomPlan.Join(near, side.At, 30, -3, 3) is { } joined && Vector3.Distance(joined, first.Corner + first.U * 3) < .001f && RoomPlan.Join(near + first.U * 3, side.At, 30, -3, 3) is null, "the next room starts at the corner of the last");
 }
 
+// The construction view (ConstructionCut): one storey, without the walls in front.
+{
+    // A module 3 m long, 0.2 thick, 4 high, in view axes, turned about the upright.
+    var module = new Bounds3(new(-1.5f, 0, -.1f), new(1.5f, 4, .1f));
+    Matrix4x4 At(float x, float y, float z, float turn = 0) => Matrix4x4.CreateRotationY(turn * MathF.PI / 180) * Matrix4x4.CreateTranslation(x, y, z);
+    ConstructionCut.Wall Wall(string id, Matrix4x4 at) => ConstructionCut.AsWall(id, module, at)!.Value;
+    bool Bounded(ConstructionCut cut, Bounds3 b, Matrix4x4 at) => cut.Hides(InstanceBounds.From(b, at));
+    Check(ConstructionCut.AsWall("s", new(new(-1, 0, -.4f), new(1, .9f, .4f)), At(0, 0, 0)) is null && ConstructionCut.AsWall("f", new(new(-1.5f, -.2f, -1.5f), new(1.5f, 0, 1.5f)), At(0, 0, 0)) is null, "furniture and floors are no walls");
+    Check(ConstructionCut.AsWall("l", new(new(-1.5f, -.1f, 0), new(1.5f, .1f, 4)), Matrix4x4.CreateRotationX(-MathF.PI / 2)) is { } raised && MathF.Abs(raised.High - raised.Low - 4) < .01f, "a wall made lying down is a wall once raised");
+    foreach (float turn in new[] { 0f, 45, 100 })
+    {
+        // A room 3 x 3 on the ground and one on it, all turned about the middle.
+        var spin = Matrix4x4.CreateRotationY(turn * MathF.PI / 180);
+        (string Id, Matrix4x4 At)[] sides = [("near", At(0, 0, 1.5f)), ("far", At(0, 0, -1.5f)), ("left", At(-1.5f, 0, 0, 90)), ("right", At(1.5f, 0, 0, 90))];
+        var walls = sides.Select(s => Wall(s.Id, s.At * spin)).Concat(sides.Select(s => Wall(s.Id + "2", s.At * spin * Matrix4x4.CreateTranslation(0, 4.2f, 0)))).ToArray();
+        var storeys = ConstructionCut.Storeys(walls);
+        Check(storeys.Count == 2 && MathF.Abs(storeys[1] - 4.2f) < .01f && MathF.Abs(ConstructionCut.TopOf(0, storeys, walls) - 4.2f) < .01f && MathF.Abs(ConstructionCut.TopOf(4.2f, storeys, walls) - 8.2f) < .01f, $"two storeys ({turn})");
+        ConstructionCut From(Vector3 eye) => new(default, 40, 0, 4.2f, ConstructionCut.InFront(walls, Vector3.Transform(eye, spin), default, 0, 40));
+        string Gone(Vector3 eye) => string.Join(' ', From(eye).Hidden.Select(w => w.Id));
+        Check(Gone(new(0, 9, 9)) == "near" && Gone(new(9, 9, 9)) == "near right" && Gone(new(0, 1.7f, 9)) == "", $"the walls in front go ({turn})");
+        var cut = From(new(0, 9, 9));
+        Check(sides.All(s => Bounded(cut, module, s.At * spin) == (s.Id == "near")) && sides.All(s => Bounded(cut, module, s.At * spin * Matrix4x4.CreateTranslation(0, 4.2f, 0))), $"one storey's walls stay ({turn})");
+        // A door and a picture go with their wall; the floor, the sofa against it and another wall's picture stay.
+        Check(Bounded(cut, new(new(-.5f, 0, -.12f), new(.5f, 2.6f, .12f)), At(.4f, 0, 1.5f) * spin) && Bounded(cut, new(new(-.4f, -.3f, -.02f), new(.4f, .3f, .02f)), At(0, 1.6f, 1.37f) * spin), $"what is in or on the wall goes with it ({turn})");
+        Check(!Bounded(cut, new(new(-.5f, -.2f, -.5f), new(.5f, 0, .5f)), At(0, 0, 1) * spin) && !Bounded(cut, new(new(-1, 0, -.4f), new(1, .9f, .4f)), At(0, 0, .95f) * spin) && !Bounded(cut, new(new(-.4f, -.3f, -.02f), new(.4f, .3f, .02f)), At(0, 1.6f, -1.37f) * spin), $"the floor and the furniture stay ({turn})");
+        Check(Bounded(cut, new(new(-1.5f, 0, -1.5f), new(1.5f, .1f, 1.5f)), At(0, 3.9f, 0) * spin) && !Bounded(cut, module, At(60, 4.2f, 0)), $"the ceiling goes, what is far stays ({turn})");
+    }
+    var over = new ConstructionCut(default, 10, 0, 4, []);
+    Check(over.Gone(new(new(0, 9, 0), -Vector3.UnitY)) is { From: 0, To: 5 } && over.Gone(new(new(0, 2, 0), -Vector3.UnitY)) is null && over.Gone(new(new(30, 9, 0), -Vector3.UnitY)) is null, "the part of a ray that is cut away");
+    // A roof at 6 m and a floor at 0: the cursor meets the floor; outside the cut, the roof.
+    float? Roofed(Ray3 r) => r.Origin.Y > 6 ? r.Origin.Y - 6 : r.Origin.Y > 0 ? r.Origin.Y : null;
+    Check(over.Through(new(new(0, 4, 0), -Vector3.UnitY), new(0, 5, 0), r => Roofed(r with { Origin = r.Origin + new Vector3(0, 5, 0) })) is { } low && MathF.Abs(low - 9) < .001f && over.Through(new(new(30, 9, 0), -Vector3.UnitY), default, Roofed) == 3, "the cursor goes through a roof that is cut away");
+}
+
 // A wall's collision opens with it (OpeningCollision).
 {
     var wall = new AuthoredPlacement(EditorDocument.NewObjectId(), "wall", new(1, "wall.mesh"), new(new(5, 6, 7), new EulerAngles(40, 0, 0).ToQuaternion(), Vector3.One));

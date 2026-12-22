@@ -16,11 +16,12 @@ internal sealed partial class StudioSession
 
     // Nearest loaded geometry along a game-space ray (only what is streamed around the camera).
     // frontOnly: as the view draws faces (what a pixel shows); otherwise a ray hits a one-sided part from either side.
-    public (float Distance, string Id)? RaycastGame(Vector3 origin, Vector3 direction, float maximum, IReadOnlySet<string>? ignore = null, bool frontOnly = false)
+    // seen: through what the construction view leaves out.
+    public (float Distance, string Id)? RaycastGame(Vector3 origin, Vector3 direction, float maximum, IReadOnlySet<string>? ignore = null, bool frontOnly = false, bool seen = false)
     {
         if (!float.IsFinite(direction.LengthSquared()) || direction.LengthSquared() < 1e-12f) throw new InvalidDataException("A ray needs a direction.");
         var ray = new Ray3(Coordinates.GameToView(origin), Coordinates.GameToView(Vector3.Normalize(direction)));
-        return Grid.RaycastHit(ray, maximum, ignoreIds: ignore, frontOnly: frontOnly);
+        return Grid.RaycastHit(ray, maximum, ignoreIds: ignore, frontOnly: frontOnly, cut: seen ? _cut : null);
     }
 
     // Height of the first surface below a game-space point (probing from `above` metres over it).

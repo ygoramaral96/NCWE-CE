@@ -48,6 +48,17 @@ internal sealed partial class Automation
                 bool idle = await WaitIdle(v, Int(c, "timeout_ms", 20000));
                 return new { ok = true, idle, streaming = Streaming(s, v) };
             }
+            case "api.construction":
+            {
+                // on: a storey (floor_z, or the one the view is centred on); storey: steps up or down.
+                if (c.TryGetProperty("on", out var on)) { if (!on.GetBoolean()) s.ExitConstruction(); else if (!s.Constructing || c.TryGetProperty("floor_z", out _)) s.EnterConstruction(OptFloat(c, "floor_z")); }
+                else if (c.TryGetProperty("floor_z", out _)) s.EnterConstruction(OptFloat(c, "floor_z"));
+                if (c.TryGetProperty("hide_front_walls", out var fronts) && fronts.GetBoolean() != s.Settings.CutFrontWalls) s.ToggleFrontWalls();
+                for (int by = Int(c, "storey", 0); by != 0 && s.Constructing; by -= Math.Sign(by)) s.StepStorey(Math.Sign(by));
+                if (OptFloat(c, "cut_lift") is { } lift) s.LiftCut(lift);
+                await Task.Delay(150);
+                return new { ok = true, on = s.Constructing, floor_z = s.Storey?.Level, cut_z = s.Storey?.Top, hide_front_walls = s.Settings.CutFrontWalls, hidden_walls = s.CutWalls.Select(w => w.Id).Distinct().ToArray(), status = s.Status };
+            }
             case "api.screenshot": return await Screenshot(s, v, c);
             case "api.pick":
             {
@@ -992,7 +1003,7 @@ internal sealed partial class Automation
         for (int i = 0; i < 16; i++)
         {
             // What the pixel shows: with faces as the game draws them, not the culled back of a one-sided part.
-            if (s.RaycastGame(origin, direction, 2000, through, s.PickFronts) is not { } hit) return null;
+            if (s.RaycastGame(origin, direction, 2000, through, s.PickFronts, seen: true) is not { } hit) return null;
             var proxy = s.Document.TryGetObject(hit.Id)?.Original is { NearHideDistance: > 0 } original ? original : null;
             if (proxy is null || hit.Distance > proxy.NearHideDistance) return (hit.Id, origin + Vector3.Normalize(direction) * hit.Distance);
             through.Add(hit.Id);

@@ -647,7 +647,7 @@ public sealed partial class D3DRenderer
     // --- Shaders -----------------------------------------------------------------------------------------
     private const string MaterialShader = """
     cbuffer Frame : register(b0) { row_major float4x4 VP; float4 Eye; float4 Origin; };
-    cbuffer Lighting : register(b1) { row_major float4x4 InverseVP; float4 EyeFog; float4 Sun; float4 Horizon; float4 Zenith; float4 Ground; float4 LightInfo; };
+    cbuffer Lighting : register(b1) { row_major float4x4 InverseVP; float4 EyeFog; float4 Sun; float4 Horizon; float4 Zenith; float4 Ground; float4 LightInfo; float4 StoreyCut; };
     cbuffer Part : register(b2) { float4 PartColor; };
     struct Layer { float4 color; float4 tile; float4 rough; float4 metal; uint4 flags; };
     // Aux: multilayered, the global normal's UV scale and bias; others, the screen (atlas columns,

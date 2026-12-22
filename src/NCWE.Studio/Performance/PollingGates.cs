@@ -199,7 +199,7 @@ internal static class PollingGates
 		"SelectedId", "SelectedRoadId", "SelectedLane", "SelectedLanePoint", "SelectedElevatorId", "SelectedElevatorFloor",
 		"MeshSelectMode", "MeshSelected", "MeshHover", "_occluderVersion", "_navVersion", "_cookedVersion", "_fillVersion",
 		"_xrayVersion", "_publishedRevision", "_drawableVersion", "_assetsVersion", "_elevatorGhost", "_meshCut",
-		"_meshEditPreview", "_buildGhost", "_draw", "_draw.Plan", "_ghostStretch", "_roadGhost", "_lanePreview", "_drag", "_drawPoints.Count", "_puppetPose",
+		"_meshEditPreview", "_buildGhost", "_draw", "_draw.Plan", "_cut", "_ghostStretch", "_roadGhost", "_lanePreview", "_drag", "_drawPoints.Count", "_puppetPose",
 		"_puppetTransform", "Camera.Eye", "Camera.Forward",
 	};
 

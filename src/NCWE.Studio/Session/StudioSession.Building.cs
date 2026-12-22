@@ -165,6 +165,7 @@ internal sealed partial class StudioSession
         var surface = SurfaceUnder(pixel, viewport, NotBuilding);
         // Across an edge the surface has no normal: the last one stands.
         var point = surface?.Point ?? PlacementPoint(pixel, viewport); var normal = _buildNormal = surface?.Normal ?? _buildNormal;
+        if (OnStorey(point, pixel, viewport) is var level && level != point) { point = level; normal = _buildNormal = Vector3.UnitZ; }
         var on = PlaceFit.On(normal, box.Size);
         PlacementTransform at; string beside = "";
         bool furniture = _armedMesh is { } own && !own.Path.Contains(@"\architecture\", StringComparison.OrdinalIgnoreCase);
@@ -256,7 +257,7 @@ internal sealed partial class StudioSession
         float first = float.PositiveInfinity;
         for (int i = 0; i < 10; i++)
         {
-            var hit = Grid.RaycastHit(ray, reach, ignoreIds: ignore, frontOnly: PickFronts);
+            var hit = Grid.RaycastHit(ray, reach, ignoreIds: ignore, frontOnly: PickFronts, cut: _cut);
             if (own is { } o && (hit is null || o.Distance <= hit.Value.Distance))
                 return o.Distance <= first + BeforeWall && Upright(o.Normal) is { } n ? (current!, Coordinates.ViewToGame(ray.Origin + ray.Direction * o.Distance), n) : null;
             if (hit is not { } h || h.Distance > first + BeforeWall) return null;
