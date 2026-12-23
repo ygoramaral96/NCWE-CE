@@ -667,7 +667,7 @@ public sealed class RoomSurvey
 
         // Up there a kit wall may end in a hollow beside its post, and the corner reads as a few short sides. When none of
         // them stands in the room (a pillar would) and the walls go on to a square corner lower down, it is where they meet.
-        const float hollow = .5f, reach = 1.2f;
+        const float hollow = .5f, reach = 1.2f, doorway = 2;
         for (int i = 0; i < lines.Count; i++)
         {
             var wall = lines[i]; int count = 1; if (wall.To - wall.From < many) continue;
@@ -678,7 +678,9 @@ public sealed class RoomSurvey
             // How far out of the room a point is, by the wall it is farther out of.
             float Out(Vector2 p) => MathF.Max(Vector2.Dot(p - wall.At, Outward(wall.Along)), Vector2.Dot(p - then.At, Outward(then.Along)));
             Vector2[] between = [End(wall), .. Enumerable.Range(1, count - 1).Select(k => lines[Next(i, k)]).SelectMany(l => new[] { Start(l), End(l) }), Start(then)];
-            if (between.Any(p => Vector2.Distance(p, met) > reach || Out(p) is < -relief or > hollow)) continue;
+            // The frame of a door by the corner wavers on the wall's own line, as far as the door is wide.
+            bool Along(Vector2 p) => MathF.Abs(Vector2.Dot(p - wall.At, Outward(wall.Along))) <= relief || MathF.Abs(Vector2.Dot(p - then.At, Outward(then.Along))) <= relief;
+            if (between.Any(p => Vector2.Distance(p, met) > (Along(p) ? doorway : reach) || Out(p) is < -relief or > hollow)) continue;
             if (!faced(End(wall), met, Outward(wall.Along)) || !faced(met, Start(then), Outward(then.Along))) continue;
             lines[i] = wall with { To = Vector2.Dot(met - wall.At, wall.Along) }; lines[Next(i, count)] = then with { From = Vector2.Dot(met - then.At, then.Along) };
             foreach (int g in Enumerable.Range(1, count - 1).Select(k => Next(i, k)).OrderDescending().ToArray()) { lines.RemoveAt(g); if (g < i) i--; }
