@@ -20,8 +20,9 @@ deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no
 - **MCP, `structure`:** ações `split` (`line`, ou `from` e `to`) e `join`; devolve `along`, `left_behind`, `kept_look`, `splits` e `dividers`.
 - **Compatibilidade:** projeto sem linha de separação é salvo igual a antes. Um Studio mais antigo abre o projeto, mas apaga as linhas ao salvar.
 - **Tampa de sol marcada à mão** também vai com o cômodo, como a caixa invisível de sombra.
-- **Provado:** 739 testes, 171 deles novos (os cinco casos, com a sala em três direções; antes do conserto os cinco falhavam), e o Studio compila. **Não
-  provado:** nada disto foi usado ainda no Studio aberto (barra, linhas de separação, peças carregadas dos kits), nem dentro do jogo.
+- **Provado:** 947 testes, 171 deles novos daqui (os cinco casos, com a sala em três direções; antes do conserto os cinco falhavam). No Studio
+  aberto, 52 conferências pelo canal de automação: mover, girar, duplicar, apagar, altura, acabamento, separar e juntar, com sonda, zona, tampa
+  de sol e colisão solta acompanhando. **Não provado:** os botões da barra com o mouse, parede empilhada com peças dos kits, e nada no jogo.
 
 ## 2026-12-23 — Luz da sala: o Studio lê a sala, avisa, cria as sondas e a zona de interior e cuida da luz indireta
 
