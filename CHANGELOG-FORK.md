@@ -4,6 +4,26 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-23 — Consertos do cômodo: mover, acabamento, altura, parede empilhada e corredor em L
+
+- **Corrigido, mover o cômodo:** as colisões soltas (que não seguem peça nenhuma) no lugar das paredes e do piso vão junto; antes ficava uma
+  parede invisível onde o cômodo estava. A porta em parede grossa e a tampa de sol por cima do teto também vão, mesmo a tampa escondida. Vale
+  para girar, duplicar e apagar. O que não vai (é do vizinho, está travado, escondido, ou passa do cômodo) aparece na barra de estado.
+- **Corrigido, trocar o acabamento:** a peça de parede que já vem com porta ou janela na malha não é mais trocada por uma parede lisa. Ela só muda
+  se o acabamento novo tiver a mesma peça com o vão no mesmo lugar; senão fica como está, e o Studio avisa quais ficaram.
+- **Corrigido, mudar a altura:** pilares e colisões soltas acompanham o teto novo. A peça com porta na malha não é mais achatada nem esticada:
+  para baixar, é cortada em cima; para subir, ganha uma peça lisa por cima. Se o vão não couber na altura pedida, nada muda e o Studio diz por quê.
+- **Novo, parede empilhada:** peitoril, janela e a peça de cima contam como uma parede só, do piso ao teto: fecham o cômodo, são selecionados e
+  puxados juntos, e a altura muda só o que chega ao teto. Uma viga sobre passagem livre continua não fechando o cômodo.
+- **Novo, separar corredores:** botão "Separar" na barra do cômodo. Mostra linhas nas quinas internas; clicar numa delas divide o cômodo em dois, e o
+  mesmo botão junta de novo. A linha fica gravada no projeto, mas é só do editor: nada é construído nem exportado.
+- **MCP, `structure`:** ações `split` (`line`, ou `from` e `to`) e `join`; devolve `along`, `left_behind`, `kept_look`, `splits` e `dividers`.
+- **Compatibilidade:** projeto sem linha de separação é salvo igual a antes. Um Studio mais antigo abre o projeto, mas apaga as linhas ao salvar.
+- **Tampa de sol marcada à mão** também vai com o cômodo, como a caixa invisível de sombra.
+- **Provado:** 947 testes, 171 deles novos daqui (os cinco casos, com a sala em três direções; antes do conserto os cinco falhavam). No Studio
+  aberto, 52 conferências pelo canal de automação: mover, girar, duplicar, apagar, altura, acabamento, separar e juntar, com sonda, zona, tampa
+  de sol e colisão solta acompanhando. **Não provado:** os botões da barra com o mouse, parede empilhada com peças dos kits, e nada no jogo.
+
 ## 2026-12-23 — Luz da sala: o Studio lê a sala, avisa, cria as sondas e a zona de interior e cuida da luz indireta
 
 A ferramenta de construção passa a cuidar da luz da sala: lê, avisa, cria e mantém o conjunto quando a parede muda.
@@ -55,6 +75,7 @@ A ferramenta de construção passa a cuidar da luz da sala: lê, avisa, cria e m
   diferença. No Studio, com uma sala de kit: ler, abrir janela e porta, criar sonda e zona, trocar o tipo, puxar a parede, desfazer e refazer, ajuste à mão,
   desligar o acompanhamento, luz indireta (avisar, completar, copiar, contorno), salvar e exportar. E com um mapa grande: ler todas as salas, refazer a
   sonda e a zona de uma e desfazer, completar a luz indireta de um corredor, ver só as tampas e exportar com elas. Falta testar no jogo.
+
 
 ## 2026-12-22 — Como cada porta abre, desenhado na cena
 
