@@ -99,6 +99,8 @@ public static class WorldResourceWriter
                     node = ElementNodes.Create(element, entry.Template, entry.DoorTemplate);
                     float reach = element.Properties.Kind is ElementKind.Light or ElementKind.Sound ? element.Properties.Radius : 2 * MathF.Max(t.Scale.X, MathF.Max(t.Scale.Y, t.Scale.Z));
                     gameBounds = new(t.Position - new Vector3(reach), t.Position + new Vector3(reach));
+                    // Its light covers a whole place: loaded by its real size.
+                    if (element.Properties.Indirect is { } indirect) gameBounds = Bounds3.From(indirect.Points.Select(p => Vector3.Transform(p, t.GameMatrix)));
                 }
                 else
                 {

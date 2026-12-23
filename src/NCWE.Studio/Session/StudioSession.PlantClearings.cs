@@ -12,8 +12,8 @@ internal sealed partial class StudioSession
     public static readonly Vector4 PlantClearingColor = new(.62f, .86f, .32f, 1);
 
     public IEnumerable<AuthoredElement> PlantClearingZones { get { _ = ElementList; return _plantClearingList; } }
-    // Every box of the Interiors layer: interior zones and plant clearings.
-    private IEnumerable<AuthoredElement> InteriorBoxes { get { _ = ElementList; return _interiorList.Concat(_plantClearingList); } }
+    // Every box of the Interiors layer: interior zones, plant clearings and indirect light volumes.
+    private IEnumerable<AuthoredElement> InteriorBoxes { get { _ = ElementList; return _interiorList.Concat(_plantClearingList).Concat(_indirectList); } }
 
     // Read by BuildSector (on the sector workers): replaced whole, never changed in place.
     private PlantClearings.Box[] _plantClearingBoxes = [];

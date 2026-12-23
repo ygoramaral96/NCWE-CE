@@ -30,7 +30,10 @@ public sealed record OutlinerEntry
     // Hidden in the editor's view / locked against clicks and edits (exports ignore both).
     public bool Hidden { get; init; }
     public bool Locked { get; init; }
-    public bool IsEmpty => Folder is null && Color is null && Label is null && Order == 0 && !Hidden && !Locked;
+    // A sun cap: a mesh that only keeps the sun out of a room. It stays hidden when everything is shown again, and has a
+    // switch of its own; it is exported like any other.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] public bool SunCap { get; init; }
+    public bool IsEmpty => Folder is null && Color is null && Label is null && Order == 0 && !Hidden && !Locked && !SunCap;
 }
 
 public sealed partial record ProjectOutliner(ImmutableDictionary<string, OutlinerFolder> Folders, ImmutableDictionary<string, OutlinerEntry> Entries)
@@ -142,14 +145,17 @@ public sealed partial record ProjectOutliner(ImmutableDictionary<string, Outline
         return result;
     }
 
-    // Every hidden (or locked) flag cleared, on objects and folders.
+    // Marked, they are hidden; unmarked, they show again.
+    public ProjectOutliner SetSunCaps(IEnumerable<string> objects, bool on) => Update(objects, e => e with { SunCap = on, Hidden = on });
+
+    // Every hidden (or locked) flag cleared, on objects and folders. Sun caps stay hidden.
     public ProjectOutliner Revealed(bool hidden, bool locked)
     {
         var result = this;
         foreach (var f in Folders.Values.Where(f => (hidden && f.Hidden) || (locked && f.Locked)).ToArray())
             result = result.WithFolder(f.Id, x => x with { Hidden = !hidden && x.Hidden, Locked = !locked && x.Locked });
-        var flagged = Entries.Where(e => (hidden && e.Value.Hidden) || (locked && e.Value.Locked)).Select(e => e.Key).ToArray();
-        return result.Update(flagged, e => e with { Hidden = !hidden && e.Hidden, Locked = !locked && e.Locked });
+        var flagged = Entries.Where(e => (hidden && e.Value.Hidden && !e.Value.SunCap) || (locked && e.Value.Locked)).Select(e => e.Key).ToArray();
+        return result.Update(flagged, e => e with { Hidden = (!hidden || e.SunCap) && e.Hidden, Locked = !locked && e.Locked });
     }
 
     // Objects hidden (or locked) by their own flag or by a folder above them.

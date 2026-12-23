@@ -9,6 +9,8 @@ namespace NCWE.Studio.Session;
 internal sealed partial class StudioSession
 {
     private (ProjectOutliner Source, IReadOnlySet<string> Hidden, IReadOnlySet<string> Locked)? _flags;
+    private (ProjectOutliner Source, string[] Ids)? _sunCaps;
+    private bool _showSunCaps;
     private HashSet<string>? _isolated;
 
     // Objects hidden by their own flag or a hidden folder.
@@ -23,10 +25,65 @@ internal sealed partial class StudioSession
     {
         var outliner = Outliner;
         if (_flags is { } cached && ReferenceEquals(cached.Source, outliner)) return cached;
-        var flags = (outliner, outliner.Flagged(locked: false), outliner.Flagged(locked: true));
+        var hidden = outliner.Flagged(locked: false);
+        if (_showSunCaps && SunCaps.Count > 0) hidden = hidden.Except(SunCaps).ToHashSet(StringComparer.Ordinal);
+        var flags = (outliner, hidden, outliner.Flagged(locked: true));
         _flags = flags;
         return flags;
     }
+
+    // The meshes marked to keep the sun out of a room (OutlinerEntry.SunCap): hidden, until they alone are asked for.
+    public IReadOnlyList<string> SunCaps
+    {
+        get
+        {
+            var outliner = Outliner;
+            if (_sunCaps is not { } cached || !ReferenceEquals(cached.Source, outliner))
+                _sunCaps = cached = (outliner, [.. outliner.Entries.Where(e => e.Value.SunCap).Select(e => e.Key)]);
+            return cached.Ids;
+        }
+    }
+
+    // Shows them with everything else as it is: what was hidden for another reason stays hidden. Not saved.
+    public bool ShowSunCaps
+    {
+        get => _showSunCaps;
+        set
+        {
+            if (_showSunCaps == value) return;
+            _showSunCaps = value; _flags = null; VisibilityVersion++; _sceneDirty = true;
+            if (!value && _selection.Any(HiddenIds.Contains)) SelectMany(_selection.Where(id => !HiddenIds.Contains(id)).ToArray(), recordHistory: false);
+        }
+    }
+
+    // Marked, a mesh of the project is hidden; unmarked, it shows again.
+    public bool SetSunCaps(IEnumerable<string> ids, bool on)
+    {
+        var meshes = ids.Where(id => Document.Project.Changes.Added.ContainsKey(id) && Outliner.EntryOf(id).SunCap != on).Distinct().ToArray();
+        if (meshes.Length == 0) { Status = on ? Loc.T("Select meshes of the project that are not sun caps yet.") : Loc.T("None of these is a sun cap."); return false; }
+        if (!EditVisibility(o => o.SetSunCaps(meshes, on), on ? Loc.T("Mark as sun cap") : Loc.T("No longer a sun cap"))) return false;
+        if (_selection.Any(HiddenIds.Contains)) SelectMany(_selection.Where(id => !HiddenIds.Contains(id)).ToArray(), recordHistory: false);
+        Status = on ? Loc.F("{0} sun cap(s) marked and hidden; they are exported as before.", meshes.Length) : Loc.F("{0} mesh(es) no longer sun caps.", meshes.Length);
+        return true;
+    }
+
+    // The game's invisible boxes that only cast a shadow, not marked yet: nothing else is told by its mesh alone.
+    public string[] LikelySunCaps() => [.. Document.Project.Changes.Added.Values.Where(a => !Outliner.EntryOf(a.Id).SunCap && a.Mesh.Path[(a.Mesh.Path.LastIndexOf('\\') + 1)..] is var name
+        && name.Contains("invisible", StringComparison.OrdinalIgnoreCase) && name.Contains("shadow", StringComparison.OrdinalIgnoreCase)).Select(a => a.Id)];
+
+    // Their boxes, since an invisible mesh shows nothing of itself.
+    private void BuildSunCapOverlay()
+    {
+        if (!_showSunCaps) return;
+        var eye = Coordinates.ViewToGame(Camera.Eye);
+        foreach (string id in SunCaps)
+        {
+            if (!IsShown(id) || _selectionSet.Contains(id) || !Document.Project.Changes.Added.TryGetValue(id, out var item) || System.Numerics.Vector3.DistanceSquared(item.Transform.Position, eye) > InteriorRange * InteriorRange
+                || !_assets.TryGetValue(MeshKeyFor(id, item.Mesh), out var mesh)) continue;
+            NCWE.Render.D3DRenderer.AddBox(_renderer.OverlayLines, mesh.Bounds, item.Transform.ViewMatrix, SunCapColor);
+        }
+    }
+    private static readonly System.Numerics.Vector4 SunCapColor = new(1, .62f, .18f, 1);
 
     public bool IsShown(string id) => !HiddenIds.Contains(id) && (_isolated is null || _isolated.Contains(id));
     public bool IsLocked(string id) => LockedIds.Contains(id) || RemoteLockOwner?.Invoke(id) is not null;
@@ -87,12 +144,12 @@ internal sealed partial class StudioSession
     // Alt+H: every hidden object and folder shows again.
     public void RevealAll()
     {
-        int count = HiddenIds.Count + Outliner.Folders.Values.Count(f => f.Hidden);
+        int count = HiddenIds.Count(id => !Outliner.EntryOf(id).SunCap) + Outliner.Folders.Values.Count(f => f.Hidden);
         if (count == 0 && _isolated is null && !Constructing) { Status = Loc.T("Nothing is hidden."); return; }
         if (count != 0) EditVisibility(o => o.Revealed(hidden: true, locked: false), Loc.T("Show everything"));
         if (_isolated is not null) ExitIsolation();
         ExitConstruction();
-        Status = Loc.T("Everything is shown again.");
+        Status = SunCaps.Count > 0 && !_showSunCaps ? Loc.F("Everything is shown again, but the {0} sun cap(s): the Interiors layer shows them.", SunCaps.Count) : Loc.T("Everything is shown again.");
     }
 
     // Shift+H: only the selection is drawn (the rest of the world too is hidden) until Shift+H again.

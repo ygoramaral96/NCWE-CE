@@ -300,6 +300,7 @@ internal sealed partial class ViewportController : IDisposable
             Renderer.UploadWorldStep(12L * 1024 * 1024, 4); UploadMilliseconds = Stage(); FrameProfile.Record("upload", UploadMilliseconds);
             Renderer.ResizeScene(_pixelWidth, _pixelHeight);
             Session.UpdatePreviewLights();
+            Session.FollowRooms();
             Session.UpdateEffects(dt, now); FrameProfile.Record("effects", Stage());
             Renderer.BeginGpuFrame();
             Renderer.RenderScene(Session.Camera, 1, []);

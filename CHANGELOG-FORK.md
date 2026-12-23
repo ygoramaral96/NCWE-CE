@@ -4,6 +4,58 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-23 — Luz da sala: o Studio lê a sala, avisa, cria as sondas e a zona de interior e cuida da luz indireta
+
+A ferramenta de construção passa a cuidar da luz da sala: lê, avisa, cria e mantém o conjunto quando a parede muda.
+
+- **Qualquer sala, feita do que for:** paredes de kit, pisos em pé, parede curva, peças soltas e as paredes do próprio jogo. A leitura é pela forma das
+  malhas, não pelo nome da peça. Camada Interiores > "Luz da sala" > "Ler a sala em frente à vista".
+- **O que não conta como parede:** o que pende encostado nela (duto, viga, braço de máquina) ou atravessa a sala por cima não a corta, e parede com pilares e reentrâncias rasas
+  vale como um lado só. Parede curva continua curva.
+- **O que ela diz:** contorno, área, altura, espessura de cada parede (também a oca, com o vazio de até 1 m entre as duas faces), o que há do outro lado
+  (outra sala ou a rua) e as aberturas: janela, porta e passagem aberta. O desenho mostra a face da parede, o meio dela e cada abertura; janela que vê o
+  céu fica amarela.
+- **Vidro pelo material:** janela feita de malha de fachada, ou numa malha só com a parede, conta como janela. Persiana e cortina não a tapam.
+- **Tipo da sala:** com janela, sem janela ou corredor, pelas aberturas. Sala estreita e comprida com duas passagens é corredor, mesmo com janela, e
+  continua através dos arcos largos e altos. A troca manual fica guardada no projeto (um desfazer). Projeto sem escolha manual sai igual ao de antes.
+- **Avisos da luz da sala**, no painel, na vista (em vermelho) e em Arquivo > Verificar o projeto:
+  - sala sem sonda própria;
+  - parede fora da parte cheia das sondas (a caixa vezes a borda), que pode ficar clara numa sala escura;
+  - duas sondas da mesma sala que não se encontram;
+  - sonda que entra na sala atrás da parede;
+  - luzes do jogo sem sombra que entram na sala pelas paredes, pelo piso ou pelo teto, num aviso só, das que mais clareiam a sala para as que menos
+    (estimativa do Studio, boa para comparar uma com a outra). Nenhuma luz do jogo é mudada ou apagada.
+- **Sondas da sala com um clique:** "Criar as sondas da sala" põe as caixas que cobrem as paredes inteiras e terminam no meio delas, sem entrar no vizinho.
+  Sala simples leva uma; em L, duas que se sobrepõem; parede curva, caixas giradas. Janela para a rua leva a caixa até o vidro. A borda (`edge_scale`) é
+  0,98, ou 1 onde 0,98 deixaria a parede na faixa que some; na altura, 1. Sala que já tem sonda não é mexida sozinha: o botão vira "Refazer". Um só desfazer.
+- **O que as sondas guardam:** céu puro (padrão: força do céu 0,4 com janela, 0,3 em corredor, 0 sem janela), a captura da sonda do jogo mais próxima, ou
+  valores seus. Trocar a escolha ou o tipo da sala atualiza as sondas criadas aqui.
+- **Zona de interior da sala:** "Criar as sondas e a zona de interior da sala" faz as duas num só desfazer; também há um botão só para a zona. Uma zona basta quando
+  ela não entra no vizinho; senão, segue as caixas das sondas. O som segue o tipo e o tamanho da sala; refazer mantém o som que a zona já tinha. Zona em volta do
+  prédio inteiro não é tocada.
+- **O conjunto acompanha as paredes:** mudar uma parede, uma porta ou o teto refaz as sondas e a zona criadas aqui, também as da sala ao lado, dentro do mesmo
+  desfazer da mudança. A sonda continua a mesma, sem girar, e a sala é achada mesmo quando a parede passa por cima do ponto em que foi lida. O que você ajustou à mão fica como está, e o painel avisa. Levar a sala inteira para outro lugar leva junto as escolhas dela. Uma caixa
+  no painel desliga isso.
+- **Volume de luz indireta do jogo (`worldGIShapeNode`):** agora dá para copiar (Ctrl+D), criar, mover, mudar e exportar, com a forma exata de cada um (metade dos
+  do jogo não é uma caixa). Antes a cópia não fazia nada e não avisava. Copiar um nó que o Studio não sabe escrever agora dá um erro claro.
+- **Avisos novos:** volume de luz indireta que acaba dentro da sala (deixa uma linha reta de claro e escuro) e volume do projeto por cima de outro (conta em
+  dobro). "Levar a luz indireta ao resto da sala" põe só o que falta, encostado no que já existe, com os mesmos valores.
+- **Tampas de sol:** peças que só barram o sol ganham marca própria (camada Interiores ▸ Tampas de sol). Ficam ocultas no Studio, mesmo depois do "mostrar tudo"
+  (Alt+H), e vão sempre no export. Um botão mostra só elas, com contorno laranja. As caixas invisíveis de sombra do jogo são achadas sozinhas; as outras se marcam
+  pela seleção. O Studio ainda não cria tampa.
+- **Sala que não fecha:** uma marca vermelha mostra onde está aberta. Passagem aberta até o teto, de até 1,8 m, separa uma sala da outra.
+- **MCP:** `room_light`, com `at` (um ponto no piso), `kind` (`auto`, `windowed`, `windowless`, `corridor`), `probes` e `zone` (`make`, `remake`), `look`, `follow` e `indirect` (`fill`); `add_elements` aceita `IndirectLight`; `organize` marca tampas (`sun_cap`, `not_sun_cap`) e `view_settings` as mostra (`sun_caps`); os avisos vêm em `findings`. `project`
+  `check` traz os de todas as salas carregadas que têm sonda do projeto.
+- **Limites:** um Studio sem esta versão que salvar o projeto perde a escolha manual e não abre projeto com volume de luz indireta. O volume de luz indireta
+  não acompanha a parede sozinho, e o Studio não mostra o efeito dele. Luz que vem dentro de
+  luminária do jogo (entidade) não é lida. Só dá para conferir sala que está carregada na vista.
+- **Provado:** testes automáticos com sala reta, em L, curva, de peças soltas, com móveis, parede oca, janela recuada, corredor com arcos e sala aberta,
+  também giradas e longe da origem; e a leitura de 16 pontos de um mapa de verdade, fora do Studio, com o mesmo tipo que o autor tinha dado a cada um.
+  As caixas calculadas para esses pontos cobriram as paredes sem entrar no vizinho. 894 volumes de luz indireta do jogo lidos, escritos e relidos sem
+  diferença. No Studio, com uma sala de kit: ler, abrir janela e porta, criar sonda e zona, trocar o tipo, puxar a parede, desfazer e refazer, ajuste à mão,
+  desligar o acompanhamento, luz indireta (avisar, completar, copiar, contorno), salvar e exportar. E com um mapa grande: ler todas as salas, refazer a
+  sonda e a zona de uma e desfazer, completar a luz indireta de um corredor, ver só as tampas e exportar com elas. Falta testar no jogo.
+
 ## 2026-12-22 — Como cada porta abre, desenhado na cena
 
 - **A porta selecionada mostra como abre, lida do arquivo dela** (a mesma animação que o jogo toca): a de correr mostra o contorno da folha aberta e
