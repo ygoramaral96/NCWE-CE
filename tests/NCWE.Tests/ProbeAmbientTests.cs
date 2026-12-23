@@ -29,6 +29,7 @@ static class ProbeAmbientTests
         static Vector3 Drawn(Vector3 d) => new Vector3(1, 1.5f, 2) * (1 + d.Y);
         static Vector3 Open(Vector3 n) => new Vector3(.5f, .6f, .8f) * (1 + .5f * n.Y);
         var sky = new ProbeSky(Drawn, Open, Vector3.UnitY, new(3));
+        ProbeColors LightIn(ProbeSurfel[] capture, ProbeSky under) => ProbeAmbient.Light(capture, Quaternion.Identity, default, under, [], null);
         ProbeColors Light(ProbeSurfel[] capture, IReadOnlyList<ProbeLamp>? lamps = null, float[]? sunlit = null, Quaternion? turn = null) =>
             ProbeAmbient.Light(capture, turn ?? Quaternion.Identity, default, sky, lamps ?? [], sunlit);
         Vector3[] Six(ProbeColors c, float scale) => [.. Enumerable.Range(0, 6).Select(a => c.Ambient(a, scale))];
@@ -45,6 +46,13 @@ static class ProbeAmbientTests
         var street = Light(Capture(Sky));
         check(faces.All(f => Near(ProbeAmbient.Toward(Six(street, 1), f), Open(f), 1e-3f)), "Probe light: nothing but sky at a scale of 1 is the open sky of the view");
         check(faces.All(f => Near(ProbeAmbient.Toward(Six(street, .5f), f), Open(f) / 2, 1e-3f)), "Probe light: half the sky scale, half the light of the street");
+
+        // The game's sky has no ground: a probe that saw nothing else lights the ceiling with the horizon.
+        Vector3 low = new(.35f, .4f, .5f), high = new(.03f, .08f, .2f);
+        var bare = Capture(Sky, 40000);
+        var drawn = LightIn(bare, new ProbeSky(d => ProbeAmbient.SkyAt(d, low, high), n => ProbeAmbient.SkyMean(n, low, high), Vector3.UnitY, default));
+        check(faces.All(f => Near(ProbeAmbient.Toward([.. drawn.Sky], f), ProbeAmbient.SkyMean(f, low, high), 2e-3f) && Near(ProbeAmbient.Toward([.. drawn.SkyMirror], f), ProbeAmbient.SkyMean(f, low, high), 2e-3f)), "Probe light: the mean of the sky about each direction");
+        check(Near(ProbeAmbient.SkyMean(-Vector3.UnitY, low, high), low) && ProbeAmbient.SkyMean(Vector3.UnitY, low, high).X < ProbeAmbient.SkyMean(Vector3.UnitX, low, high).X, "Probe light: the sky under the horizon keeps the horizon's colour");
 
         // A closed room of one colour, a light of 1 on all of it: the sum of the rounds is a / (1 - a) with an albedo of a.
         foreach (float a in new[] { .2f, .5f, .8f })
@@ -73,6 +81,16 @@ static class ProbeAmbientTests
         float[] none = new float[hall.Length], all = [.. Enumerable.Repeat(1f, hall.Length)];
         check(Six(Light(hall, sunlit: none), 0).All(c => c == default) && Six(Light(hall, sunlit: all), 0)[3].X > .1f, "Probe light: the sun counts only on the surfaces it reaches");
 
+        // What the captured surfaces reflect, besides their colour.
+        ProbeSurfel Sheen(Vector3 d, float albedo, float f0, float rough) => Wall(d, albedo) with { F0 = new(f0), Rough = rough };
+        float Gathered(float albedo, float f0, float rough) => ProbeAmbient.Toward(Six(Light(Capture(d => Sheen(d, albedo, f0, rough)), [middle]), 0), Vector3.UnitY).X;
+        float back = .06f + ProbeAmbient.Reflected(new(.04f), .5f, 1).X;
+        check(Math.Abs(ProbeAmbient.Reflected(new(1), 1, 1).X - .45f) < .002f && ProbeAmbient.Reflected(new(.04f), .5f, .05f).X > 1.5f * ProbeAmbient.Reflected(new(.04f), .5f, 1).X, "Probe light: a surface reflects more at a grazing angle");
+        check(Math.Abs(Gathered(.06f, .04f, .5f) - .06f / (1 - back)) < .003f, "Probe light: a dark room gathers the sheen of its walls with their colour");
+        check(Gathered(0, .9f, .3f) == 0 && ProbeAmbient.Toward(Six(Light(Capture(d => d.Z > .9f ? Sky(d) : Sheen(d, 0, .9f, .3f))), 1), -Vector3.UnitY).X > .05f, "Probe light: metal walls hand on the sky's light");
+        Vector3[] dull = Six(Light(Capture(d => d.Z > .9f ? Sky(d) : Wall(d, .06f))), 1), shiny = Six(Light(Capture(d => d.Z > .9f ? Sky(d) : Sheen(d, .06f, .04f, .5f))), 1);
+        check(ProbeAmbient.Toward(shiny, -Vector3.UnitY).X > 1.3f * ProbeAmbient.Toward(dull, -Vector3.UnitY).X && ProbeAmbient.Toward(shiny, Vector3.UnitY).X < 1.05f * ProbeAmbient.Toward(dull, Vector3.UnitY).X, "Probe light: over a dark floor the ceiling gets much of its light from the floor's sheen");
+
         // Lamps.
         ProbeLamp plain = new(new(0, 2, 0), 4, new(1, 1, 1), 0, -Vector3.UnitY, MathF.Cos(.3f), MathF.Cos(.5f), false, false, 511);
         float window = 1 - 1f / 16;
@@ -96,5 +114,12 @@ static class ProbeAmbientTests
         var uneven = ProbeBox.Of("u", "u", true, new(default, Quaternion.Identity, new(2)), new(.9f, .5f, 0), 1, 2, 511)!;
         check(Near(new(At([uneven], [red], new(1.5f, 0, 0)).Cover, At([uneven], [red], new(0, 1.5f, 0)).Cover, At([uneven], [red], new(0, 0, 1.5f)).Cover), new(1, .5f, .25f), 1e-3f), "Probe light: each axis fades by its own edge");
         check(Near(new(At([Box("g", new(4), ambient: 1)], [red], default, gi: .25f).Cover, At([Box("g", new(4), ambient: 0)], [red], default).Cover, At([Box("g", new(4))], [red], default, gi: 1).Cover), new(.75f, 0, 1), 1e-4f), "Probe light: the ambient mode says what the baked light keeps");
+
+        // The air between the eye and a point.
+        static (Vector3 Light, float Cover) Air(ProbeBox[] probes, Vector3[][] colors, Vector3 eye, Vector3 to) => ProbeAmbient.Air(probes, colors, Coordinates.GameToView(eye), Coordinates.GameToView(to));
+        check(Air([Box("a", new(4))], [red], new(-3, 0, 0), new(3, 1, 0)) is { Cover: > .999f, Light: { X: > .999f, Y: 0 } }, "Probe fog: inside a room the air has the light of its probe");
+        check(Air([Box("a", new(4))], [red], default, new(400, 0, 0)).Cover is > .01f and < .011f && Air([Box("a", new(4))], [red], new(0, 9, 0), new(400, 9, 0)).Cover == 0, "Probe fog: through the window the street's air keeps the sky's light");
+        check(Near(Air([Box("a", new(3), at: new(-3, 0, 0)), Box("b", new(3), at: new(3, 0, 0))], [red, green], new(-5, 0, 0), new(5, 0, 0)).Light, new(.5f, .5f, 0), .02f), "Probe fog: two rooms share the way by their lengths");
+        check(Near(Air([Box("a", new(4)), Box("b", new(4), priority: 26)], [red, green], new(-3, 0, 0), new(3, 0, 0)).Light, new(0, 1, 0), 1e-4f), "Probe fog: the higher priority replaces the one under it");
     }
 }

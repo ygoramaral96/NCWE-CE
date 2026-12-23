@@ -4,10 +4,12 @@
 // - m_reflectionProbeSH: a probe's six colours are the mean of its relit cube about each axis, weighed by the squared cosine,
 //   the sky's part included. The lighting pass weighs the six by the squared normal and mixes the probes (ProbeMix).
 // - m_reflectionProbeRelight: a texel that saw the sky takes the sky's colour times a float of the probe, a surface its albedo
-//   times its light: the sun, the probe's lamps (windowed inverse square, no shadow) and the ambient cube of a probe.
+//   times its light: the sun, the probe's lamps (windowed inverse square, no shadow) and the ambient cube of a probe; and what it
+//   reflects of that probe toward the capture point (Reflected). A dark floor gives back as much by its sheen as by its colour.
 // Taken here from the names, not read: that the float is the node's skyScale, and that the probe lighting the surfaces is the
 // probe itself, bounce after bounce (the node's neighborMode picks it in the game).
-// Not in here: the emission of the captured surfaces, the node's simple fog.
+// The reflection is the six colours along the reflected direction, where the game reads its blurred cube.
+// Not in here: the emission of the captured surfaces, the sheen of the sun and the lamps on them, the node's simple fog.
 // The sky's part is measured against the open sky of the view being drawn: a probe that saw nothing but sky, at a sky scale of 1,
 // lights a surface as the open sky does there. So a sky scale of 0.5 is half the light of the street, as in the game,
 // whatever brightness the editor draws its sky with.
@@ -19,8 +21,8 @@ namespace NCWE.Core;
 public sealed record ProbeLight(string Capture, float Sky, bool InShadow, uint LightChannels, Vector3 CaptureOffset);
 
 // A patch of a probe's capture, in the probe's frame: the way it lies, how far, how it faces, its diffuse colour, the share of it that
-// is sky and the solid angle it fills.
-public readonly record struct ProbeSurfel(Vector3 Direction, float Distance, Vector3 Normal, Vector3 Albedo, float Sky, float Solid);
+// is sky and the solid angle it fills. F0: what it reflects head on, 0 for nothing; Rough: its roughness.
+public readonly record struct ProbeSurfel(Vector3 Direction, float Distance, Vector3 Normal, Vector3 Albedo, float Sky, float Solid, Vector3 F0 = default, float Rough = 1);
 
 // A lamp as the editor's direct light draws it (view space). Source2: what is added to the squared distance. OneSided: an area
 // light that shines from its front only, by the cosine to its axis. A capsule counts as a lamp at its middle.
@@ -74,6 +76,28 @@ public static class ProbeAmbient
         return sum;
     }
 
+    // The day sky a probe sees: from the horizon's colour up to the zenith's, and the horizon's all the way down. The game draws no
+    // ground under its sky: every m_shaderSkyColor* pass holds the height at a least value (max(z, cb6[32].w)) and blends its two
+    // colours by saturate(z). A probe that saw only sky lights a ceiling from below with the horizon.
+    private const float SkyCurve = .55f;
+
+    public static Vector3 SkyAt(Vector3 direction, Vector3 horizon, Vector3 zenith) => Vector3.Lerp(horizon, zenith, MathF.Pow(Math.Clamp(direction.Y, 0, 1), SkyCurve));
+
+    // Its mean over what one of the six colours gathers (the squared cosine), n being one of the six directions.
+    public static Vector3 SkyMean(Vector3 n, Vector3 horizon, Vector3 zenith)
+    {
+        const float above = 3 / (SkyCurve + 3), beside = .75f * (1 / (SkyCurve + 1) - 1 / (SkyCurve + 3));
+        return Vector3.Lerp(horizon, zenith, n.Y > .5f ? above : n.Y < -.5f ? 0 : beside);
+    }
+
+    // How much of the ambient a surface reflects, seen at this cosine: the pass's own fit (the usual mobile one, roughness from 0.04).
+    public static Vector3 Reflected(Vector3 f0, float rough, float cosine)
+    {
+        float r = Math.Clamp(rough, .04f, 1), smooth = 1 - r;
+        float a = MathF.Min(smooth * smooth, MathF.Pow(2, -9.28f * Math.Clamp(cosine, 1e-4f, 1))) * smooth + .0425f - .0275f * r;
+        return Vector3.Clamp(f0 * (1.04f - .572f * r - 1.04f * a) + new Vector3(1.04f * a + .022f * r - .04f), Vector3.Zero, Vector3.One);
+    }
+
     // rotation: the probe's. at: its capture point (view space). sunlit: whether the sun reaches each surfel, null for none.
     public static ProbeColors Light(ReadOnlySpan<ProbeSurfel> capture, Quaternion rotation, Vector3 at, ProbeSky sky, IReadOnlyList<ProbeLamp> lamps, float[]? sunlit)
     {
@@ -81,6 +105,7 @@ public static class ProbeAmbient
         var directions = new Vector3[n];
         var normals = new Vector3[n];
         var albedo = new Vector3[n];
+        var sheen = new Vector3[n];
         var direct = new Vector3[n];
         var skies = new Vector3[n];
         var all = new Vector3[n];
@@ -95,6 +120,7 @@ public static class ProbeAmbient
             surfaces = true;
             var normal = normals[i] = Coordinates.GameToView(Vector3.Transform(s.Normal, rotation));
             albedo[i] = s.Albedo * (1 - s.Sky);
+            if (s.F0 != default) sheen[i] = Reflected(s.F0, s.Rough, Vector3.Dot(normal, -d)) * (1 - s.Sky);
             var light = sunlit is null ? default : sky.Sun * (Math.Max(Vector3.Dot(normal, sky.SunDirection), 0) * sunlit[i]);
             var p = at + d * s.Distance;
             foreach (var lamp in lamps) light += lamp.At(p, normal);
@@ -124,12 +150,14 @@ public static class ProbeAmbient
         if (surfaces)
             for (int i = 0; i < n; i++)
             {
-                if (albedo[i] == default) continue;
+                if (albedo[i] == default && sheen[i] == default) continue;
+                var mirrored = Vector3.Reflect(directions[i], normals[i]);
                 for (int b = 0; b < 6; b++)
                 {
-                    float c = Math.Max(Vector3.Dot(Axes[b], normals[i]), 0);
-                    if (c == 0) continue;
-                    for (int a = 0; a < 6; a++) hand[a, b] += albedo[i] * (c * c * weights[i * 6 + a] / Math.Max(total[a], 1e-12f));
+                    float c = Math.Max(Vector3.Dot(Axes[b], normals[i]), 0), r = Math.Max(Vector3.Dot(Axes[b], mirrored), 0);
+                    var back = albedo[i] * (c * c) + sheen[i] * (r * r);
+                    if (back == default) continue;
+                    for (int a = 0; a < 6; a++) hand[a, b] += back * (weights[i * 6 + a] / Math.Max(total[a], 1e-12f));
                 }
             }
         // What the surfaces hand on of an ambient, all rounds together.
@@ -176,5 +204,36 @@ public static class ProbeAmbient
         for (int i = 0; i < shares.Length; i++)
             if (shares[i] > 0) light += Toward(colors[i], normal) * shares[i];
         return (light, 1 - bare);
+    }
+
+    // The boxes the fog is lit in are a twentieth larger than those of the surfaces.
+    private const float AirBox = .95f;
+
+    // The light of the air from the eye to a point (view space) and how much of that way the probes cover: each box counts by the
+    // share of the way inside it, at its weight halfway through. The shader's ProbeAir (MaterialRendering.cs) does the same.
+    public static (Vector3 Light, float Cover) Air(IReadOnlyList<ProbeBox> probes, IReadOnlyList<Vector3[]> colors, Vector3 eye, Vector3 to)
+    {
+        var light = Vector3.Zero;
+        float cover = 0, previous = -1;
+        for (int i = 0; i < probes.Count; i++)
+        {
+            var p = probes[i];
+            if (p.VolumeChannels == 0) continue;
+            Vector3 q = Vector3.Transform(eye, p.InverseBoxView) * AirBox, way = Vector3.Transform(to, p.InverseBoxView) * AirBox - q;
+            float enter = 0, leave = 1;
+            for (int a = 0; a < 3; a++)
+            {
+                float s = way[a] < 0 ? Math.Min(way[a], -1e-6f) : Math.Max(way[a], 1e-6f), first = (-1 - q[a]) / s, second = (1 - q[a]) / s;
+                enter = Math.Max(enter, Math.Min(first, second));
+                leave = Math.Min(leave, Math.Max(first, second));
+            }
+            if (leave <= enter) continue;
+            float w = (leave - enter) * ProbeMix.Weight(q + way * ((enter + leave) / 2), ProbeMix.Falloff(p.Edge)), kept = 1 - Math.Clamp(p.Priority - previous, 0, 1) * w;
+            float under = previous > 0 ? previous : p.Priority;
+            previous = under + (p.Priority - under) * w;
+            cover = cover * kept + w;
+            light = light * kept + colors[i].Aggregate(Vector3.Zero, (x, y) => x + y) * (w / 6);
+        }
+        return (light / Math.Max(cover, 1), Math.Min(cover, 1));
     }
 }
