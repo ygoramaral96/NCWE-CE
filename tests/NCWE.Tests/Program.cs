@@ -895,6 +895,7 @@ foreach (float turn in new[] { 0f, .7f, 2.4f })
 
 ProbeCoverageTests.Run(Check);
 ProbeAmbientTests.Run(Check);
+OcclusionHistoryTests.Run(Check);
 VolumeSolidTests.Run(Check);
 
 // Volumes of baked indirect light as elements: made, copied from the game's, kept in the file.
