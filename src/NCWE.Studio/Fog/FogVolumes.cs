@@ -120,6 +120,8 @@ internal static class FogFeed
 				return;
 			}
 			Vector3 eye = Coordinates.ViewToGame(eyeView);
+			// The probe coverage view keeps its own key: it follows the project's probes and a drag too.
+			ReflectionProbeFeed.UpdateCoverage(session, document, index, eye);
 			if (Interlocked.Exchange(ref _fogResult, null) is { } gathered && FogFeedState.Enabled)
 			{
 				renderer.SetFogBoxes(gathered);

@@ -93,7 +93,8 @@ public sealed partial class D3DRenderer
 	// Called at the end of RenderScene, after the scene is resolved.
 	private void MeasureExposure()
 	{
-		if (!AutoExposure || _aeBroken || (object?)_scene == null)
+		// The coverage view's paint is not light: the exposure stays where the scene left it.
+		if (!AutoExposure || ProbeCoverage || _aeBroken || (object?)_scene == null)
 		{
 			return;
 		}

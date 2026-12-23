@@ -450,6 +450,7 @@ public static partial class RenderMenu
 		D3DRenderer.GlobalIlluminationLamps = _s.GiLamps;
 		D3DRenderer.ShadowMeshQuality = Math.Clamp(_s.ShadowMeshQuality, 0, D3DRenderer.ShadowMeshQualityNames.Length - 1);
 		D3DRenderer.ReflectionStrength = Math.Clamp(_s.ReflectionStrength, 0f, 2f);
+		D3DRenderer.ProbeAmbientLight = _s.ProbeAmbient;
 		Array.ForEach(Tunings, t => { if (_s.GameTuning.TryGetValue(t.Key, out float v)) t.Set(Math.Clamp(v, (float)t.Min, (float)t.Max)); });
 		// The game fog's setters do not redraw a still view by themselves.
 		D3DRenderer.Touch();
@@ -563,6 +564,8 @@ public static partial class RenderMenu
 		// The triangles of the sun's last map.
 		var shadowMeshState = new TextBlock { FontFamily = Font("MonoFont"), FontSize = 12, Foreground = Brush("TextSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center };
 		var probes = Switch();
+		var probeAmbient = Switch();
+		var probeAmbientState = new TextBlock { FontFamily = Font("MonoFont"), FontSize = 12, Foreground = Brush("TextSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center };
 		var probeState = new TextBlock { FontFamily = Font("MonoFont"), FontSize = 12, Foreground = Brush("TextSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center };
 		var reflectionStrength = SliderField(0, 2, 0.05, null, new NumberField(0, 2, 0.05, 2, "\u00D7"));
 		var tuneFields = Tunings.ToDictionary(t => t.Key, t => SliderField(t.Min, t.Max, t.Step, null, new NumberField(t.Min, t.Max, t.Step, 2, t.Unit)));
@@ -578,6 +581,7 @@ public static partial class RenderMenu
 		aoAreas.Toggled += (_, _) => Change("occlusion from the area", () => { _s.AoAreas = aoAreas.IsOn; ApplyEffects(); MarkCustom(); UpdateLabels(); });
 		shadowMesh.SelectionChanged += (_, _) => Change("shadow detail", () => { if (shadowMesh.SelectedItem is ComboBoxItem { Tag: int i }) { _s.ShadowMeshQuality = i; ApplyEffects(); MarkCustom(); UpdateLabels(); Where(); } });
 		probes.Toggled += (_, _) => Change("reflection probes", () => { _s.ReflectionProbes = probes.IsOn; ApplyEffects(); MarkCustom(); UpdateLabels(); Where(); });
+		probeAmbient.Toggled += (_, _) => Change("light from the probes", () => { _s.ProbeAmbient = probeAmbient.IsOn; ApplyEffects(); Where(); });
 		reflectionStrength.Box!.Changed = v => Change("reflection strength", () => { _s.ReflectionStrength = (float)v; ApplyEffects(); });
 		areaSpecular.Toggled += (_, _) => Change("area light reflections", () => { _s.AreaSpecular = areaSpecular.IsOn; ApplyEffects(); MarkCustom(); UpdateLabels(); });
 		roomEnvironment.Toggled += (_, _) => Change("room colour in reflections", () => { _s.RoomEnvironment = roomEnvironment.IsOn; ApplyEffects(); MarkCustom(); UpdateLabels(); });
@@ -709,6 +713,8 @@ public static partial class RenderMenu
 				L.T("Outside game interiors, surfaces reflect the game's own reflection probes, relit by the hour. The game always uses them: there is no game setting for them.")),
 			Tip(Row(null, L.T("Strength"), reflectionStrength.Panel, indent: true, reset: R(L.T("Reflection strength"), () => $"{d.ReflectionStrength:0.00} \u00D7", () => Math.Abs(_s.ReflectionStrength - d.ReflectionStrength) < 0.005f, () => { _s.ReflectionStrength = d.ReflectionStrength; ApplyEffects(); })),
 				L.T("1 is the probes as relit.")),
+			Tip(Row("\uE706", L.T("Light from the probes"), new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { probeAmbientState, probeAmbient } }, reset: R(L.T("Light from the probes"), () => OnOff(d.ProbeAmbient), () => _s.ProbeAmbient == d.ProbeAmbient, () => { _s.ProbeAmbient = d.ProbeAmbient; ApplyEffects(); })),
+				L.T("Each surface takes its ambient light from the reflection probe around it, the project's and the game's, as in the game: a sky scale of 0 leaves a room without lamps black. Material shading only.")),
 			Row("\uEBD2", L.T("Holograms"), holograms, reset: R(L.T("Holograms"), () => $"{OnOff(Base().Holograms)} ({BaseName()})", () => _s.Holograms == Base().Holograms, () => { _s.Holograms = Base().Holograms; MarkCustom(); ApplyEffects(); UpdateLabels(); })),
 			Tip(Row(null, L.T("Strength"), hologramStrength.Panel, indent: true, reset: R(L.T("Hologram strength"), () => $"{d.HologramStrength:0.00} \u00D7", () => Math.Abs(_s.HologramStrength - d.HologramStrength) < 0.005f, () => { _s.HologramStrength = d.HologramStrength; ApplyEffects(); })),
 				L.T("1 is the game's look.")),
@@ -802,6 +808,7 @@ public static partial class RenderMenu
 			shadowMesh.SelectedIndex = Math.Clamp(_s.ShadowMeshQuality, 0, shadowMesh.Items.Count - 1);
 			probes.IsOn = _s.ReflectionProbes;
 			reflectionStrength.Set(_s.ReflectionStrength);
+			probeAmbient.IsOn = _s.ProbeAmbient;
 			Array.ForEach(Tunings, t => tuneFields[t.Key].Set(t.Get()));
 			decals.IsOn = _studio!.IsChecked("DecalsMenu");
 			roads.IsOn = _studio.IsChecked("SurfacesMenu");
@@ -851,6 +858,7 @@ public static partial class RenderMenu
 		Bind(shadowMesh, nameof(MenuState.ShadowMeshQuality), EffectsBack);
 		Bind(probes, nameof(MenuState.ReflectionProbes), EffectsBack);
 		Bind(reflectionStrength.Panel, nameof(MenuState.ReflectionStrength), EffectsBack);
+		Bind(probeAmbient, nameof(MenuState.ProbeAmbient), EffectsBack);
 		Watch(flyout, Sync);
 		flyout.Opening += (_, _) => Guard("effects menu", Sync);
 		void Where()
@@ -873,6 +881,7 @@ public static partial class RenderMenu
 			aoState.Text = game && _s.AmbientOcclusion > 0 && !double.IsNaN(D3DRenderer.LastAoGpuMs) ? L.F("{0} ms", D3DRenderer.LastAoGpuMs.ToString("0.00")) : "";
 			probeState.Text = game && _s.ReflectionProbes ? L.F("{0} shown", D3DRenderer.ProbesShown) : "";
 			ToolTipService.SetToolTip(probeState, game && _s.ReflectionProbes ? L.F("{0} probes built. Last frame: {1} ms of GPU. {2}", D3DRenderer.ProbesBuilt, double.IsNaN(D3DRenderer.LastProbeGpuMs) ? "-" : D3DRenderer.LastProbeGpuMs.ToString("0.0"), D3DRenderer.ProbeNames) : null);
+			probeAmbientState.Text = _s.ProbeAmbient ? L.F("{0} shown", D3DRenderer.AmbientProbesShown) : "";
 			bool emissiveDrawn = _s.Mode == "rendered" && _s.EmissiveLights;
 			System.Text.Json.Nodes.JsonObject? census = emissiveDrawn ? EmissiveLights.State() : null;
 			emissiveState.Text = census == null ? "" : L.F("{0} of {1}", (int?)census["lights"] ?? 0, (int?)census["instances"] ?? 0);

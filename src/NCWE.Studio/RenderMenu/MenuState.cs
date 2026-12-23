@@ -176,6 +176,9 @@ internal sealed class MenuState
 
 	public float ReflectionStrength { get; set; } = 1f;
 
+	// The reflection probes' ambient light on each surface (D3DRenderer.ProbeAmbientLight), in the work view too.
+	public bool ProbeAmbient { get; set; }
+
 	// The sky light shaded by depth maps around the camera in the game render (D3DRenderer.SkyOcclusion).
 	public bool SkyOcclusion { get; set; } = true;
 
@@ -230,6 +233,9 @@ internal sealed class MenuState
 	public bool OverlayLightChannels { get; set; }
 
 	public bool OverlayPerformanceAreas { get; set; }
+
+	// What each reflection probe lights, painted on the surfaces (ProbeCoverage.cs).
+	public bool OverlayProbeCoverage { get; set; }
 
 	public bool VolumesFill { get; set; } = true;
 

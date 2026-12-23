@@ -56,6 +56,7 @@ public sealed partial class D3DRenderer
                 AreaCone(ref l);
                 KeepGiLight(i, in l);
                 StampLightShape(i, l.Position);
+                KeepProbeLamp(i, in l);
                 l.Position -= frame.Origin; target[i] = l;
             }
         }

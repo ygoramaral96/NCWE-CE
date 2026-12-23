@@ -4,6 +4,47 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-23 — A luz de cada sonda na cena, e a forma real dos volumes de GI
+
+- **Novo, "Luz das sondas" (menu de render, coluna Surfaces, abaixo das sondas de reflexo):** cada superfície recebe a luz ambiente da sonda de reflexo em volta dela, como no
+  jogo, e não mais um céu único que mudava quando a câmera entrava no prédio. Valem as sondas do projeto e as do jogo, com o que o projeto editou.
+  Vem **desligada** até ser comparada com o jogo.
+- **O que dá para ver agora no Studio:** `sky_scale` 0 sem lâmpada deixa a sala preta; 0,3 e 0,4 dão claridades diferentes; mover, girar, trocar
+  tamanho, borda, prioridade, modo ou canais da sonda muda a parede certa. Mexer numa lâmpada refaz a luz da sonda que a vê.
+- **De onde vem a luz:** da captura da própria sonda: sol, lâmpadas e céu que ela viu, com as rebatidas entre as paredes. As contas foram lidas nos
+  shaders da 2.5; o que foi suposto está marcado no código.
+- **MCP:** `view_settings` com `probe_ambient:true`; a resposta lista cada sonda com a luz que ela dá. `probe_ambient_cost:true` mede o tempo de GPU
+  com e sem, na vista parada, e a leitura seguinte traz o resultado.
+- **Volumes de GI em forma de malha** (`worldGIShapeNode`) aparecem com a forma verdadeira: um L é um L, um teto inclinado fica inclinado. Antes
+  virava a caixa em volta. O clique também segue a forma. Copiar, criar e exportar: ver "Luz da sala".
+- **Limites:** lâmpada sem sombra e sem piscar; telas e letreiros não iluminam a sonda; a sala refletida em metal ou vidro liso sai borrada; os reflexos
+  nítidos que já existiam continuam só com as sondas do jogo. No modo de trabalho, de dia, as lâmpadas não iluminam a cena nem as sondas.
+- **1ª abertura:** os shaders de material mudaram e são compilados de novo (uns 8 a 10 minutos com a tela parada; não é travamento).
+- **Provado:** 1.016 testes com tudo junto; os 18 shaders que usam essa luz compilam; e o shader de verdade deu o mesmo que a conta testada em 40.960 pontos sorteados.
+  A luz custou de 0,2 ms (8 sondas) a 1,5 ms (32 sondas cobrindo a tela toda) em 1080p numa RTX 3070 Ti de notebook, medida fora do Studio.
+  No Studio, com um mapa grande: a força do céu muda a luz na proporção certa, a sala vizinha não muda, e a parede tem a mesma cor vista de fora.
+- **Corrigido na leitura da sala (veio com a "Luz da sala"):** com certas alturas de parede, o canto de um cômodo de kit era lido como 3 ou 4 lados
+  miúdos e uma passagem que não existe, e a sala virava corredor. Lido certo nas 11 alturas testadas (3 a 7 m); recanto, canto chanfrado e coluna
+  de verdade continuam valendo.
+- **Pesa no render do jogo:** 8 a 12 ms por quadro nesse mapa (de 27 para 22 fps num corredor, de 21 para 17 numa sala), bem mais que na medida isolada.
+  O `probe_ambient_cost` só vale quando o quadro passa de uns 17 ms: abaixo disso ele conta a espera da tela. Falta comparar com o jogo.
+
+## 2026-12-23 — O que cada sonda ilumina, pintado na cena
+
+- **Novo, vista de diagnóstico das sondas de reflexo:** Exibir > Mostrar na cena > "O que cada sonda ilumina". Cada superfície fica com a cor da
+  sonda que lhe dá luz ambiente. Listras = duas sondas se misturam ali. Vermelho = nenhuma sonda. Vem desligada.
+- **Serve para achar:** parede sem sonda (vermelha), sonda que passa para a sala vizinha (a parede de lá fica com a cor da sala de cá) e duas sondas da
+  mesma sala que não se sobrepõem (a cor muda sem listras, ou com uma linha vermelha no meio).
+- **Sondas do projeto e do jogo juntas**, com o que o projeto moveu, apagou ou trocou. Mover a sonda ou mudar borda, prioridade, modo e canais
+  atualiza a pintura. O ícone e a caixa da sonda selecionada ficam com a mesma cor.
+- **A mistura segue a conta do jogo**, lida no shader e no executável da 2.5: borda por eixo (com 1, ainda some no último centésimo da caixa), giro,
+  canais, um ponto de prioridade já basta para cobrir a de baixo, e prioridades iguais dividem a superfície.
+- **MCP:** `view_settings` com `probe_coverage:true`; a resposta lista cada sonda com a cor, a prioridade, a borda e os canais, e o tempo de GPU.
+- **Limites:** mostra só qual sonda ilumina, não o brilho; vidro mostra a pintura do que está atrás dele; sonda no modo "permitir" aparece como se não
+  houvesse GI cozido ali; no máximo 32 sondas, as mais próximas até 150 m (o jogo também usa até 32; como ele escolhe não foi lido).
+- **Provado:** 595 testes; e o shader de verdade, em 60 cenas sorteadas (15.360 pontos), deu a mesma sonda que a conta testada em todos. Vista no Studio
+  com um mapa. Falta comparar com o jogo.
+
 ## 2026-12-23 — Consertos do cômodo: mover, acabamento, altura, parede empilhada e corredor em L
 
 - **Corrigido, mover o cômodo:** as colisões soltas (que não seguem peça nenhuma) no lugar das paredes e do piso vão junto; antes ficava uma

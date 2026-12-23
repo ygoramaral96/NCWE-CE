@@ -239,6 +239,7 @@ public sealed partial class D3DRenderer : IDisposable
             UpdateLighting(frame, Atmosphere);
             UploadPreviewLights(frame);
             PrepareReflections(frame);
+            PrepareProbeAmbient(frame);
             PrepareGlobalIllumination(frame);
             // Game materials reflect the sky: it is drawn behind them even without the atmosphere.
             if (TransparentCapture) Context.ClearRenderTargetView(_sceneView, new Color4(0, 0, 0, 0));
@@ -248,6 +249,7 @@ public sealed partial class D3DRenderer : IDisposable
             RenderWorld(frame);
             DrawAssetsStage(frame);
             DrawPuppets(frame);
+            DrawProbeCoverage(frame);
             if (!TransparentCapture) DrawLines(frame);
         }
         else

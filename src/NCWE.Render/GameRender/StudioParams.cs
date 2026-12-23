@@ -61,7 +61,8 @@ public sealed partial class D3DRenderer
 	// StudioParams[5]: the LUT's input and output mapping (GradeLut.cs), 0, 0.
 	// StudioParams[6..10]: the sun's shadow map (SunShadow.cs).
 	// StudioParams[11]: w = 1 while the sky's occlusion maps are valid (SkyOcclusion.cs).
-	// StudioParams[12]: the lights-only ambient, colour and strength; [13].x = 1 when set (AssetsMode.cs).
+	// StudioParams[12]: the lights-only ambient, colour and strength; [13].x = 1 when set (AssetsMode.cs), [13].y = 1 while the
+	// reflection probes' ambient light is on (ProbeAmbient.cs).
 	// StudioParams[14..17]: the material preview rig (MaterialPreview.cs): [14] fill direction, w = 1 in a preview; [15] fill colour;
 	// [16] rim direction; [17] rim colour.
 	// StudioParams[18]: area specular and the room's environment colour (AreaSpecular.cs).
@@ -148,7 +149,7 @@ public sealed partial class D3DRenderer
 			SunParams(_studioParamValues);
 			_studioParamValues[11] = SkyParams();
 			_studioParamValues[12] = new Vector4(AmbientColor, AmbientStrength);
-			_studioParamValues[13] = new Vector4(AmbientSet ? 1f : 0f, 0f, 0f, 0f);
+			_studioParamValues[13] = new Vector4(AmbientSet ? 1f : 0f, ProbeAmbientValue, 0f, 0f);
 			_studioParamValues[18] = AreaSpecularValues();
 			ProbeValues(_studioParamValues);
 			ScreenReflectionValues(_studioParamValues);

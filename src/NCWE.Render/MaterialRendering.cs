@@ -1167,6 +1167,36 @@ public sealed partial class D3DRenderer
       }
       return open*v;
     }
+    // The reflection probes' ambient light (Probes/ProbeAmbient.cs), mixed as the game mixes its probes (NCWE.Core ProbeMix.At and
+    // ProbeAmbient.At: lowest priority first, one of a higher priority wipes what is below it by its weight, equal ones add up).
+    // extra = volume channels, the number of probes, the ambient mode (2 in full, 1 as far as the baked GI does not cover, 0 none),
+    // 1 when a probe has mode 1. a: the light on a surface facing +X, -X, +Y, -Y, +Z, -Z; m: what is seen looking there.
+    // Returns the light of a white surface and how much of it the probes cover; ProbeSeen: what they show along R.
+    struct AmbientProbe { float4 i0, i1, i2, falloff, extra; float4 a[6]; float4 m[6]; };
+    StructuredBuffer<AmbientProbe> AmbientProbes : register(t115);
+    static float3 ProbeSeen = 0;
+    float4 ProbeAmbient(float3 world, float3 n, float3 R) {
+      ProbeSeen = 0;
+      float4 head = AmbientProbes[0].extra; uint count = min((uint)head.y, 32u);
+      if (count == 0) return 0;
+      uint channels = PixelChannels(world); float baked = 0;
+      [branch] if (head.w > .5 && StudioParams[30].x > .5) { float4 gi; baked = GiAt(world, gi); }
+      float3 nn = n*n, rr = R*R; uint3 ni = uint3(n.x < 0 ? 1 : 0, n.y < 0 ? 3 : 2, n.z < 0 ? 5 : 4), ri = uint3(R.x < 0 ? 1 : 0, R.y < 0 ? 3 : 2, R.z < 0 ? 5 : 4);
+      float3 light = 0, seen = 0; float cover = 0, previous = -1;
+      [loop] for (uint k = 0; k < count; k++) {
+        float4 i0 = AmbientProbes[k].i0, i1 = AmbientProbes[k].i1, i2 = AmbientProbes[k].i2, falloff = AmbientProbes[k].falloff, extra = AmbientProbes[k].extra;
+        float3 d = (1 - abs(float3(dot(world, i0.xyz) + i0.w, dot(world, i1.xyz) + i1.w, dot(world, i2.xyz) + i2.w)))*falloff.xyz;
+        float w = saturate(min(d.x, min(d.y, d.z)));
+        if (((uint)extra.x & channels) == 0 || w <= .0001) continue;
+        float add = w*(extra.z > 1.5 ? 1 : extra.z > .5 ? 1 - baked : 0), keep = 1 - saturate(falloff.w - previous)*add;
+        float under = previous > 0 ? previous : falloff.w; previous = under + (falloff.w - under)*w;
+        cover = cover*keep + add;
+        light = light*keep + add*(nn.x*AmbientProbes[k].a[ni.x].rgb + nn.y*AmbientProbes[k].a[ni.y].rgb + nn.z*AmbientProbes[k].a[ni.z].rgb);
+        seen = seen*keep + add*(rr.x*AmbientProbes[k].m[ri.x].rgb + rr.y*AmbientProbes[k].m[ri.y].rgb + rr.z*AmbientProbes[k].m[ri.z].rgb);
+      }
+      float whole = max(cover, 1); ProbeSeen = seen/whole;
+      return float4(light/whole, min(cover, 1));
+    }
     float3 SunSky(float3 n, float3 V, float NoV, float a, float rough, float3 diffuse, float3 f0, float3 R, float3 world) {
       float3 L = Sun.xyz; float NoL = saturate(dot(n,L)); float3 H = normalize(V+L);
       float3 spec = D_GGX(saturate(dot(n,H)),a)*V_Smith(NoV,NoL,a)*F_Schlick(f0,saturate(dot(V,H)));
@@ -1186,6 +1216,13 @@ public sealed partial class D3DRenderer
       float3 R = reflect(-V, n);
       float3 c = 0;
       Refl = Reflections(world, R, rough, n);
+      // The probes' ambient light: along R it stands in for the sky's reflection, under what is already there.
+      float4 probe = 0;
+      [branch] if (StudioParams[13].y > .5) {
+        probe = ProbeAmbient(world, n, R);
+        float under = (1 - Refl.a)*probe.a;
+        if (under > 0) Refl = float4((Refl.rgb*Refl.a + ProbeSeen*(1 - Refl.a))/(Refl.a + under), Refl.a + under);
+      }
       if (StudioParams[19].w > 1.5) return ProbeDimShow(world, n);
       if (StudioParams[19].w > .5) return ProbeDebug(world);
       if (LightInfo.y > .5 || StudioParams[1].z > .5) {
@@ -1210,6 +1247,18 @@ public sealed partial class D3DRenderer
             AoGi = diffuse*gi.rgb*(StudioParams[30].y*cover);
             c += (AoSkyD*AoSkyV + AoGi - before)*max(StudioParams[1].w, 1);
           }
+        }
+        // The probes' ambient in place of the sky, the night ambient and the GI, as far as they cover the pixel; the occlusion then
+        // cuts it with the GI's part.
+        [branch] if (probe.a > 0) {
+          if (LightInfo.y > .5) {
+            c += diffuse*(probe.rgb - AmbientOr(StudioParams[3].z > .5 ? float3(.024,.024,.022) : float3(.02,.024,.035))*(AoGiNight*probe.a)) - AoGi*probe.a;
+            AoGiNight *= 1 - probe.a;
+          } else {
+            c += (diffuse*probe.rgb - (AoSkyD*AoSkyV + AoGi)*probe.a)*max(StudioParams[1].w, 1);
+            AoSkyD *= 1 - probe.a;
+          }
+          AoGi = AoGi*(1 - probe.a) + diffuse*probe.rgb;
         }
         // The lights-only terms are taken again inside the branch: off, nothing of the occlusion runs.
         float3 f0L = f0;
@@ -1250,7 +1299,7 @@ public sealed partial class D3DRenderer
       float3 spec = D_GGX(saturate(dot(n,H)),a)*V_Smith(NoV,NoL,a)*F_Schlick(f0,saturate(dot(V,H)));
       c = (diffuse/PI + spec)*SunColor.rgb*NoL;
       float3 skyIrradiance = lerp(Lin(Ground.rgb)*.8, Lin(Zenith.rgb)*1.6 + Lin(Horizon.rgb)*.6, n.y*.5+.5);
-      c += AoKeepAmb(diffuse*skyIrradiance) + AoKeepFall(lerp(SkyLinear(R)*(1-rough*.5), Refl.rgb, Refl.a), EnvBRDF(f0, rough, NoV));
+      c += AoKeepAmb(diffuse*(skyIrradiance*(1 - probe.a) + probe.rgb)) + AoKeepFall(lerp(SkyLinear(R)*(1-rough*.5), Refl.rgb, Refl.a), EnvBRDF(f0, rough, NoV));
       [branch] if (StudioParams[28].x > .5) { float ao = AoAt(world); if (StudioParams[28].w > .5) return AoShow(ao); AoSo = AoSpecular(ao, NoV, rough); c -= AoCut(ao); }
       return c;
     }
