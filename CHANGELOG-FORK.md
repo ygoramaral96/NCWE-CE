@@ -4,6 +4,24 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-23 — Consertos do cômodo: mover, acabamento, altura, parede empilhada e corredor em L
+
+- **Corrigido, mover o cômodo:** as colisões soltas (que não seguem peça nenhuma) no lugar das paredes e do piso vão junto; antes ficava uma
+  parede invisível onde o cômodo estava. A porta em parede grossa e a tampa de sol por cima do teto também vão, mesmo a tampa escondida. Vale
+  para girar, duplicar e apagar. O que não vai (é do vizinho, está travado, escondido, ou passa do cômodo) aparece na barra de estado.
+- **Corrigido, trocar o acabamento:** a peça de parede que já vem com porta ou janela na malha não é mais trocada por uma parede lisa. Ela só muda
+  se o acabamento novo tiver a mesma peça com o vão no mesmo lugar; senão fica como está, e o Studio avisa quais ficaram.
+- **Corrigido, mudar a altura:** pilares e colisões soltas acompanham o teto novo. A peça com porta na malha não é mais achatada nem esticada:
+  para baixar, é cortada em cima; para subir, ganha uma peça lisa por cima. Se o vão não couber na altura pedida, nada muda e o Studio diz por quê.
+- **Novo, parede empilhada:** peitoril, janela e a peça de cima contam como uma parede só, do piso ao teto: fecham o cômodo, são selecionados e
+  puxados juntos, e a altura muda só o que chega ao teto. Uma viga sobre passagem livre continua não fechando o cômodo.
+- **Novo, separar corredores:** botão "Separar" na barra do cômodo. Mostra linhas nas quinas internas; clicar numa delas divide o cômodo em dois, e o
+  mesmo botão junta de novo. A linha fica gravada no projeto, mas é só do editor: nada é construído nem exportado.
+- **MCP, `structure`:** ações `split` (`line`, ou `from` e `to`) e `join`; devolve `along`, `left_behind`, `kept_look`, `splits` e `dividers`.
+- **Compatibilidade:** projeto sem linha de separação é salvo igual a antes. Um Studio mais antigo abre o projeto, mas apaga as linhas ao salvar.
+- **Provado:** 739 testes, 171 deles novos (os cinco casos, com a sala em três direções; antes do conserto os cinco falhavam), e o Studio compila. **Não
+  provado:** nada disto foi usado ainda no Studio aberto (barra, linhas de separação, peças carregadas dos kits), nem dentro do jogo.
+
 ## 2026-12-22 — Como cada porta abre, desenhado na cena
 
 - **A porta selecionada mostra como abre, lida do arquivo dela** (a mesma animação que o jogo toca): a de correr mostra o contorno da folha aberta e
