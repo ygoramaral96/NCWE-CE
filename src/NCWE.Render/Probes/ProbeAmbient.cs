@@ -20,6 +20,7 @@
 // Limits: the lamps are the 256 nearest the camera, without shadow (as in the game's relight) and without flicker; the sun is
 // shadowed by what the capture saw; screens and signs do not light the probes (the captures' emission is not decoded);
 // that the ambient occlusion cuts this light as it cuts the rest is this editor's choice, not read in the game.
+// Each pixel visits only the probes whose box is drawn over it (ProbeTiles): a mask for each tile of the view, made every frame.
 // Switch: view_settings probe_ambient, off by default. Off, one uniform branch in the shader and nothing else.
 // GPU time: the light is added inside the material shading, so it has no pass to time: view_settings probe_ambient_cost draws
 // the still view without and with it and compares the scene's time.
@@ -46,6 +47,9 @@ public sealed partial class D3DRenderer
 
 		// +X, -X, +Y, -Y, +Z, -Z (rgb): the light on a surface facing that way, and what is seen looking that way.
 		public Vector4 A0, A1, A2, A3, A4, A5, M0, M1, M2, M3, M4, M5;
+
+		// The mean of the first six, what the air takes.
+		public Vector4 Air;
 	}
 
 	// What the probes' colours depend on, the view's side of it. Unit: what the sky and the sun are multiplied by.
@@ -81,6 +85,14 @@ public sealed partial class D3DRenderer
 	private static readonly ConcurrentDictionary<string, (ProbeSurfel[] Patches, float Far)> AmbientSurfels = new(StringComparer.OrdinalIgnoreCase);
 
 	private readonly AmbientProbeGpu[] _ambientScratch = new AmbientProbeGpu[ProbeMix.MaxProbes];
+
+	// After the probes in the same buffer: the view's clip x, y and w and one spare (ProbeTiles.Across x Down masks follow).
+	private const int AmbientViewUints = 16;
+
+	private readonly uint[] _ambientTiles = new uint[AmbientViewUints + ProbeTiles.Across * ProbeTiles.Down];
+
+	// Both together, as they are uploaded.
+	private readonly byte[] _ambientBytes = new byte[ProbeMix.MaxProbes * Marshal.SizeOf<AmbientProbeGpu>() + (AmbientViewUints + ProbeTiles.Across * ProbeTiles.Down) * sizeof(uint)];
 
 	private Task<(string Id, AmbientKey Key, ProbeColors Colors)[]>? _ambientBuild;
 
@@ -217,6 +229,8 @@ public sealed partial class D3DRenderer
 			var jobs = new List<AmbientJob>();
 			int waiting = 0, shown = 0;
 			_ambientScratch[0] = default;
+			Array.Clear(_ambientTiles);
+			ViewToTiles(_ambientTiles, frame.ViewProjection);
 			bool yields = false;
 			foreach (ProbeBox p in probes.Take(ProbeMix.MaxProbes))
 			{
@@ -249,6 +263,7 @@ public sealed partial class D3DRenderer
 				}
 				if (built)
 				{
+					ProbeTiles.Mark(_ambientTiles.AsSpan(AmbientViewUints), shown, frame.Relative(p.Transform.BoxViewMatrix) * frame.ViewProjection);
 					_ambientScratch[shown++] = AmbientToGpu(p, light, known.Colors, frame.Origin);
 					yields |= p.Ambient == 1;
 				}
@@ -271,11 +286,13 @@ public sealed partial class D3DRenderer
 			}
 			if (_ambientBuffer == null)
 			{
-				uint stride = (uint)Marshal.SizeOf<AmbientProbeGpu>();
-				_ambientBuffer = Device.CreateBuffer(new BufferDescription(ProbeMix.MaxProbes * stride, BindFlags.ShaderResource, ResourceUsage.Dynamic, CpuAccessFlags.Write, ResourceOptionFlags.BufferStructured, stride));
+				_ambientBuffer = Device.CreateBuffer(new BufferDescription((uint)_ambientBytes.Length, BindFlags.ShaderResource, ResourceUsage.Dynamic, CpuAccessFlags.Write, ResourceOptionFlags.BufferStructured, 16u));
 				_ambientView = Device.CreateShaderResourceView(_ambientBuffer);
 			}
-			MapCopy(_ambientBuffer, MemoryMarshal.AsBytes(_ambientScratch.AsSpan(0, Math.Max(shown, 1))));
+			Span<byte> probesPart = MemoryMarshal.AsBytes(_ambientScratch.AsSpan());
+			probesPart.CopyTo(_ambientBytes);
+			MemoryMarshal.AsBytes(_ambientTiles.AsSpan()).CopyTo(_ambientBytes.AsSpan(probesPart.Length));
+			MapCopy(_ambientBuffer, _ambientBytes);
 			Context.PSSetShaderResource(115u, _ambientView);
 		}
 		catch (Exception ex)
@@ -311,6 +328,10 @@ public sealed partial class D3DRenderer
 		return hash;
 	}
 
+	// The view's clip x, y and w of a point, as the shader's AmbientMask takes them.
+	private static void ViewToTiles(Span<uint> tiles, Matrix4x4 m) =>
+		MemoryMarshal.Cast<float, uint>([m.M11, m.M21, m.M31, m.M41, m.M12, m.M22, m.M32, m.M42, m.M14, m.M24, m.M34, m.M44]).CopyTo(tiles);
+
 	private static AmbientProbeGpu AmbientToGpu(ProbeBox p, ProbeLight light, ProbeColors colors, Vector3 origin)
 	{
 		Matrix4x4 m = Matrix4x4.CreateTranslation(origin) * p.InverseBoxView;
@@ -325,6 +346,7 @@ public sealed partial class D3DRenderer
 			Extra = new Vector4(p.VolumeChannels, 0f, p.Ambient, 0f),
 			A0 = A(0), A1 = A(1), A2 = A(2), A3 = A(3), A4 = A(4), A5 = A(5),
 			M0 = M(0), M1 = M(1), M2 = M(2), M3 = M(3), M4 = M(4), M5 = M(5),
+			Air = (A(0) + A(1) + A(2) + A(3) + A(4) + A(5)) / 6f,
 		};
 	}
 

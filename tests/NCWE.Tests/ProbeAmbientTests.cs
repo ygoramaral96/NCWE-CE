@@ -115,6 +115,39 @@ static class ProbeAmbientTests
         check(Near(new(At([uneven], [red], new(1.5f, 0, 0)).Cover, At([uneven], [red], new(0, 1.5f, 0)).Cover, At([uneven], [red], new(0, 0, 1.5f)).Cover), new(1, .5f, .25f), 1e-3f), "Probe light: each axis fades by its own edge");
         check(Near(new(At([Box("g", new(4), ambient: 1)], [red], default, gi: .25f).Cover, At([Box("g", new(4), ambient: 0)], [red], default).Cover, At([Box("g", new(4))], [red], default, gi: 1).Cover), new(.75f, 0, 1), 1e-4f), "Probe light: the ambient mode says what the baked light keeps");
 
+        // The probes each tile of the view keeps: none that weighs on a surface or on the air before it may be missing.
+        var dice = new Random(5);
+        float D(float from, float to) => from + (to - from) * dice.NextSingle();
+        int lost = 0, weighed = 0, kept = 0, seen = 0;
+        for (int scene = 0; scene < 300; scene++)
+        {
+            var eye = new Vector3(D(-6, 6), D(-2, 2), D(-6, 6));
+            var turn = Quaternion.CreateFromYawPitchRoll(D(0, 6.28f), D(-1.4f, 1.4f), 0);
+            float near = .05f, tall = 1 / MathF.Tan(D(.25f, .8f)), aspect = D(.6f, 2.4f);
+            var clip = Matrix4x4.CreateLookAt(eye, eye + Vector3.Transform(-Vector3.UnitZ, turn), Vector3.Transform(Vector3.UnitY, turn)) * new Matrix4x4(tall / aspect, 0, 0, 0, 0, tall, 0, 0, 0, 0, 0, -1, 0, 0, near, 0);
+            var boxes = Enumerable.Range(0, 32).Select(i => ProbeBox.Of("t" + i, "", true, new(Coordinates.ViewToGame(new(D(-20, 20), D(-6, 6), D(-20, 20))), Quaternion.CreateFromYawPitchRoll(D(0, 6), D(0, .5f), 0), new(D(.3f, 8), D(.3f, 8), D(.3f, 3))), new(.9f), 0, 2, 511)!).ToArray();
+            var tiles = new uint[ProbeTiles.Across * ProbeTiles.Down];
+            for (int i = 0; i < boxes.Length; i++) ProbeTiles.Mark(tiles, i, boxes[i].Transform.BoxViewMatrix * clip);
+            Matrix4x4.Invert(clip, out var unclip);
+            for (int n = 0; n < 60; n++)
+            {
+                float x = D(-1, 1), y = D(-1, 1), away = MathF.Exp(D(-3, 5));
+                var far = Vector4.Transform(new Vector4(x, y, .001f, 1), unclip);
+                var at = eye + Vector3.Normalize(new Vector3(far.X, far.Y, far.Z) / far.W - eye) * away;
+                uint mask = tiles[Math.Min((int)((.5f - y * .5f) * ProbeTiles.Down), ProbeTiles.Down - 1) * ProbeTiles.Across + Math.Min((int)((x * .5f + .5f) * ProbeTiles.Across), ProbeTiles.Across - 1)];
+                kept += BitOperations.PopCount(mask);
+                seen++;
+                for (int i = 0; i < boxes.Length; i++)
+                {
+                    bool counts = ProbeMix.Weight(Vector3.Transform(at, boxes[i].InverseBoxView), ProbeMix.Falloff(boxes[i].Edge)) > 0 || ProbeAmbient.Air([boxes[i]], [red], eye, at).Cover > 1e-4f;
+                    if (counts) weighed++;
+                    if (counts && (mask >> i & 1) == 0) lost++;
+                }
+            }
+        }
+        check(lost == 0 && weighed > 10000, $"Probe tiles: no probe that weighs on a pixel is left out ({lost} of {weighed})");
+        check(kept < seen * 32 / 3, $"Probe tiles: a pixel visits few of the 32 probes ({(float)kept / seen:0.0})");
+
         // The air between the eye and a point.
         static (Vector3 Light, float Cover) Air(ProbeBox[] probes, Vector3[][] colors, Vector3 eye, Vector3 to) => ProbeAmbient.Air(probes, colors, Coordinates.GameToView(eye), Coordinates.GameToView(to));
         check(Air([Box("a", new(4))], [red], new(-3, 0, 0), new(3, 1, 0)) is { Cover: > .999f, Light: { X: > .999f, Y: 0 } }, "Probe fog: inside a room the air has the light of its probe");
