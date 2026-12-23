@@ -18,7 +18,8 @@ namespace NCWE.Core;
 // area or a police-free area. New kinds go last: the kind is stored as a number.
 // PlantClearing: a box whose game plants (worldFoliageNode stances) the export leaves out
 // (PlantClearings); no node of its own.
-public enum ElementKind { Light, Particle, Effect, Sound, Decal, Door, Entity, Occluder, CustomSound, Interior, Zone, NativeInteraction, Workspot, NpcSpawner, Community, CrowdExclusion, ReflectionProbe, PlantClearing }
+// IndirectLight: a volume of baked indirect light (worldGIShapeNode, IndirectLightSettings).
+public enum ElementKind { Light, Particle, Effect, Sound, Decal, Door, Entity, Occluder, CustomSound, Interior, Zone, NativeInteraction, Workspot, NpcSpawner, Community, CrowdExclusion, ReflectionProbe, PlantClearing, IndirectLight }
 public enum LightKind { Point, Spot, Area }
 
 // The editable properties, in game units. Everything else comes from the template node (a
@@ -62,6 +63,8 @@ public sealed record ElementProperties(ElementKind Kind)
     public CommunitySettings? Community { get; init; }
     public CrowdExclusionSettings? CrowdExclusion { get; init; }
     public ReflectionProbeSettings? Probe { get; init; }
+    // Not written when unset: projects without one stay as they were.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Lights.IndirectLightSettings? Indirect { get; init; }
     public static readonly string BoxOccluder = @"engine\meshes\editor\box_occluder.w2mesh", PlaneOccluder = @"engine\meshes\editor\plane_occluder_twosided.mesh";
 
     public static string NodeType(ElementKind kind) => kind switch
@@ -82,6 +85,7 @@ public sealed record ElementProperties(ElementKind Kind)
         ElementKind.Community => "worldCompiledCommunityAreaNode_Streamable",
         ElementKind.CrowdExclusion => "worldCrowdNullAreaNode",
         ElementKind.ReflectionProbe => "worldReflectionProbeNode",
+        ElementKind.IndirectLight => "worldGIShapeNode",
         _ => "worldStaticDecalNode"
     };
     public string NodeType() => NodeType(Kind);
@@ -116,6 +120,7 @@ public sealed record ElementProperties(ElementKind Kind)
         if (Kind == ElementKind.Community) return this with { Community = (Community ?? new CommunitySettings()).Validated() };
         if (Kind == ElementKind.CrowdExclusion) return this with { CrowdExclusion = (CrowdExclusion ?? new CrowdExclusionSettings()).Validated() };
         if (Kind == ElementKind.ReflectionProbe) return this with { Probe = (Probe ?? new ReflectionProbeSettings()).Validated() };
+        if (Kind == ElementKind.IndirectLight) return this with { Indirect = (Indirect ?? new Lights.IndirectLightSettings()).Validated() };
         return this;
     }
 
@@ -148,6 +153,7 @@ public sealed record ElementProperties(ElementKind Kind)
         ElementKind.Community => new(kind) { Community = new() },
         ElementKind.CrowdExclusion => new(kind) { CrowdExclusion = new() },
         ElementKind.ReflectionProbe => new(kind) { Probe = new() },
+        ElementKind.IndirectLight => new(kind) { Indirect = new() },
         _ => new(kind)
     };
 }
@@ -177,6 +183,8 @@ public sealed record AuthoredElement(string Id, string Name, ElementProperties P
         var properties = Properties.Validated();
         if (properties.Kind == ElementKind.ReflectionProbe && (Transform.Scale.X <= 0 || Transform.Scale.Y <= 0 || Transform.Scale.Z <= 0))
             throw new InvalidDataException("A reflection probe needs positive box extents.");
+        if (properties.Kind == ElementKind.IndirectLight && (Transform.Scale.X <= 0 || Transform.Scale.Y <= 0 || Transform.Scale.Z <= 0))
+            throw new InvalidDataException("An indirect light volume cannot be mirrored or flat.");
         NodeReferences.Validate(NodeReference);
         if (properties.Kind == ElementKind.NativeInteraction && (Template is not null || NodeReference.Length > 0 || Transform.Scale != Vector3.One))
             throw new InvalidDataException("An NIF interaction is an unscaled workspot marker, without a game-node template or NodeRef of its own.");

@@ -63,6 +63,8 @@ internal sealed class StudioSettings
     public bool AlignPlaced { get; set; } = true;
     // Windows and doors being placed fit into the wall under the cursor and open it (StudioSession.Building).
     public bool FitWalls { get; set; } = true;
+    // The probes and the interior zone made for a room follow its walls when they change (StudioSession.RoomFollow).
+    public bool RoomLightFollows { get; set; } = true;
     // What is being placed is shown under the cursor before the click, resting on what is there.
     public bool PlacePreview { get; set; } = true;
     // A room drawn with a kit's wall gets: 0 nothing more, 1 a floor, 2 a floor and a ceiling (StudioSession.Rooms).

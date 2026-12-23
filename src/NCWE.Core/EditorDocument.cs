@@ -657,7 +657,7 @@ public sealed partial class EditorDocument
         var items = ids.Distinct().Select(RequireEditable).ToArray();
         var added = Project.Changes.Added; var elements = Project.Changes.Elements; var collisions = Project.Changes.Collisions; var created = new List<string>();
         var outliner = Project.Changes.Outliner ?? ProjectOutliner.Empty;
-        var copies = new Dictionary<string, string>(StringComparer.Ordinal);
+        var copies = new Dictionary<string, string>(StringComparer.Ordinal); ScenePlacement? left = null;
         foreach (var item in items)
         {
             string name = (outliner.Entries.GetValueOrDefault(item.Id)?.Label ?? item.Name) + " copy";
@@ -686,11 +686,13 @@ public sealed partial class EditorDocument
                       NodeReference = item.Added?.NodeReference.Length > 0 ? NodeReferences.Generated(Project.Id, id, name) : "" });
                 created.Add(id);
             }
-            else continue;
+            else { left = item; continue; }
             copies[item.Id] = created[^1];
             // The copy sits next to its original: same folder and colour tag.
-            if (outliner.Entries.GetValueOrDefault(item.Id) is { } entry) outliner = outliner.Update([created[^1]], _ => entry with { Label = null, Hidden = false, Locked = false });
+            if (outliner.Entries.GetValueOrDefault(item.Id) is { } entry) outliner = outliner.Update([created[^1]], _ => entry with { Label = null, Hidden = entry.SunCap && entry.Hidden, Locked = false });
         }
+        // Asked for that alone: said, not left out in silence.
+        if (created.Count == 0 && left is not null) throw new InvalidOperationException($"{left.Name} cannot be copied: Studio does not write this kind of game node ({left.Original?.Source.NodeType ?? "no node"}).");
         foreach (var item in items)
             // The collision of an object copied along follows the copy.
             if (item.AuthoredCollision?.AttachedTo is { } owner && copies.TryGetValue(owner, out var followed)) collisions = collisions.SetItem(copies[item.Id], collisions[copies[item.Id]] with { AttachedTo = followed });
@@ -1172,7 +1174,7 @@ public sealed partial class EditorDocument
 
     internal void Execute(string name, ChangeSet after, bool placeNew = true)
     {
-        after = SettleOpenings(Project.Changes, after);
+        after = Lights.RoomFollow.Moved(Project.Changes, SettleOpenings(Project.Changes, after));
         DocumentEditGuard.Check?.Invoke(this, name, after, placeNew);
         DocumentChangeEvents.RaiseEditing(this);
         ExecuteStep(name, after, placeNew);
@@ -1282,6 +1284,7 @@ public sealed partial class EditorDocument
         }
         ValidateMaterials(project);
         ValidateNavigation(project);
+        ValidateRoomLights(project);
         NodeReferences.ValidateProject(project);
     }
 }
