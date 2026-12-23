@@ -4,6 +4,12 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-23 — Sombra de contato sem ruído
+
+- **Corrigido:** a sombra de contato (Ambient occlusion) mostrava listras no nível médio e manchas que "ferviam" no alto. As partes mais largas dela
+  entravam na conta sem filtro; agora cada uma é filtrada antes.
+- **Câmera parada:** no nível alto, a sombra vai assentando enquanto a vista não se mexe. Com a câmera andando, responde como antes.
+
 ## 2026-12-23 — Luz das sondas mais leve
 
 - **Mesma imagem, bem menos peso:** cada parte da tela consulta só as sondas cuja caixa aparece ali, e não mais as 32 de uma vez, tanto para as
