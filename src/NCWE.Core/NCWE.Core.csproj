@@ -11,5 +11,6 @@
     <InternalsVisibleTo Include="NCWE.Formats" />
     <InternalsVisibleTo Include="NCWE.Render" />
     <InternalsVisibleTo Include="NCWE.Studio" />
+    <InternalsVisibleTo Include="NCWE.Tests" />
   </ItemGroup>
 </Project>

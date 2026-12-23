@@ -85,6 +85,45 @@ internal sealed class PlacementGrid
         return false;
     }
 
+    // The placements that reach into a box given in game axes; those smaller than least metres are left out.
+    public List<(string Id, MeshAsset Mesh, Matrix4x4 Model)> Within(Vector3 low, Vector3 high, float least)
+    {
+        Vector3 a = Coordinates.GameToView(low), b = Coordinates.GameToView(high), min = Vector3.Min(a, b), max = Vector3.Max(a, b);
+        var found = new List<(string, MeshAsset, Matrix4x4)>(); var visited = new HashSet<int>();
+        for (int x = Key(min.X); x <= Key(max.X); x++)
+        for (int z = Key(min.Z); z <= Key(max.Z); z++)
+        {
+            if (!_cells.TryGetValue((x, z), out var list)) continue;
+            foreach (int index in list)
+            {
+                if (!visited.Add(index)) continue;
+                var entry = _entries[index]; var box = entry.Bounds; var size = box.Size;
+                if (box.Max.X < min.X || box.Min.X > max.X || box.Max.Y < min.Y || box.Min.Y > max.Y || box.Max.Z < min.Z || box.Min.Z > max.Z || MathF.Max(size.X, MathF.Max(size.Y, size.Z)) < least) continue;
+                found.Add((entry.Id, entry.Mesh, entry.Model));
+            }
+        }
+        return found;
+    }
+
+    // The triangles of a placement that reach into the box, in game axes, three points each (its finest detail).
+    public static Vector3[] Triangles(MeshAsset mesh, IEnumerable<int> parts, Matrix4x4 model, Vector3 low, Vector3 high)
+    {
+        var points = new List<Vector3>(); uint lod = mesh.LodMasks[0];
+        foreach (int index in parts)
+        {
+            var part = mesh.Parts[index]; if (part.LodMask != lod) continue;
+            var placed = new Vector3[part.Vertices.Length];
+            for (int i = 0; i < placed.Length; i++) placed[i] = Coordinates.ViewToGame(Vector3.Transform(part.Vertices[i].Position, model));
+            for (int i = 0; i + 2 < part.Indices.Length; i += 3)
+            {
+                var (a, b, c) = (placed[part.Indices[i]], placed[part.Indices[i + 1]], placed[part.Indices[i + 2]]); var min = Vector3.Min(a, Vector3.Min(b, c)); var max = Vector3.Max(a, Vector3.Max(b, c));
+                if (max.X < low.X || max.Y < low.Y || max.Z < low.Z || min.X > high.X || min.Y > high.Y || min.Z > high.Z) continue;
+                points.Add(a); points.Add(b); points.Add(c);
+            }
+        }
+        return [.. points];
+    }
+
     // The walls whose middle is within a horizontal distance of a point (ConstructionCut).
     public ConstructionCut.Wall[] Walls(Vector3 around, float radius)
     {

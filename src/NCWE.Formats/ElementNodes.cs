@@ -28,6 +28,7 @@ public static class ElementNodes
             ElementKind.Occluder => new worldStaticOccluderMeshNode { IsVisibleInGame = true },
             ElementKind.Light => NewLight(),
             ElementKind.ReflectionProbe => new worldReflectionProbeNode { IsVisibleInGame = true },
+            ElementKind.IndirectLight => IndirectLightNodes.New(),
             ElementKind.Particle => new worldStaticParticleNode { ForcedAutoHideDistance = -1, ForcedAutoHideRange = -1 },
             ElementKind.Effect => new worldEffectNode(),
             ElementKind.Decal => new worldStaticDecalNode
@@ -54,6 +55,9 @@ public static class ElementNodes
                 probe.LightChannels = (Enums.rendLightChannel)settings.LightChannels; probe.VolumeChannels = (Enums.rendLightChannel)settings.VolumeChannels;
                 break;
             }
+            case worldGIShapeNode shape:
+                IndirectLightNodes.Apply(shape, (p.Indirect ?? new()).Validated());
+                break;
             case worldStaticLightNode light:
                 light.Type = p.LightType switch { LightKind.Spot => Enums.ELightType.LT_Spot, LightKind.Area => Enums.ELightType.LT_Area, _ => Enums.ELightType.LT_Point };
                 light.Color = new CColor { Red = Byte(p.Color.X), Green = Byte(p.Color.Y), Blue = Byte(p.Color.Z), Alpha = 255 };

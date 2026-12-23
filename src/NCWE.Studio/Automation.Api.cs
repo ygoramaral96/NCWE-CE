@@ -7,6 +7,7 @@ using System.Drawing.Imaging;
 using System.Numerics;
 using System.Text.Json;
 using NCWE.Core;
+using NCWE.Core.Lights;
 using NCWE.Formats;
 using NCWE.Render;
 using NCWE.Studio.Session;
@@ -71,10 +72,19 @@ internal sealed partial class Automation
                 if (!ok) throw new ArgumentException("No room or wall there: the walls around the point must close (their loose ends within 0.2 m) and be pieces of a building kit, placed in the project; the meshes must be loaded (wait_for_streaming).");
                 if (act != "info" && s.Picked is null) throw new ArgumentException("Give at (a point on the room's floor), wall or opening first.");
                 MeshReference Look(string key) { string path = Str(c, key) ?? throw new ArgumentException($"{key}: the path of a mesh of the look (build_catalog lists them)"); return s.Resource(path) is { } mesh ? new(mesh.Hash, mesh.Path, Str(c, "colour") ?? "default") : throw new ArgumentException($"{key}: not in the game's archives."); }
+                // What stays where it is when the room goes is told of the room as it was.
+                var before = act is "move" or "turn" or "duplicate" or "delete" ? s.Picked?.Left : null;
                 switch (act)
                 {
                     case "info": break;
                     case "room": ok = s.RoomOf(s.Picked!); break;
+                    case "split":
+                        if (s.Picked is not { Kind: StructureKind.Room } whole) throw new ArgumentException("split: take a room first (at)");
+                        if (OptV3(c, "from") is { } from && OptV3(c, "to") is { } to) { ok = s.SplitRoom(new(from.X, from.Y), new(to.X, to.Y)); break; }
+                        var lines = s.SplitsOf(whole); int line = (int)(OptFloat(c, "line") ?? 0);
+                        if (line < 0 || line >= lines.Count) throw new ArgumentException(lines.Count == 0 ? "This room has no inner corner to part it at: give from and to, two points from wall to wall." : $"line: 0 to {lines.Count - 1}, of the splits returned by info");
+                        ok = s.SplitRoom(lines[line].A, lines[line].B); break;
+                    case "join": ok = s.JoinRoom(); break;
                     case "turn": s.TurnStructure(OptFloat(c, "degrees") ?? 90); break;
                     case "duplicate": ok = s.DuplicateStructure(); break;
                     case "delete": s.DeleteStructure(); break;
@@ -90,12 +100,69 @@ internal sealed partial class Automation
                     case "exchange":
                         string opened = s.Picked is { Kind: StructureKind.Opening } door ? door.Ids[0] : throw new ArgumentException("opening: the id of a door or window in a wall");
                         ok = await _window.Exchange(opened, Str(c, "mesh") ?? throw new ArgumentException("mesh: the path of the new door or window (.mesh or .ent)"), Str(c, "colour") ?? ""); break;
-                    default: throw new ArgumentException("action: info, room, turn, move, duplicate, delete, height, look, colour, copy_finish, paste_finish or exchange");
+                    default: throw new ArgumentException("action: info, room, turn, move, duplicate, delete, height, look, colour, copy_finish, paste_finish, exchange, split or join");
                 }
                 await Task.Delay(120);
                 var now = s.Picked; var way = act == "exchange" && now is { Kind: StructureKind.Opening } ? s.ReportOpening(now.Ids[0]) : null;
-                return new { ok = ok && s.Error.Length == 0, error = s.Error, status = s.Status, still_closed = way is null ? null : StillClosed(way), kind = now?.Kind.ToString().ToLowerInvariant(), ids = now?.Ids, walls = now?.Walls, shared = now?.Room?.Shared, behind = now?.Room?.Behind, left_out = now?.LeftOut.Select(p => new { id = p.Id, name = p.Name, why = p.Why }), tiles = now?.Tiles, sides = now?.Sides.Count,
+                var left = before ?? now?.Left; var kept = act is "look" or "paste_finish" && s.KeptLook.Count > 0 ? s.KeptLook : null;
+                return new { ok = ok && s.Error.Length == 0, error = s.Error, status = s.Status, kept_look = kept?.Select(k => new { id = k.Id, name = k.Name }), along = now?.Along, left_behind = left?.Select(l => new { id = l.Id, name = l.Name, why = l.Why }),
+                    splits = now?.Room is null ? null : s.SplitsOf(now).Select(l => new { from = new[] { l.A.X, l.A.Y }, to = new[] { l.B.X, l.B.Y } }), dividers = now?.Room?.Dividers, still_closed = way is null ? null : StillClosed(way), kind = now?.Kind.ToString().ToLowerInvariant(), ids = now?.Ids, walls = now?.Walls, shared = now?.Room?.Shared, behind = now?.Room?.Behind, left_out = now?.LeftOut.Select(p => new { id = p.Id, name = p.Name, why = p.Why }), tiles = now?.Tiles, sides = now?.Sides.Count,
                     floor_z = now?.Level, height = now is null ? (float?)null : MathF.Round(now.Top - now.Level, 2), area = now?.Room is { } r ? MathF.Round(r.Area, 1) : (float?)null, inside = now?.Room is { } i ? new[] { i.Inside.X, i.Inside.Y } : null };
+            }
+            // The room around a point as its light needs it, whatever its shell is made of; and its kind, chosen by hand.
+            case "api.room_light":
+            {
+                var spot = OptV3(c, "at") ?? throw new ArgumentException("at: [x, y, z], a point on the room's floor");
+                // What went wrong before has nothing to do with this.
+                s.Error = "";
+                var read = await s.ReadRoomLight(spot + new Vector3(0, 0, 1.2f)); string? chosen = Str(c, "kind");
+                if (read.Survey is not { } room)
+                    return new { ok = false, error = read.Failure.Why switch
+                    {
+                        RoomSurvey.Refusal.NoFloor => "No floor is loaded under the point (wait_for_streaming).", RoomSurvey.Refusal.NoCeiling => "Nothing is overhead: a room needs a ceiling.",
+                        RoomSurvey.Refusal.InWall => "The point is in a wall: give one further in the room.", _ => "The walls around the point do not close, at any height."
+                    } + (s.HiddenIds.Any(id => !s.Outliner.EntryOf(id).SunCap) ? " Pieces hidden in the editor are not read." : ""), open_at = read.Failure.Leak is { } leak ? new[] { R(leak.X), R(leak.Y) } : null };
+                if (chosen is not null)
+                {
+                    s.Error = ""; RoomLightKind? kind = chosen.Equals("auto", StringComparison.OrdinalIgnoreCase) ? null
+                        : Enum.TryParse<RoomLightKind>(chosen, true, out var known) && Enum.IsDefined(known) ? known : throw new ArgumentException("kind: auto, windowed, windowless or corridor");
+                    s.SetRoomKind(kind);
+                }
+                // What its probes hold, then the probes: made where there are none, or again in their place.
+                if (c.TryGetProperty("look", out var asked) && s.Error.Length == 0)
+                {
+                    var preset = Str(asked, "preset") switch { null or "clear_sky" => RoomProbePreset.ClearSky, "game" => RoomProbePreset.Game, "own" => RoomProbePreset.Own, _ => throw new ArgumentException("look.preset: clear_sky, game or own") };
+                    s.SetRoomLook(new(preset, Str(asked, "capture"), OptFloat(asked, "sky_scale"), OptFloat(asked, "emissive_scale")));
+                }
+                if (c.TryGetProperty("follow", out var along)) s.SetRoomLightFollows(along.GetBoolean());
+                bool? Again(string key) => Str(c, key) switch { null => null, "make" => false, "remake" => true, _ => throw new ArgumentException(key + ": make, or remake to replace what the room has") };
+                bool? probes = Again("probes"), zone = Again("zone");
+                // Both asked for the same way: one undo step.
+                if (s.Error.Length == 0 && probes is { } both && zone == both) await s.MakeRoomSet(true, true, both);
+                else
+                {
+                    if (probes is { } light && s.Error.Length == 0) await s.MakeRoomSet(true, false, light);
+                    if (zone is { } inner && s.Error.Length == 0) await s.MakeRoomSet(false, true, inner);
+                }
+                if (Str(c, "indirect") is { } fill && s.Error.Length == 0) { if (fill != "fill") throw new ArgumentException("indirect: fill"); await s.FillRoomIndirect(); }
+                if (s.Room is { } relit) read = relit;
+                var hand = s.RoomKindChosen;
+                return new
+                {
+                    ok = s.Error.Length == 0, error = s.Error, kind = (hand ?? room.Kind).ToString().ToLowerInvariant(), chosen_by_hand = hand is not null, kind_by_openings = room.Kind.ToString().ToLowerInvariant(),
+                    floor_z = R(room.Floor), ceiling_z = R(room.Ceiling), area = R(room.Area), length = R(room.Length), width = R(room.Width),
+                    sides = room.Sides.Select((side, i) => new { side = i, a = new[] { R(side.A.X), R(side.A.Y) }, b = new[] { R(side.B.X), R(side.B.Y) }, length = R(side.Length), thickness = side.Thickness is { } t ? R(t) : (float?)null,
+                        beyond = side.Beyond.ToString().ToLowerInvariant(), pieces = side.Pieces.Take(8) }),
+                    openings = room.Openings.Select(o => new { side = o.Side, kind = o.Kind.ToString().ToLowerInvariant(), from = R(o.From), to = R(o.To), bottom_z = R(o.Bottom), top_z = R(o.Top), sees_sky = o.Outdoors }),
+                    look = s.RoomLook.Preset switch { RoomProbePreset.ClearSky => "clear_sky", RoomProbePreset.Game => "game", _ => "own" },
+                    probes = s.RoomProbesNow.Select(e => new { id = e.Id, name = e.Name, position = new[] { R(e.Transform.Position.X), R(e.Transform.Position.Y), R(e.Transform.Position.Z) }, half_size = new[] { R(e.Transform.Scale.X), R(e.Transform.Scale.Y), R(e.Transform.Scale.Z) },
+                        yaw = R(EulerAngles.FromQuaternion(e.Transform.Rotation).Yaw), edge_scale = e.Properties.Probe is { } held ? new[] { held.EdgeScale.X, held.EdgeScale.Y, held.EdgeScale.Z } : null, sky_scale = e.Properties.Probe?.SkyScale, capture = e.Properties.Resource }),
+                    zones = s.RoomZonesNow.Select(e => new { id = e.Id, name = e.Name, base_center = new[] { R(e.Transform.Position.X), R(e.Transform.Position.Y), R(e.Transform.Position.Z) }, size = new[] { R(e.Transform.Scale.X), R(e.Transform.Scale.Y), R(e.Transform.Scale.Z) },
+                        yaw = R(EulerAngles.FromQuaternion(e.Transform.Rotation).Yaw), preset = e.Properties.Interior?.Preset }),
+                    indirect = s.RoomIndirectNow.Select(v => new { id = v.Id, name = v.Name, project = v.Own, min = new[] { R(v.Min.X), R(v.Min.Y), R(v.Min.Z) }, max = new[] { R(v.Max.X), R(v.Max.Y), R(v.Max.Z) }, priority = v.Light.Priority, group = v.Light.Group, interior = v.Light.Interior }),
+                    follows_walls = s.RoomFollows is { } follows ? follows && s.Settings.RoomLightFollows : (bool?)null, changed_by_hand = s.RoomFollows == false,
+                    findings = read.Findings.Select(RoomFinding), milliseconds = MathF.Round((float)read.Milliseconds)
+                };
             }
             case "api.construction":
             {
@@ -352,7 +419,9 @@ internal sealed partial class Automation
                 if (OptV3(c, "offset") is { } offset && offset != Vector3.Zero)
                     s.TransformBatch(created.Select(s.Document.TryGetObject).OfType<ScenePlacement>().ToDictionary(o => o.Id, o => o.Transform with { Position = o.Transform.Position + offset }));
                 s.SelectMany(created);
-                return new { ok = true, created, error = s.Error };
+                // Each copy stands for one: fewer means that some cannot be copied.
+                int left = Ids(c, "ids").Distinct().Count() - created.Count;
+                return new { ok = true, created, error = s.Error, not_copied = left > 0 ? left : (int?)null };
             }
 
             // --- Prefabs -----------------------------------------------------------------------------
@@ -515,6 +584,7 @@ internal sealed partial class Automation
                 if (c.TryGetProperty("icons", out var icons)) s.ShowMarkers = icons.GetBoolean();
                 // How the doors around the camera open.
                 if (c.TryGetProperty("door_openings", out var doorOpenings)) _window.SetDoorOpenings(doorOpenings.GetBoolean());
+                if (c.TryGetProperty("sun_caps", out var sunCaps)) s.ShowSunCaps = sunCaps.GetBoolean();
                 // Quest variants shown beside the game's default state: "default", "all" or names.
                 if (c.TryGetProperty("variants", out var variants))
                     s.SetVariants(variants.ValueKind == JsonValueKind.Array ? VariantSelection.Of(false, variants.EnumerateArray().Select(n => n.GetString()!))
@@ -525,7 +595,7 @@ internal sealed partial class Automation
                             var name => VariantSelection.Of(false, [name])
                         });
                 return new { ok = true, layer = s.Layer.ToString(), shading = v.Renderer.Shading.ToString(), night = v.Renderer.NightPreview, game_faces = v.Renderer.GameFaces, decals = v.Renderer.ShowDecals,
-                    show_collision = s.ShowCollision, show_occluders = s.ShowOccluders, door_openings = s.ShowDoorOpenings, shadings = Enum.GetNames<SceneShading>(),
+                    show_collision = s.ShowCollision, show_occluders = s.ShowOccluders, door_openings = s.ShowDoorOpenings, sun_caps = s.ShowSunCaps, shadings = Enum.GetNames<SceneShading>(),
                     variants = new { all = s.Variants.All, shown = s.Variants.Names.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
                         hidden_here = s.NearbyVariants().Where(n => !s.Variants.Shows(n.Name)).Take(60).Select(n => new { name = n.Name, objects = n.Objects, distance = R(n.Distance) }).ToArray() } };
             }
@@ -569,9 +639,12 @@ internal sealed partial class Automation
             {
                 var report = await s.CheckProjectAsync();
                 if (report is null) return new { ok = false, error = "Open the game first." };
+                var (lit, dark) = await s.CheckRoomLights();
+                if (dark > 0) report = report with { NotChecked = report.NotChecked.Add($"Room light: {dark} probe(s) stand where no closed room could be read (go there, wait_for_streaming, or see room_light).") };
                 return new
                 {
-                    ok = true, errors = report.Errors, warnings = report.Warnings,
+                    ok = true, errors = report.Errors, warnings = report.Warnings + lit.Sum(r => r.Findings.Length),
+                    room_light = new { rooms = lit.Count, findings = lit.SelectMany(r => r.Findings.Select(RoomFinding)) },
                     findings = report.Findings.Select(f => new { check = f.Check, severity = f.Severity, target = f.Target, detail = f.Detail, position = f.Position is { } q ? new[] { MathF.Round(q.X, 2), MathF.Round(q.Y, 2), MathF.Round(q.Z, 2) } : null }).ToArray(),
                     not_checked = report.NotChecked
                 };
@@ -625,6 +698,14 @@ internal sealed partial class Automation
 
     private static float R(float v) => MathF.Round(v, 3);
     private static float[] A(Vector3 v) => [R(v.X), R(v.Y), R(v.Z)];
+    private static object RoomFinding(RoomLightChecks.Finding f) => new
+    {
+        problem = f.Problem switch { RoomLightChecks.Problem.NoProbe => "no_probe", RoomLightChecks.Problem.WallOutside => "wall_outside", RoomLightChecks.Problem.Gap => "gap", RoomLightChecks.Problem.NextRoom => "next_room", RoomLightChecks.Problem.IndirectEnds => "indirect_ends", RoomLightChecks.Problem.IndirectTwice => "indirect_twice", _ => "game_light" },
+        at = new[] { MathF.Round(f.At.X, 2), MathF.Round(f.At.Y, 2), MathF.Round(f.At.Z, 2) }, metres = f.Problem is RoomLightChecks.Problem.GameLight or RoomLightChecks.Problem.IndirectEnds or RoomLightChecks.Problem.IndirectTwice ? (float?)null : MathF.Round(f.Amount, 2),
+        area = f.Problem is RoomLightChecks.Problem.IndirectEnds or RoomLightChecks.Problem.IndirectTwice ? MathF.Round(f.Amount, 2) : (float?)null, id = f.Subject, name = f.Name, side = f.Side,
+        lights = f.Lights.IsEmpty ? null : f.Lights.Select(l => new { id = l.Id, name = l.Name, at = new[] { MathF.Round(l.At.X, 2), MathF.Round(l.At.Y, 2), MathF.Round(l.At.Z, 2) }, lux = MathF.Round(l.Lux, 2) })
+    };
+
     private static object Euler(Quaternion q)
     {
         var e = EulerAngles.FromQuaternion(q);
@@ -652,7 +733,7 @@ internal sealed partial class Automation
         return new { idle = IsIdle(s, v), resident_sectors = m?.ResidentSectors ?? 0, pending_sectors = m?.PendingSectors ?? 0, pending_meshes = m?.PendingMeshes ?? 0, uploads = v.Renderer.PendingWorldUploads };
     }
 
-    private static bool IsIdle(StudioSession s, ViewportController v) => s.StreamMetrics is { } m && m.PendingSectors == 0 && m.PendingMeshes == 0 && m.ActiveWorkers == 0 && v.Renderer.PendingWorldUploads == 0;
+    private static bool IsIdle(StudioSession s, ViewportController v) => s.StreamMetrics is { } m && m.PendingSectors == 0 && m.PendingMeshes == 0 && m.ActiveWorkers == 0 && v.Renderer.PendingWorldUploads == 0 && !s.RoomFollowPending;
 
     // Waits for the sectors and meshes around the camera (three quiet checks in a row).
     private static async Task<bool> WaitIdle(ViewportController v, int timeoutMs)
@@ -748,6 +829,8 @@ internal sealed partial class Automation
         probe = p.Probe is { } probe ? new { edge_scale = new[] { probe.EdgeScale.X, probe.EdgeScale.Y, probe.EdgeScale.Z }, ambient_mode = probe.AmbientMode, neighbor_mode = probe.NeighborMode, emissive_scale = probe.EmissiveScale, streaming_distance = probe.StreamingDistance, priority = probe.Priority, all_in_shadow = probe.AllInShadow, hide_sky_color = probe.HideSkyColor, sky_scale = probe.SkyScale, light_channels = probe.LightChannels, volume_channels = probe.VolumeChannels } : null,
         alpha = p.Kind == ElementKind.Decal ? p.Alpha : (float?)null, occluder_type = p.Kind == ElementKind.Occluder ? p.OccluderType : null, autohide = p.Kind == ElementKind.Occluder ? p.AutohideScale : (int?)null,
         door = p.Door is { } d ? new { type = d.DoorType, state = d.InitialState, opening = d.Opening, close_delay = d.CloseDelay, auto_close = d.ClosesAutomatically, speed = d.OpeningSpeed, player_can_toggle_lock = d.PlayerCanToggleLock } : null,
+        indirect = p.Indirect is { } gi ? new { points = gi.Points.Length, triangles = gi.Triangles.Length / 3, min = new[] { R(gi.Bounds.Min.X), R(gi.Bounds.Min.Y), R(gi.Bounds.Min.Z) }, max = new[] { R(gi.Bounds.Max.X), R(gi.Bounds.Max.Y), R(gi.Bounds.Max.Z) },
+            group = gi.Group, priority = gi.Priority, interior = gi.Interior, runtime = gi.Runtime } : null,
         // An interior zone: what it is set to, and what it is heard with once its preset has filled the blanks.
         interior = p.Interior is { } z ? new
         {
@@ -877,6 +960,7 @@ internal sealed partial class Automation
             case "rename": ok = ids.Count == 1 && s.Rename(ids[0], Str(c, "name") ?? ""); break;
             case "color": ok = s.SetColor(objects, folders, Str(c, "color")); break;
             case "delete_folder": ok = ids.Count == 1 && s.DeleteFolder(ids[0], c.TryGetProperty("with_contents", out var w) && w.ValueKind == JsonValueKind.True); break;
+            case "sun_cap": case "not_sun_cap": ok = s.SetSunCaps(objects, action == "sun_cap"); if (!ok && s.Error.Length == 0) throw new InvalidOperationException(s.Status); break;
             case "active": s.ActiveFolder = folder; s.OutlinerVersion++; break;
             default: throw new ArgumentException("Unknown outliner action " + action);
         }
@@ -890,7 +974,7 @@ internal sealed partial class Automation
             folders = outliner.Folders.Values.OrderBy(x => outliner.PathOf(x.Id), StringComparer.OrdinalIgnoreCase)
                 .Select(x => new { id = x.Id, name = x.Name, path = outliner.PathOf(x.Id), parent = x.Parent, color = x.Color, objects = s.ObjectsIn(x.Id).Count }).ToArray(),
             total = items.Count,
-            objects = items.Take(limit).Select(i => new { id = i.Id, name = i.Name, kind = i.Kind.ToString(), folder = outliner.FolderOf(i.Id), color = outliner.EntryOf(i.Id).Color, hidden = outliner.EntryOf(i.Id).Hidden ? true : (bool?)null }).ToArray()
+            objects = items.Take(limit).Select(i => new { id = i.Id, name = i.Name, kind = i.Kind.ToString(), folder = outliner.FolderOf(i.Id), color = outliner.EntryOf(i.Id).Color, hidden = outliner.EntryOf(i.Id).Hidden ? true : (bool?)null, sun_cap = outliner.EntryOf(i.Id).SunCap ? true : (bool?)null }).ToArray()
         };
     }
 
@@ -1256,7 +1340,7 @@ internal sealed partial class Automation
         foreach (var item in items)
         {
             string kindName = item.GetProperty("kind").GetString()!.Replace("_", "");
-            var kind = kindName.ToLowerInvariant() is "probe" or "envprobe" ? ElementKind.ReflectionProbe : Enum.Parse<ElementKind>(kindName, true);
+            var kind = kindName.ToLowerInvariant() is "probe" or "envprobe" ? ElementKind.ReflectionProbe : kindName.ToLowerInvariant() is "gi" ? ElementKind.IndirectLight : Enum.Parse<ElementKind>(kindName, true);
             var lightType = Str(item, "light_type") is { } lt ? Enum.Parse<LightKind>(lt, true) : LightKind.Point;
             var properties = ElementProperties.Preset(kind, lightType);
             SourceAnchor? template = null;
@@ -1293,11 +1377,13 @@ internal sealed partial class Automation
             if (kind == ElementKind.ReflectionProbe) scale = Scale(item) ?? new Vector3(5);
             // An interior zone is a box: "size" [width, depth, height] in metres, standing on "position" (the centre of its base).
             if (kind == ElementKind.Interior) scale = item.TryGetProperty("size", out var zoneSize) ? V3(zoneSize) : Scale(item) ?? StudioSession.DefaultInteriorSize;
+            // An indirect light volume: a box of "size", or an "outline" in metres around the position (its scale is then one).
+            if (kind == ElementKind.IndirectLight) scale = item.TryGetProperty("size", out var litSize) ? V3(litSize) : Scale(item) ?? (properties.Indirect!.Points.AsSpan().SequenceEqual(new IndirectLightSettings().Points.AsSpan()) ? StudioSession.DefaultIndirectSize : Vector3.One);
             // A plant clearing is a box the same way; the game's plants inside it are left out at export.
             if (kind == ElementKind.PlantClearing) scale = item.TryGetProperty("size", out var clearingSize) ? V3(clearingSize) : Scale(item) ?? PlantClearings.DefaultSize;
             // A gameplay zone: a box of "size" standing on "position", or an "outline" in metres around it (then its scale is one).
             if (kind == ElementKind.Zone) scale = properties.Zone is { IsBox: false } ? Scale(item) ?? Vector3.One : item.TryGetProperty("size", out var areaSize) ? V3(areaSize) : Scale(item) ?? StudioSession.DefaultZoneSize;
-            string name = Str(item, "name") ?? (kind == ElementKind.Light ? $"{properties.LightType} light" : kind == ElementKind.Interior ? "Interior zone" : kind == ElementKind.PlantClearing ? "Plant clearing"
+            string name = Str(item, "name") ?? (kind == ElementKind.Light ? $"{properties.LightType} light" : kind == ElementKind.Interior ? "Interior zone" : kind == ElementKind.PlantClearing ? "Plant clearing" : kind == ElementKind.IndirectLight ? "Indirect light"
                 : kind == ElementKind.Zone ? properties.Zone?.Kind switch { ZoneKind.Security => "Security area", ZoneKind.PoliceFree => "Police-free area", _ => "Zone" } : kind.ToString());
             elements.Add(new AuthoredElement(AuthoredElement.NewId(), name, properties, new(position, rotation, scale)) { Template = template });
         }
@@ -1353,6 +1439,20 @@ internal sealed partial class Automation
             if (q.TryGetProperty("light_channels", out var lightMask)) probe = probe with { LightChannels = lightMask.GetUInt32() };
             if (q.TryGetProperty("volume_channels", out var volumeMask)) probe = probe with { VolumeChannels = volumeMask.GetUInt32() };
             p = p with { Probe = probe };
+        }
+        if (p.Kind == ElementKind.IndirectLight)
+        {
+            var q = j.TryGetProperty("indirect", out var nestedLight) && nestedLight.ValueKind == JsonValueKind.Object ? nestedLight : j; var light = p.Indirect ?? new IndirectLightSettings();
+            if (q.TryGetProperty("outline", out var around))
+            {
+                var shape = IndirectLightSettings.Prism([.. around.EnumerateArray().Select(o => new Vector2(o[0].GetSingle(), o[1].GetSingle()))], 0, OptFloat(q, "height") ?? throw new ArgumentException("indirect.height: metres, with an outline"));
+                light = light with { Points = shape.Points, Triangles = shape.Triangles };
+            }
+            if (Str(q, "group") is { } group) light = light with { Group = group };
+            if (q.TryGetProperty("priority", out var rank)) light = light with { Priority = rank.GetUInt32() };
+            if (q.TryGetProperty("interior", out var indoors)) light = light with { Interior = indoors.GetBoolean() };
+            if (q.TryGetProperty("runtime", out var live)) light = light with { Runtime = live.GetBoolean() };
+            p = p with { Indirect = light };
         }
         if (Str(j, "light_type") is { } lt) p = p with { LightType = Enum.Parse<LightKind>(lt, true) };
         if (j.TryGetProperty("color", out var col) && col.ValueKind == JsonValueKind.Array) p = p with { Color = V3(col), Temperature = j.TryGetProperty("temperature", out _) ? p.Temperature : -1 };

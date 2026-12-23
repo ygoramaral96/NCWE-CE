@@ -59,6 +59,9 @@ public static class LightNodeState
 		Interlocked.Increment(ref _version);
 	}
 
+	// The game light at this game position, or null when no light node matches.
+	public static LightNode? At(Vector3 game) => Lights.TryGetValue(Key(game), out LightNode? node) && node.Unit != DirectUnit ? node : null;
+
 	// The mask of the game light at this view-space position, or null when no light node matches.
 	public static uint? ChannelAtView(Vector3 viewPosition)
 	{

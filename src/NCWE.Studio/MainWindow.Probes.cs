@@ -15,14 +15,16 @@ public sealed partial class MainWindow
     private void ShowProbeEditor(StudioSession session, ScenePlacement? selected)
     {
         var p = selected?.ElementProperties;
-        bool show = p?.Kind == ElementKind.ReflectionProbe;
+        bool show = p?.Kind is ElementKind.ReflectionProbe or ElementKind.IndirectLight;
         ProbeSection.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show) { _shownProbe = null; _shownProbeId = null; return; }
         ProbeEditor.IsHitTestVisible = selected!.CanEdit && !selected.Deleted && !session.Document.ReadOnly;
         if (p == _shownProbe && selected.Id == _shownProbeId) return;
         _shownProbe = p; _shownProbeId = selected.Id;
         ProbeEditor.Children.Clear();
-        var settings = p!.Probe ?? new ReflectionProbeSettings();
+        ProbeSection.Header = p!.Indirect is null ? Loc.T("ENV probe") : Loc.T("Indirect light");
+        if (p.Indirect is { } indirect) { ShowIndirectEditor(selected.Id, indirect, selected.Transform.Scale); return; }
+        var settings = p.Probe ?? new ReflectionProbeSettings();
         var id = selected.Id;
         void Apply(Func<ReflectionProbeSettings, ReflectionProbeSettings> change)
         {
@@ -61,6 +63,28 @@ public sealed partial class MainWindow
         sky.Click += (_, _) => Apply(p => p with { HideSkyColor = sky.IsChecked == true });
         ProbeEditor.Children.Add(sky);
         Number("Sky scale", settings.SkyScale, 0, 100, (p,v) => p with { SkyScale = v });
+    }
+
+    // A volume of indirect light, the game's (then a copy of the project's takes its place) or the project's: its shape
+    // is moved, turned and sized with the tools.
+    private void ShowIndirectEditor(string id, NCWE.Core.Lights.IndirectLightSettings light, Vector3 scale)
+    {
+        void Apply(Func<NCWE.Core.Lights.IndirectLightSettings, NCWE.Core.Lights.IndirectLightSettings> change)
+        {
+            if (Session is not { Selected: { } item } s || item.Id != id || item.ElementProperties is not { Indirect: { } now } current) return;
+            if (s.UpdateSelectedElement(current with { Indirect = change(now) }, Loc.T("Edit indirect light")) && s.SelectedId == id) _shownProbe = s.SelectedElementProperties;
+        }
+        ProbeEditor.Children.Add(new TextBlock { Text = StudioSession.DescribeIndirect(light, scale), TextWrapping = TextWrapping.Wrap, FontSize = 12 });
+        ProbeEditor.Children.Add(new TextBlock { Text = Loc.T("The game lights surfaces inside it with the bounced light it has stored for the place. It should end at walls, not in the middle of a room, and not cover another one. Studio does not show what it does."), TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = .75 });
+        var priority = new NumberBox { Header = Loc.T("Priority"), Value = light.Priority, Minimum = 0, Maximum = 1000, SmallChange = 1 };
+        priority.ValueChanged += (_, args) => { if (double.IsFinite(args.NewValue)) Apply(l => l with { Priority = (uint)args.NewValue }); };
+        ProbeEditor.Children.Add(priority);
+        var groups = NCWE.Core.Lights.IndirectLightSettings.Groups;
+        var group = new ComboBox { Header = Loc.T("Group"), ItemsSource = groups.ToArray(), SelectedIndex = groups.IndexOf(light.Group), HorizontalAlignment = HorizontalAlignment.Stretch };
+        group.SelectionChanged += (_, _) => { if (group.SelectedIndex >= 0) Apply(l => l with { Group = groups[group.SelectedIndex] }); };
+        ProbeEditor.Children.Add(group);
+        var inside = new CheckBox { Content = Loc.T("Interior"), IsChecked = light.Interior }; inside.Click += (_, _) => Apply(l => l with { Interior = inside.IsChecked == true }); ProbeEditor.Children.Add(inside);
+        var runtime = new CheckBox { Content = Loc.T("Runtime"), IsChecked = light.Runtime }; runtime.Click += (_, _) => Apply(l => l with { Runtime = runtime.IsChecked == true }); ProbeEditor.Children.Add(runtime);
     }
 
     private static string ProbeModeLabel(string value) => value switch

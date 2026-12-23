@@ -19,7 +19,7 @@ namespace NCWE.Studio;
 public sealed partial class MainWindow
 {
     // An element kind in words: its name, or a phrase where the name is a run of words.
-    private static string KindName(ElementKind kind) => kind == ElementKind.PlantClearing ? Loc.T("Plant clearing") : kind.ToString();
+    private static string KindName(ElementKind kind) => kind switch { ElementKind.PlantClearing => Loc.T("Plant clearing"), ElementKind.IndirectLight => Loc.T("Indirect light"), _ => kind.ToString() };
     internal bool _updatingInspector;
     private bool _formattersReady, _suppressInspectorSwitch;
     internal object? _inspected;

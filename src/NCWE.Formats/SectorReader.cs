@@ -474,6 +474,7 @@ public static class SectorReader
             Radius = l.Radius > 0 ? l.Radius : .01f, InnerAngle = l.InnerAngle, OuterAngle = l.OuterAngle, Shadows = l.EnableLocalShadows
         },
         worldStaticParticleNode p => new(ElementKind.Particle) { Resource = p.ParticleSystem.DepotPath.GetResolvedText() ?? "" },
+        worldGIShapeNode g => IndirectLightNodes.Read(g) is { } indirect ? new(ElementKind.IndirectLight) { Indirect = indirect } : null,
         worldEffectNode e => new(ElementKind.Effect) { Resource = e.Effect.DepotPath.GetResolvedText() ?? "" },
         worldStaticSoundEmitterNode s => new(ElementKind.Sound) { Radius = s.Radius > 0 ? s.Radius : .01f, SoundEvent = SoundEvent(s) },
         worldStaticDecalNode d => new(ElementKind.Decal)

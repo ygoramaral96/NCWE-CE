@@ -85,10 +85,10 @@ internal sealed partial class StudioSession
             var transform = selected && _previews is not null && _previews.TryGetValue(zone.Id, out var moved) ? moved : zone.Transform;
             if (!selected && Vector3.DistanceSquared(transform.Position, eye) > range2) continue;
             bool hover = Layer == EditLayer.Interior && _hoverShape == zone.Id && !selected;
-            var color = zone.Properties.Kind == ElementKind.PlantClearing ? PlantClearingColor : InteriorColor;
+            var color = zone.Properties.Kind switch { ElementKind.PlantClearing => PlantClearingColor, ElementKind.IndirectLight => IndirectLightColor, _ => InteriorColor };
             var line = selected ? SelectedCollision : hover ? HoverOutline : Dimmed(color, fade ? .35f : .95f);
             float alpha = selected ? SelectedAlpha * .6f : hover ? HoverAlpha * .6f : fade ? FadedAlpha : FillAlpha * .6f;
-            AddShape(_renderer.OverlayLines, _renderer.OverlayFills, InteriorBox, InteriorModel(transform), line, selected ? SelectedCollision : color, alpha, eye);
+            AddShape(_renderer.OverlayLines, _renderer.OverlayFills, zone.Properties.Indirect is { } lit ? IndirectShape(lit) : InteriorBox, zone.Properties.Indirect is null ? InteriorModel(transform) : transform.GameMatrix, line, selected ? SelectedCollision : color, alpha, eye);
         }
     }
 
@@ -104,7 +104,7 @@ internal sealed partial class StudioSession
         foreach (var zone in InteriorBoxes)
         {
             if (!IsShown(zone.Id) || Vector3.DistanceSquared(zone.Transform.Position, origin) > range2) continue;
-            if (!Matrix4x4.Invert(InteriorModel(zone.Transform), out var inverse)) continue;
+            if (!Matrix4x4.Invert(LayerBox(zone, zone.Transform), out var inverse)) continue;
             var o = Vector3.Transform(origin, inverse); var d = Vector3.TransformNormal(direction, inverse);
             float enter = float.NegativeInfinity, exit = float.PositiveInfinity; bool miss = false;
             for (int axis = 0; axis < 3 && !miss; axis++)
@@ -118,7 +118,7 @@ internal sealed partial class StudioSession
             if (enter > 0) { if (enter < nearest) { nearest = enter; entered = zone.Id; } }
             else
             {
-                var size = Vector3.Abs(zone.Transform.Scale); float volume = size.X * size.Y * size.Z;
+                var size = Vector3.Abs(zone.Transform.Scale); if (zone.Properties.Indirect is { } own) size *= own.Bounds.Max - own.Bounds.Min; float volume = size.X * size.Y * size.Z;
                 if (volume < smallest) { smallest = volume; around = zone.Id; }
             }
         }
@@ -129,7 +129,7 @@ internal sealed partial class StudioSession
     {
         var eye = Coordinates.ViewToGame(Camera.Eye); float range2 = InteriorRange * InteriorRange;
         return InteriorBoxes.Where(z => IsShown(z.Id) && Vector3.DistanceSquared(z.Transform.Position, eye) <= range2
-            && ProjectView(Coordinates.GameToView(Vector3.Transform(new Vector3(0, 0, .5f), z.Transform.GameMatrix)), frame, viewport) is { } s && s.X >= min.X && s.Y >= min.Y && s.X <= max.X && s.Y <= max.Y)
+            && ProjectView(Coordinates.GameToView(Vector3.Transform(Vector3.Zero, LayerBox(z, z.Transform))), frame, viewport) is { } s && s.X >= min.X && s.Y >= min.Y && s.X <= max.X && s.Y <= max.Y)
             .Select(z => z.Id).ToList();
     }
 }

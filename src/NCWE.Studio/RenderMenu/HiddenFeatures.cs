@@ -461,11 +461,37 @@ public static partial class RenderMenu
 				}
 				list.Children.Add(row);
 			}
+			await AddRoomLightsAsync(session, dialog, list);
 			await shown;
 		}
 		catch (Exception ex)
 		{
 			StudioLog.Error(Part, "project check failed", ex);
+		}
+	}
+
+	// The light of the rooms with probes (RoomLightChecks): advice under the problems that stop an export.
+	private static async Task AddRoomLightsAsync(StudioSession session, ContentDialog dialog, StackPanel list)
+	{
+		var (rooms, notRead) = await session.CheckRoomLights();
+		var found = rooms.SelectMany(r => r.Findings).ToArray();
+		TextBlock Line(string text) => new() { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+		if (rooms.Count > 0)
+			list.Children.Add(Line(found.Length == 0 ? Loc.F("Light of the rooms: nothing to point out in {0} room(s).", rooms.Count)
+				: Loc.F("Light of the rooms: {0} thing(s) to look at in {1} room(s). They do not stop the export.", found.Length, rooms.Count)));
+		if (notRead > 0) list.Children.Add(Line(Loc.F("{0} probe(s) stand where no closed room could be read: go near them and check again.", notRead)));
+		foreach (var finding in found)
+		{
+			var row = new Grid { ColumnSpacing = 8, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
+			row.Children.Add(Line(StudioSession.Tell(finding)));
+			if (finding.Subject != null)
+			{
+				var go = new Button { Content = new TextBlock { Text = L.T("Focus"), FontSize = 12 }, Padding = new Thickness(8, 3, 8, 3) };
+				go.Click += (_, _) => Guard("room light go", () => { session.GoToFinding(finding); dialog.Hide(); });
+				Grid.SetColumn(go, 1);
+				row.Children.Add(go);
+			}
+			list.Children.Add(row);
 		}
 	}
 

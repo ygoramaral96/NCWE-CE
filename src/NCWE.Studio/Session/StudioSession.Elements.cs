@@ -32,7 +32,7 @@ internal sealed partial class StudioSession
     // The elements as an array, made again when they change: what walks them on every frame (their
     // icons, the interiors' boxes) does not walk the dictionary's tree each time.
     private object? _elementListOf;
-    private AuthoredElement[] _elementList = [], _interiorList = [], _plantClearingList = [];   // (and _zoneList: StudioSession.Zones)
+    private AuthoredElement[] _elementList = [], _interiorList = [], _plantClearingList = [], _indirectList = [];   // (and _zoneList: StudioSession.Zones)
     private AuthoredElement[] ElementList
     {
         get
@@ -43,6 +43,7 @@ internal sealed partial class StudioSession
                 _elementListOf = elements; _elementList = [.. elements.Values];
                 _interiorList = [.. _elementList.Where(e => e.Properties.Kind == ElementKind.Interior)];
                 _plantClearingList = [.. _elementList.Where(e => e.Properties.Kind == ElementKind.PlantClearing).OrderBy(e => e.Id, StringComparer.Ordinal)];
+                _indirectList = [.. _elementList.Where(e => e.Properties.Indirect is not null)];
                 _zoneList = [.. _elementList.Where(e => e.Properties.Kind == ElementKind.Zone)];
             }
             return _elementList;
@@ -177,7 +178,7 @@ internal sealed partial class StudioSession
     {
         ElementKind.NativeInteraction => "Interaction",
         ElementKind.Workspot => "Interaction", ElementKind.NpcSpawner => "Npc", ElementKind.Community => "Community", ElementKind.CrowdExclusion or ElementKind.PlantClearing => "Zone",
-        ElementKind.ReflectionProbe => "Light", ElementKind.Light => "Light", ElementKind.Sound or ElementKind.CustomSound or ElementKind.Interior => "Sound", ElementKind.Decal => "Decal", ElementKind.Door => "Door", ElementKind.Entity => "Entity", ElementKind.Zone => "Zone", _ => "Effect"
+        ElementKind.ReflectionProbe or ElementKind.IndirectLight => "Light", ElementKind.Light => "Light", ElementKind.Sound or ElementKind.CustomSound or ElementKind.Interior => "Sound", ElementKind.Decal => "Decal", ElementKind.Door => "Door", ElementKind.Entity => "Entity", ElementKind.Zone => "Zone", _ => "Effect"
     };
 
     // Project elements as icons (called from UpdateIcons).
@@ -196,7 +197,7 @@ internal sealed partial class StudioSession
             var at = selected && _previews is not null && _previews.TryGetValue(element.Id, out var moved) ? moved : element.Transform;
             // An interior zone shows its icon at the middle of its box, not on its floor.
             var position = Coordinates.GameToView(element.Properties.Kind is ElementKind.Interior or ElementKind.PlantClearing ? Vector3.Transform(new Vector3(0, 0, .5f), at.GameMatrix)
-                : element.Properties.Zone is { } shaped ? Vector3.Transform(shaped.Centre, at.GameMatrix) : at.Position);
+                : element.Properties.Indirect is { } lit ? Vector3.Transform((lit.Bounds.Min + lit.Bounds.Max) / 2, at.GameMatrix) : element.Properties.Zone is { } shaped ? Vector3.Transform(shaped.Centre, at.GameMatrix) : at.Position);
             float distance = Vector3.Distance(position, eye);
             if (distance > range && !selected) continue;
             if (ProjectView(position, frame, viewport) is not { } screen || screen.X < -20 || screen.Y < -20 || screen.X > viewport.X + 20 || screen.Y > viewport.Y + 20) continue;
@@ -205,7 +206,7 @@ internal sealed partial class StudioSession
             {
                 ElementKind.Light => new Vector4(p.DisplayColor, 1), ElementKind.Sound => new(.35f, .75f, 1f, 1), ElementKind.Decal => new(.78f, .82f, .58f, 1),
                 ElementKind.CustomSound => IsMissingSound(p) ? new(1f, .32f, .3f, 1) : CustomSoundColor,
-                ElementKind.Door => DoorIconColor(p.Door), ElementKind.Entity => new(.55f, .85f, .75f, 1), ElementKind.Interior => InteriorColor, ElementKind.PlantClearing => PlantClearingColor, ElementKind.Zone => p.Zone?.Color ?? new(.74f, .56f, 1f, 1),
+                ElementKind.Door => DoorIconColor(p.Door), ElementKind.Entity => new(.55f, .85f, .75f, 1), ElementKind.Interior => InteriorColor, ElementKind.PlantClearing => PlantClearingColor, ElementKind.IndirectLight => IndirectLightColor, ElementKind.Zone => p.Zone?.Color ?? new(.74f, .56f, 1f, 1),
                 // The coverage view: a probe's icon and box in the colour it paints with.
                 ElementKind.ReflectionProbe when D3DRenderer.ProbeCoverage => new(ProbeCoverageState.ColorOf(element.Id), 1), _ => new(1f, .45f, .85f, 1)
             };
@@ -247,6 +248,8 @@ internal sealed partial class StudioSession
                 D3DRenderer.AddBox(_renderer.OverlayLines, new(-edge, edge), t.ViewMatrix, tint with { W = .45f });
                 continue;
             }
+            // The game's own; the project's are drawn with the zones.
+            if (p.Indirect is { } lit) { if (item.Element is null) AddShape(_renderer.OverlayLines, null, IndirectShape(lit), t.GameMatrix, IndirectLightColor, IndirectLightColor, 0, default); continue; }
             if (p.Kind == ElementKind.Decal) { D3DRenderer.AddBox(_renderer.OverlayLines, new(new(-.5f), new(.5f)), t.ViewMatrix, color with { W = 1 }); continue; }
             if (p.Kind == ElementKind.CustomSound)
             {

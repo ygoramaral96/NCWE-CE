@@ -29,17 +29,22 @@ public sealed record ProjectDelta
     public ImmutableDictionary<string, OutlinerEntry?> Entries { get; init; } = ImmutableDictionary<string, OutlinerEntry?>.Empty;
     // Source baselines only ever grow: a delta adds them.
     public ImmutableDictionary<ulong, ResourceIdentity> Sources { get; init; } = ImmutableDictionary<ulong, ResourceIdentity>.Empty;
+    // Room dividers set or removed (null); null when none changed (not written).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableDictionary<string, RoomDivider?>? RoomDividers { get; init; }
     // Splines set to a new value, and those removed (a JSON null); null when none changed (not written).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableDictionary<string, JsonElement>? Splines { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableDictionary<string, Lights.RoomLight?>? RoomLights { get; init; }
 
     [JsonIgnore]
-    public bool IsEmpty => (Splines is null || Splines.IsEmpty) && Name is null && Modified.IsEmpty && Added.IsEmpty && Roads.IsEmpty && Elements.IsEmpty && Collisions.IsEmpty && Traffic.IsEmpty
-        && CrowdProfiles.IsEmpty && Elevators.IsEmpty && Terrain.IsEmpty && Materials.IsEmpty && Notes.IsEmpty && NavZones.IsEmpty && NavTiles.IsEmpty && Folders.IsEmpty && Entries.IsEmpty && Sources.IsEmpty;
+    public bool IsEmpty => (Splines is null || Splines.IsEmpty) && (RoomLights is null || RoomLights.IsEmpty) && Name is null && Modified.IsEmpty && Added.IsEmpty && Roads.IsEmpty && Elements.IsEmpty && Collisions.IsEmpty && Traffic.IsEmpty
+        && (RoomDividers is null || RoomDividers.IsEmpty) && CrowdProfiles.IsEmpty && Elevators.IsEmpty && Terrain.IsEmpty && Materials.IsEmpty && Notes.IsEmpty && NavZones.IsEmpty && NavTiles.IsEmpty && Folders.IsEmpty && Entries.IsEmpty && Sources.IsEmpty;
 
     [JsonIgnore]
-    public int Count => (Name is null ? 0 : 1) + Modified.Count + Added.Count + Roads.Count + Elements.Count + Collisions.Count + Traffic.Count + Elevators.Count + Terrain.Count + Materials.Count + Notes.Count
-        + CrowdProfiles.Count + NavZones.Count + NavTiles.Count + Folders.Count + Entries.Count + Sources.Count;
+    public int Count => (Name is null ? 0 : 1) + (RoomDividers?.Count ?? 0) + Modified.Count + Added.Count + Roads.Count + Elements.Count + Collisions.Count + Traffic.Count + Elevators.Count + Terrain.Count + Materials.Count + Notes.Count
+        + CrowdProfiles.Count + NavZones.Count + NavTiles.Count + Folders.Count + Entries.Count + Sources.Count + (RoomLights?.Count ?? 0);
 
     // --- Difference --------------------------------------------------------------------------------
 
@@ -61,8 +66,10 @@ public sealed record ProjectDelta
             Terrain = Diff(b.Terrain, a.Terrain),
             Materials = Diff(b.Materials, a.Materials),
             Notes = Diff(b.Notes, a.Notes),
+            RoomDividers = RoomDivider.OrNone(Diff(b.RoomDividers, a.RoomDividers)),
             NavZones = Diff(b.NavZones, a.NavZones),
             NavTiles = Diff(b.NavTiles, a.NavTiles),
+            RoomLights = OrNone(Diff(b.RoomLights, a.RoomLights)),
             Folders = Diff(outlinerBefore.Folders, outlinerAfter.Folders),
             Entries = Diff(outlinerBefore.Entries, outlinerAfter.Entries),
             Sources = ReferenceEquals(before.Sources, after.Sources) ? ImmutableDictionary<ulong, ResourceIdentity>.Empty
@@ -86,6 +93,9 @@ public sealed record ProjectDelta
         foreach (var (id, item) in delta.Roads) Carry((item ?? before.Roads[id]).Replaces);
         return ReferenceEquals(modified, delta.Modified) ? delta : delta with { Modified = modified };
     }
+
+    // Not written when there is nothing in it.
+    private static ImmutableDictionary<string, T>? OrNone<T>(ImmutableDictionary<string, T> entries) => entries.IsEmpty ? null : entries;
 
     private static ImmutableDictionary<string, T?> Diff<T>(ImmutableDictionary<string, T>? before, ImmutableDictionary<string, T>? after) where T : class
     {
@@ -128,8 +138,10 @@ public sealed record ProjectDelta
             Terrain = Apply(changes.Terrain, Terrain, skip?.Terrain),
             Materials = Apply(changes.Materials, Materials, skip?.Materials),
             Notes = Apply(changes.Notes, Notes, skip?.Notes),
+            RoomDividers = RoomDividers is null ? changes.RoomDividers : RoomDivider.OrNone(Apply(changes.RoomDividers, RoomDividers, skip?.RoomDividers)),
             NavZones = Apply(changes.NavZones, NavZones, skip?.NavZones),
             NavTiles = Apply(changes.NavTiles, NavTiles, skip?.NavTiles),
+            RoomLights = RoomLights is null ? changes.RoomLights : OrNone(Apply(changes.RoomLights, RoomLights, skip?.RoomLights)),
             Outliner = nextOutliner
         }, this, skip);
     }
@@ -160,7 +172,9 @@ public sealed record ProjectDelta
                 Elements = Without(result.Elements, other.Elements), Collisions = Without(result.Collisions, other.Collisions),
                 Traffic = Without(result.Traffic, other.Traffic), Elevators = Without(result.Elevators, other.Elevators), Terrain = Without(result.Terrain, other.Terrain), Materials = Without(result.Materials, other.Materials), Notes = Without(result.Notes, other.Notes),
                 CrowdProfiles = Without(result.CrowdProfiles, other.CrowdProfiles),
+                RoomDividers = result.RoomDividers is null || other.RoomDividers is null ? result.RoomDividers : RoomDivider.OrNone(Without(result.RoomDividers, other.RoomDividers)),
                 NavZones = Without(result.NavZones, other.NavZones), NavTiles = Without(result.NavTiles, other.NavTiles),
+                RoomLights = result.RoomLights is null || other.RoomLights is null ? result.RoomLights : OrNone(Without(result.RoomLights, other.RoomLights)),
                 Folders = Without(result.Folders, other.Folders), Entries = Without(result.Entries, other.Entries),
                 Sources = result.Sources.RemoveRange(other.Sources.Keys)
             };
@@ -258,8 +272,10 @@ public sealed record ProjectDelta
         Add(Traffic, d => d.Traffic, (d, v) => d with { Traffic = v });
         Add(Elevators, d => d.Elevators, (d, v) => d with { Elevators = v });
         Add(Terrain, d => d.Terrain, (d, v) => d with { Terrain = v });
+        Add(RoomDividers ?? ImmutableDictionary<string, RoomDivider?>.Empty, d => d.RoomDividers ?? ImmutableDictionary<string, RoomDivider?>.Empty, (d, v) => d with { RoomDividers = v });
         Add(NavZones, d => d.NavZones, (d, v) => d with { NavZones = v });
         Add(NavTiles, d => d.NavTiles, (d, v) => d with { NavTiles = v });
+        Add(RoomLights ?? ImmutableDictionary<string, Lights.RoomLight?>.Empty, d => d.RoomLights ?? ImmutableDictionary<string, Lights.RoomLight?>.Empty, (d, v) => d with { RoomLights = v });
         Add(Entries, d => d.Entries, (d, v) => d with { Entries = v });
         Flush();
         return ProjectSplineHooks.AfterSplit(pieces, this);
