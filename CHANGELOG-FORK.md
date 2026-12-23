@@ -20,9 +20,12 @@ deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no
 - **Limites:** lâmpada sem sombra e sem piscar; telas e letreiros não iluminam a sonda; a sala refletida em metal ou vidro liso sai borrada; os reflexos
   nítidos que já existiam continuam só com as sondas do jogo. No modo de trabalho, de dia, as lâmpadas não iluminam a cena nem as sondas.
 - **1ª abertura:** os shaders de material mudaram e são compilados de novo (uns 8 a 10 minutos com a tela parada; não é travamento).
-- **Provado:** 629 testes; os 18 shaders que usam essa luz compilam; e o shader de verdade deu o mesmo que a conta testada em 40.960 pontos sorteados.
+- **Provado:** 1.016 testes com tudo junto; os 18 shaders que usam essa luz compilam; e o shader de verdade deu o mesmo que a conta testada em 40.960 pontos sorteados.
   A luz custou de 0,2 ms (8 sondas) a 1,5 ms (32 sondas cobrindo a tela toda) em 1080p numa RTX 3070 Ti de notebook, medida fora do Studio.
   No Studio, com um mapa grande: a força do céu muda a luz na proporção certa, a sala vizinha não muda, e a parede tem a mesma cor vista de fora.
+- **Corrigido na leitura da sala (veio com a "Luz da sala"):** com certas alturas de parede, o canto de um cômodo de kit era lido como 3 ou 4 lados
+  miúdos e uma passagem que não existe, e a sala virava corredor. Lido certo nas 11 alturas testadas (3 a 7 m); recanto, canto chanfrado e coluna
+  de verdade continuam valendo.
 - **Pesa no render do jogo:** 8 a 12 ms por quadro nesse mapa (de 27 para 22 fps num corredor, de 21 para 17 numa sala), bem mais que na medida isolada.
   O `probe_ambient_cost` só vale quando o quadro passa de uns 17 ms: abaixo disso ele conta a espera da tela. Falta comparar com o jogo.
 

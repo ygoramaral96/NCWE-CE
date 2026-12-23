@@ -116,7 +116,7 @@ public sealed class RoomSurvey
         var sides = Outline(region);
         for (int i = 0; i < sides.Count; i++) sides[i] = Settle(sides[i], cuts);
         // Not while arches are looked for: they are told by how much of their own side they take.
-        if (whole) Unite(sides, line => Settle(line, cuts));
+        if (whole) Unite(sides, line => Settle(line, cuts), (a, b, outward) => Faced(a, b, outward, cuts));
         var corners = Corners(sides);
         var made = new List<Side>(); var openings = new List<Opening>();
         for (int i = 0; i < sides.Count; i++)
@@ -599,7 +599,7 @@ public sealed class RoomSurvey
 
     // Posts and hollows of a wall split its side. It is one again: a wall that is hollows and posts all along, then what is
     // next to a long side and keeps to its face. A curve only ever turns one way, and stays as it is.
-    private static void Unite(List<Line> lines, Func<Line, Line> settle)
+    private static void Unite(List<Line> lines, Func<Line, Line> settle, Func<Vector2, Vector2, Vector2, bool> faced)
     {
         const float relief = .15f, few = 1.3f, many = 1;
         static Vector2 Start(Line l) => l.At + l.Along * l.From;
@@ -654,6 +654,8 @@ public sealed class RoomSurvey
                             float first = Turn(wall, s), then = Turn(s, past);
                             // Back to the way the wall goes, or the wall ends there: with posts in it, a curve is a curve still.
                             bool back = first * then < 0 && MathF.Abs(first + then) < .12f, corner = s.To - s.From < (first * then < 0 ? .5f : .3f) && MathF.Abs(first + then) > 1;
+                            // The frame of a door by the corner draws the end of the wall a little out of line.
+                            corner |= MathF.Abs(first) < .08f && MathF.Abs(then) > 1;
                             if (s.To - s.From > MathF.Min(few, (wall.To - wall.From) / 3) || !back && !corner) break;
                         }
                         lines[at] = way > 0 ? lines[at] with { To = Vector2.Dot(End(s) - wall.At, wall.Along) } : lines[at] with { From = Vector2.Dot(Start(s) - wall.At, wall.Along) };
@@ -661,6 +663,25 @@ public sealed class RoomSurvey
                     }
                 if (taken > 0) { more = true; break; }
             }
+        }
+
+        // Up there a kit wall may end in a hollow beside its post, and the corner reads as a few short sides. When none of
+        // them stands in the room (a pillar would) and the walls go on to a square corner lower down, it is where they meet.
+        const float hollow = .5f, reach = 1.2f;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var wall = lines[i]; int count = 1; if (wall.To - wall.From < many) continue;
+            while (count < lines.Count && lines[Next(i, count)] is var l && l.To - l.From < many) count++;
+            if (count < 2 || lines.Count - count < 2) continue;
+            var then = lines[Next(i, count)]; float turn = wall.Along.X * then.Along.Y - wall.Along.Y * then.Along.X; if (MathF.Abs(turn) < .97f) continue;
+            var gap = then.At - wall.At; var met = wall.At + wall.Along * ((gap.X * then.Along.Y - gap.Y * then.Along.X) / turn);
+            // How far out of the room a point is, by the wall it is farther out of.
+            float Out(Vector2 p) => MathF.Max(Vector2.Dot(p - wall.At, Outward(wall.Along)), Vector2.Dot(p - then.At, Outward(then.Along)));
+            Vector2[] between = [End(wall), .. Enumerable.Range(1, count - 1).Select(k => lines[Next(i, k)]).SelectMany(l => new[] { Start(l), End(l) }), Start(then)];
+            if (between.Any(p => Vector2.Distance(p, met) > reach || Out(p) is < -relief or > hollow)) continue;
+            if (!faced(End(wall), met, Outward(wall.Along)) || !faced(met, Start(then), Outward(then.Along))) continue;
+            lines[i] = wall with { To = Vector2.Dot(met - wall.At, wall.Along) }; lines[Next(i, count)] = then with { From = Vector2.Dot(met - then.At, then.Along) };
+            foreach (int g in Enumerable.Range(1, count - 1).Select(k => Next(i, k)).OrderDescending().ToArray()) { lines.RemoveAt(g); if (g < i) i--; }
         }
     }
 
@@ -686,6 +707,21 @@ public sealed class RoomSurvey
         if (off.Count < 4) return line;
         off.Sort();
         return line with { At = line.At + outward * off[off.Count / 2] };
+    }
+
+    // Whether a wall goes on along its own line from a to b: at more heights its face is there than something before it (a
+    // cut corner) or the back of a recess behind it. In a doorway there is neither.
+    private static bool Faced(Vector2 a, Vector2 b, Vector2 outward, List<Cut> cuts)
+    {
+        float length = Vector2.Distance(a, b); if (length < .1f || Vector2.Dot(b - a, new(-outward.Y, outward.X)) < 0) return true;
+        int face = 0, other = 0;
+        for (float u = .05f; u < length - .02f; u += .1f)
+            foreach (var cut in cuts)
+            {
+                float near = cut.Across(Vector2.Lerp(a, b, u / length) - outward * .4f, outward, 1).Select(h => h.Distance).DefaultIfEmpty(float.MaxValue).Min() - .4f;
+                if (MathF.Abs(near) <= .1f) face++; else if (near <= .6f) other++;
+            }
+        return face > 0 && face >= other;
     }
 
     // Where each side starts: where its line meets the one before, or halfway to it when the two are one curve.

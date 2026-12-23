@@ -942,6 +942,20 @@ VolumeSolidTests.Run(Check);
         Check(room.Sides.Count(s => s.Thickness is { } t && Near(t, .2f)) == 3 && room.Sides.Single(s => s.Thickness is { } t && Near(t, .3f)) is { Beyond: RoomBeyond.Indoors } shared && shared.Pieces.SequenceEqual(["east"]) && room.Sides.Count(s => s.Beyond == RoomBeyond.Outdoors) == 3, $"Room light: its walls' thickness and what is behind them ({name}): {Told(room, why)}");
         Check(room.Contains(P(5.9f, 3.9f)) && !room.Contains(P(6.1f, 2)) && !room.Contains(P(3, 2, 5)), $"Room light: what is in it ({name})");
 
+        // Under the ceiling the end of a kit wall is hollow beside its post: the corner is where the walls meet.
+        List<RoomSurvey.Piece> hollowEnd = [B("n-a", -.2f, 4, 0, 5.4f, 4.2f, 3), B("n-low", 5.4f, 4, 0, 6.3f, 4.2f, 2.3f), B("n-back", 5.4f, 4.17f, 2.3f, 6.3f, 4.2f, 3), B("n-post", 5.4f, 4, 2.3f, 5.44f, 4.2f, 3)];
+        var cornered = RoomSurvey.Read([.. slabs, south, west, B("e-a", 6, 0, 0, 6.3f, 3.6f, 3), B("e-low", 6, 3.6f, 0, 6.3f, 4.2f, 2.3f), B("e-back", 6.27f, 3.6f, 2.3f, 6.3f, 4.2f, 3), .. hollowEnd, .. far], P(3, 2), out why);
+        Check(cornered is { Kind: RoomLightKind.Windowless, Sides.Count: 4 } && Near(cornered.Area, 24, .3f) && cornered.Openings.All(o => o.Kind != RoomOpeningKind.Passage), $"Room light: a hollow in the corner under the ceiling makes no sides of its own ({name}): {Told(cornered, why)}");
+        // The same recess from the floor up is part of the room; so is a corner cut off.
+        var recess = RoomSurvey.Read([.. slabs, south, west, B("n-a2", -.2f, 4, 0, 5.4f, 4.2f, 3), B("n-back2", 5.3f, 4.36f, 0, 6.5f, 4.4f, 3), B("n-post2", 5.4f, 4, 0, 5.44f, 4.4f, 3), B("e-2", 6, 0, 0, 6.3f, 4.4f, 3), .. far, B("floor2", 5, 4, -.1f, 6.5f, 4.5f, 0), B("ceiling2", 5, 4, 3, 6.5f, 4.5f, 3.1f)], P(3, 2), out why);
+        Check(recess is { } && Near(recess.Area, 24.2f, .12f), $"Room light: a recess up to the ceiling stays ({name}): {Told(recess, why)}");
+        var across = Matrix4x4.CreateRotationZ(-MathF.PI / 4) * Matrix4x4.CreateTranslation(5.7f, 3.7f, 0) * at;
+        var cut = RoomSurvey.Read([.. closed, Block("cut", new(-.6f, 0, 0), new(.6f, .05f, 3), across)], P(3, 2), out why);
+        Check(cut is { Sides.Count: 5 } && Near(cut.Area, 23.82f, .1f), $"Room light: a corner cut off stays ({name}): {Told(cut, why)}");
+        // A pillar in the corner is there.
+        var pillar = RoomSurvey.Read([.. closed, B("pillar", 5.3f, 3.3f, 0, 6, 4, 3)], P(3, 2), out why);
+        Check(pillar is { Sides.Count: 6 } && Near(pillar.Area, 23.5f, .15f), $"Room light: a pillar in a corner stays ({name}): {Told(pillar, why)}");
+
         // A door in the east wall, a window to the open in the south one.
         List<RoomSurvey.Piece> eastDoor = [B("e-a", 6, 0, 0, 6.3f, 1, 3), B("e-b", 6, 2, 0, 6.3f, 4, 3), B("e-top", 6, 1, 2.2f, 6.3f, 2, 3), B("leaf", 6.1f, 1, 0, 6.15f, 2, 2.2f, RoomSurvey.Surface.Door)];
         List<RoomSurvey.Piece> southWindow = [B("s-a", -.2f, -.2f, 0, 2, 0, 3), B("s-b", 4, -.2f, 0, 6.3f, 0, 3), B("s-low", 2, -.2f, 0, 4, 0, .9f), B("s-top", 2, -.2f, 2.3f, 4, 0, 3), B("glass", 2, -.12f, .9f, 4, -.08f, 2.3f, RoomSurvey.Surface.Window)];
