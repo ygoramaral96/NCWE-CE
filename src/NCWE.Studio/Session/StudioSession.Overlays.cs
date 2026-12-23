@@ -116,6 +116,7 @@ internal sealed partial class StudioSession
         BuildOccluderOverlay();
         BuildNavigationOverlay();
         BuildInteriorOverlay();
+        BuildSunCapOverlay();
         BuildZoneOverlay();
         // Lights, sounds, effects and decals are icons (ViewportController); a selected one
         // also shows its radius.
@@ -135,6 +136,7 @@ internal sealed partial class StudioSession
         ConstructionOverlay();
         PullOverlay();
         StructureOverlay();
+        RoomLightOverlay();
         long meshOverlay = System.Diagnostics.Stopwatch.GetTimestamp();
         BuildMeshEditOverlay();
         if (MeshEditing) FrameProfile.Record("meshedit.overlay", System.Diagnostics.Stopwatch.GetElapsedTime(meshOverlay).TotalMilliseconds);

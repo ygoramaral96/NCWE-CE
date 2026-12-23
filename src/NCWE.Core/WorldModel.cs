@@ -335,6 +335,9 @@ public sealed record ChangeSet(ImmutableDictionary<string, PlacementEdit> Modifi
     // Splines drawn in the editor, by id, each as its JSON (null when there are none: not written).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableDictionary<string, System.Text.Json.JsonElement>? Splines { get; init; }
+    // What the user chose for the light of a room, by id (RoomLight; null when nothing was: not written).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableDictionary<string, NCWE.Core.Lights.RoomLight>? RoomLights { get; init; }
 }
 public sealed record ProjectData(int SchemaVersion, Guid Id, string Name, string ArchiveProfile,
     ImmutableDictionary<ulong, ResourceIdentity> Sources, ChangeSet Changes)

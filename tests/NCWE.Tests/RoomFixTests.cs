@@ -73,6 +73,12 @@ internal static class RoomFixTests
         check(all.Contains(inWall.Id) && all.Contains(apart.Id) && all.Contains(floor.Id), "loose collisions in the place of its walls and floor go with it");
         check(all.Contains("a:door"), "a door in a thick wall goes with it");
         check(all.Contains("a:cover"), "the shadow box over its ceiling goes with it, hidden as it is");
+        // A plain slab over it: nobody's, until it is marked as a sun cap.
+        document.AddBatch([Item("a:slab", 10, place.Stand(3, 2, Floor + High + .9f))], [], [], "Slab");
+        check(!RoomContents.Read(scene, room!, [.. walls.Select(w => w.Id)], Floor, Floor + High).Ids.Contains("a:slab"), "a slab over the ceiling stays");
+        var marked = new EditorDocument(document.Project with { Changes = document.Project.Changes with { Outliner = (document.Project.Changes.Outliner ?? ProjectOutliner.Empty).SetSunCaps(["a:slab"], true) } });
+        check(RoomContents.Read(scene with { Document = marked, Shown = id => id is not ("a:cover" or "a:gone" or "a:slab") }, room!, [.. walls.Select(w => w.Id)], Floor, Floor + High).Along.Contains("a:slab"), "marked as a sun cap, it goes with the room");
+        document.Undo();
         check(!all.Contains(theirs.Id) && !all.Contains(block.Id) && !all.Contains(shared.Id), "what is the neighbour's, or of the whole block, stays");
         check(with.Copied.Contains((shared.Id, "a:s1_0")), "the collision of a shared wall is copied with the wall");
         check(with.Left.Any(l => l.Id == block.Id) && with.Left.Any(l => l.Id == "a:gone") && with.Left.Any(l => l.Id == "a:held") && with.Left.All(l => l.Id != theirs.Id && !all.Contains(l.Id)), $"what stays behind is told: {string.Join(", ", with.Left.Select(l => l.Name + ": " + l.Why))}");

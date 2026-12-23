@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using NCWE.Core;
+using NCWE.Core.Lights;
 using NCWE.Core.MeshEditing;
 using NCWE.Mcp;
 
@@ -890,6 +891,271 @@ foreach (float turn in new[] { 0f, .7f, 2.4f })
     Check(up is [{ Kind: DoorSweepKind.Rises }] && up[0].Arrow()[3].Z > 3.5f, "Door: a gate that rises has its arrow up");
     var turnedSide = DoorSweep.Of([(new Bounds3(new(-.05f, 0, 0), new(.05f, 1.4f, 2.4f)), [Way(s => At(0, 1.39f * s, 0))])]);
     Check(turnedSide[0].Pocket() is { Points.Length: 15, Across: var side } && side == Vector3.UnitX, "Door: a leaf built along Y looks for its wall across X");
+}
+
+// Volumes of baked indirect light as elements: made, copied from the game's, kept in the file.
+{
+    static bool Refused(Action a) { try { a(); return false; } catch (InvalidDataException) { return true; } }
+    var box = ElementProperties.Preset(ElementKind.IndirectLight).Validated().Indirect!;
+    Check(box.Bounds == (new Vector3(-.5f, -.5f, 0), new Vector3(.5f, .5f, 1)) && box is { Group: "GI_Group0", Priority: 100, Interior: true, Runtime: true }, "Indirect light: a box standing on its base");
+    // Its faces close and look one way: every edge is walked once each way.
+    static bool Closed(IndirectLightSettings l) { var e = new HashSet<(int, int)>(); for (int i = 0; i < l.Triangles.Length; i += 3) for (int k = 0; k < 3; k++) if (!e.Add((l.Triangles[i + k], l.Triangles[i + (k + 1) % 3]))) return false; return e.All(x => e.Contains((x.Item2, x.Item1))); }
+    static float Volume(IndirectLightSettings l) { float v = 0; for (int i = 0; i < l.Triangles.Length; i += 3) v += Vector3.Dot(l.Points[l.Triangles[i]], Vector3.Cross(l.Points[l.Triangles[i + 1]], l.Points[l.Triangles[i + 2]])) / 6; return v; }
+    var six = IndirectLightSettings.Prism([.. Enumerable.Range(0, 6).Select(i => new Vector2(MathF.Cos(-i), MathF.Sin(-i)) * 3)], 1, 4);
+    Check(Closed(box) && Closed(six) && Volume(box) is < -.99f and > -1.01f && Volume(six) < 0 && six.Points.Length == 12, "Indirect light: closed, its faces turned as the game's, whichever way the outline goes");
+    Check(Refused(() => IndirectLightSettings.Prism([new(0, 0), new(4, 0), new(4, 4), new(2, 1), new(0, 4)], 0, 1)) && Refused(() => IndirectLightSettings.Prism([new(0, 0), new(1, 0), new(1, 1)], 2, 2)) && Refused(() => (box with { Group = "GI_Group7" }).Validated())
+        && Refused(() => (box with { Triangles = box.Triangles.SetItem(0, 99) }).Validated()), "Indirect light: what the game could not take is refused");
+    var giDoc = new EditorDocument(ProjectData.Create("Indirect")); string id = giDoc.AddElement(new(AuthoredElement.NewId(), "GI", new(ElementKind.IndirectLight) { Indirect = six }, PlacementTransform.Identity with { Scale = new(2, 1, 1) }));
+    var copied = giDoc.DuplicateMany([id]).Single(); var giCopy = giDoc.Project.Changes.Elements[copied];
+    Check(giCopy.Properties.Indirect == six && giCopy.Transform.Scale.X == 2, "Indirect light: a copy keeps its shape");
+    string text = System.Text.Json.JsonSerializer.Serialize(giDoc.Project, ProjectStorage.JsonOptions);
+    Check(System.Text.Json.JsonSerializer.Deserialize<ProjectData>(text, ProjectStorage.JsonOptions)!.Changes.Elements[id] is { Properties: { Kind: ElementKind.IndirectLight, Indirect: { } kept } } && kept == six, "Indirect light: read back from the file");
+    Check(!System.Text.Json.JsonSerializer.Serialize(ElementProperties.Preset(ElementKind.Light), ProjectStorage.JsonOptions).Contains("Indirect"), "Indirect light: a project without one is written as before");
+}
+
+// The room measured for its light (RoomSurvey), on boxes standing as walls, slabs and frames.
+{
+    static RoomSurvey.Piece Block(string id, Vector3 low, Vector3 high, Matrix4x4 at, RoomSurvey.Surface surface = RoomSurvey.Surface.Solid)
+    {
+        Vector3 C(int i) => Vector3.Transform(new((i & 1) == 0 ? low.X : high.X, (i & 2) == 0 ? low.Y : high.Y, (i & 4) == 0 ? low.Z : high.Z), at);
+        int[] t = [0, 1, 3, 0, 3, 2, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 3, 7, 1, 7, 5];
+        return new(id, surface, [.. t.Select(C)]);
+    }
+    static bool Near(float a, float b, float by = .03f) => MathF.Abs(a - b) <= by;
+    static string Told(RoomSurvey? r, RoomSurvey.Failure why) => r is null ? $"{why.Why} {why.Leak}" : FormattableString.Invariant($"{r.Kind} {r.Area:0.00} m2, {r.Length:0.00} x {r.Width:0.00}, z {r.Floor:0.00} to {r.Ceiling:0.00}, sides ") + string.Join(" ", r.Sides.Select(s => FormattableString.Invariant($"{s.Length:0.00}/{s.Thickness:0.00}/{s.Beyond}"))) + ", openings " + string.Join(" ", r.Openings.Select(o => FormattableString.Invariant($"{o.Side}:{o.Kind} {o.From:0.0}-{o.To:0.0} z {o.Bottom:0.0}-{o.Top:0.0} {(o.Outdoors ? "out" : "in")}")));
+
+    foreach (var (at, name) in new[] { (Matrix4x4.Identity, "straight"), (Matrix4x4.CreateRotationZ(.6f) * Matrix4x4.CreateTranslation(-2310.4f, 1822.7f, 25.3f), "turned, far from the origin") })
+    {
+        Vector3 P(float x, float y, float z = 1.4f) => Vector3.Transform(new(x, y, z), at);
+        RoomSurvey.Piece B(string id, float x0, float y0, float z0, float x1, float y1, float z1, RoomSurvey.Surface surface = RoomSurvey.Surface.Solid) => Block(id, new(x0, y0, z0), new(x1, y1, z1), at, surface);
+        // 6 x 4 x 3 m, walls of 0.2 m; to the east a wall of 0.3 m with another room behind it.
+        List<RoomSurvey.Piece> slabs = [B("floor", -.2f, -.2f, -.1f, 12, 4.2f, 0), B("ceiling", -.2f, -.2f, 3, 12, 4.2f, 3.1f)];
+        var south = B("south", -.2f, -.2f, 0, 6.3f, 0, 3); var north = B("north", -.2f, 4, 0, 6.3f, 4.2f, 3); var west = B("west", -.2f, 0, 0, 0, 4, 3); var east = B("east", 6, 0, 0, 6.3f, 4, 3);
+        List<RoomSurvey.Piece> far = [B("s2", 6.3f, -.2f, 0, 12, 0, 3), B("n2", 6.3f, 4, 0, 12, 4.2f, 3), B("e2", 11.8f, 0, 0, 12, 4, 3)];
+        List<RoomSurvey.Piece> closed = [.. slabs, south, north, west, east, .. far];
+        var room = RoomSurvey.Read(closed, P(3, 2), out var why);
+        Check(room is { Kind: RoomLightKind.Windowless, Sides.Count: 4, Openings.Count: 0 } && Near(room.Area, 24, .15f) && Near(room.Length, 6) && Near(room.Width, 4) && Near(room.Ceiling - room.Floor, 3), $"Room light: a closed room ({name}): {Told(room, why)}");
+        Check(room.Sides.Count(s => s.Thickness is { } t && Near(t, .2f)) == 3 && room.Sides.Single(s => s.Thickness is { } t && Near(t, .3f)) is { Beyond: RoomBeyond.Indoors } shared && shared.Pieces.SequenceEqual(["east"]) && room.Sides.Count(s => s.Beyond == RoomBeyond.Outdoors) == 3, $"Room light: its walls' thickness and what is behind them ({name}): {Told(room, why)}");
+        Check(room.Contains(P(5.9f, 3.9f)) && !room.Contains(P(6.1f, 2)) && !room.Contains(P(3, 2, 5)), $"Room light: what is in it ({name})");
+
+        // A door in the east wall, a window to the open in the south one.
+        List<RoomSurvey.Piece> eastDoor = [B("e-a", 6, 0, 0, 6.3f, 1, 3), B("e-b", 6, 2, 0, 6.3f, 4, 3), B("e-top", 6, 1, 2.2f, 6.3f, 2, 3), B("leaf", 6.1f, 1, 0, 6.15f, 2, 2.2f, RoomSurvey.Surface.Door)];
+        List<RoomSurvey.Piece> southWindow = [B("s-a", -.2f, -.2f, 0, 2, 0, 3), B("s-b", 4, -.2f, 0, 6.3f, 0, 3), B("s-low", 2, -.2f, 0, 4, 0, .9f), B("s-top", 2, -.2f, 2.3f, 4, 0, 3), B("glass", 2, -.12f, .9f, 4, -.08f, 2.3f, RoomSurvey.Surface.Window)];
+        var lit = RoomSurvey.Read([.. slabs, .. southWindow, north, west, .. eastDoor, .. far], P(3, 2), out why);
+        Check(lit is { Kind: RoomLightKind.Windowed, Sides.Count: 4, Openings.Count: 2 } && Near(lit.Area, 24, .15f)
+            && lit.Openings.Single(o => o.Kind == RoomOpeningKind.Window) is { Outdoors: true } w && Near(w.To - w.From, 2, .15f) && Near(w.Bottom - lit.Floor, .9f, .15f) && Near(w.Top - lit.Floor, 2.3f, .15f)
+            && lit.Openings.Single(o => o.Kind == RoomOpeningKind.Door) is { Outdoors: false } d && Near(d.To - d.From, 1, .15f) && Near(d.Top - lit.Floor, 2.2f, .15f), $"Room light: a window to the open and a door ({name}): {Told(lit, why)}");
+        // The same window to a covered place, and one with a wall still behind it.
+        var covered = RoomSurvey.Read([.. slabs, .. southWindow, north, west, east, .. far, B("canopy", -5, -20, 3.2f, 15, -.2f, 3.3f)], P(3, 2), out why);
+        Check(covered is { Kind: RoomLightKind.Windowless } && covered.Openings.Single() is { Kind: RoomOpeningKind.Window, Outdoors: false }, $"Room light: a window that sees no sky brings no daylight ({name}): {Told(covered, why)}");
+        Check(RoomSurvey.Read([.. slabs, .. southWindow, B("behind", -.2f, -.3f, 0, 6.3f, -.22f, 3), north, west, east, .. far], P(3, 2), out why) is { Kind: RoomLightKind.Windowless, Openings.Count: 0 }, $"Room light: a window over a whole wall is no opening ({name})");
+        Check(RoomSurvey.Read([.. slabs, .. southWindow, north, west, east, .. far], P(3, 2), out why, (_, _) => false) is { Kind: RoomLightKind.Windowless }, $"Room light: the sky is asked for where it can be told ({name})");
+
+        // Furniture against the walls, a table over the point, a column, a duct and a moulding under the ceiling.
+        List<RoomSurvey.Piece> things = [B("table", 2, 1, .7f, 4, 3, .75f), B("shelf", 0, 1, 0, .4f, 2, 2), B("column", 4.5f, 2.5f, 0, 4.9f, 2.9f, 3), B("duct", 0, .6f, 2.75f, 6, .9f, 3), B("moulding", 0, 3.94f, 2.8f, 6, 4, 3)];
+        var full = RoomSurvey.Read([.. closed, .. things], P(3, 2), out why);
+        Check(full is { Sides.Count: 4 } && Near(full.Area, 24, .2f) && Near(full.Ceiling - full.Floor, 3), $"Room light: what stands in the room is not its shape ({name}): {Told(full, why)}");
+
+        // The shell of loose floor slabs on edge, 3 m each, with cracks between them.
+        List<RoomSurvey.Piece> loose = [.. slabs, .. far, B("a", -.1f, -.2f, 0, 2.95f, 0, 3), B("b", 3.05f, -.2f, 0, 6.2f, 0, 3), B("c", 0, 4, 0, 2.9f, 4.2f, 3), B("d", 3, 4, 0, 6.2f, 4.2f, 3), B("e", -.2f, 0, 0, 0, 3.9f, 1.5f), B("f", -.2f, 0, 1.52f, 0, 3.9f, 3), B("g", 6, .1f, 0, 6.3f, 4, 3)];
+        var shell = RoomSurvey.Read(loose, P(3, 2), out why);
+        Check(shell is { Kind: RoomLightKind.Windowless, Sides.Count: 4, Openings.Count: 0 } && Near(shell.Area, 24, .3f), $"Room light: a shell of loose pieces ({name}): {Told(shell, why)}");
+
+        // An L: 6 x 4 with 3 x 3 more to the north.
+        var bent = RoomSurvey.Read([B("floor", -.2f, -.2f, -.1f, 6.2f, 7.2f, 0), B("ceiling", -.2f, -.2f, 3, 6.2f, 7.2f, 3.1f), B("1", -.2f, -.2f, 0, 6.2f, 0, 3), B("2", 6, 0, 0, 6.2f, 4, 3), B("3", 3, 4, 0, 6.2f, 4.2f, 3), B("4", 3, 4.2f, 0, 3.2f, 7, 3), B("5", -.2f, 7, 0, 3.2f, 7.2f, 3), B("6", -.2f, 0, 0, 0, 7, 3)], P(1.5f, 2), out why);
+        Check(bent is { Sides.Count: 6 } && Near(bent.Area, 33, .3f), $"Room light: an L ({name}): {Told(bent, why)}");
+
+        // A round wall of 5 m, in pieces of 10 degrees, closed by a straight one.
+        List<RoomSurvey.Piece> round = [B("floor", -5.3f, -.2f, -.1f, 5.3f, 5.3f, 0), B("ceiling", -5.3f, -.2f, 3, 5.3f, 5.3f, 3.1f), B("flat", -5.2f, -.2f, 0, 5.2f, 0, 3)];
+        for (int i = 0; i < 18; i++) round.Add(Block("arc" + i, new(5, -.45f, 0), new(5.2f, .45f, 3), Matrix4x4.CreateRotationZ((i * 10 + 5) * MathF.PI / 180) * at));
+        var curve = RoomSurvey.Read(round, P(0, 2), out why);
+        Check(curve is { Sides.Count: >= 6 and <= 24 } && Near(curve.Area, 39.3f, .6f) && curve.Sides.Where(s => !s.Pieces.Contains("flat")).All(s => s.Thickness is { } t && Near(t, .2f, .05f)), $"Room light: a round wall ({name}): {Told(curve, why)}");
+
+        // A corridor of 9 x 1.6 m: two doors and a window at its end.
+        List<RoomSurvey.Piece> hall = [B("floor", -.2f, -.2f, -.1f, 9.2f, 1.8f, 0), B("ceiling", -.2f, -.2f, 3, 9.2f, 1.8f, 3.1f), B("n", 0, 1.6f, 0, 9, 1.8f, 3), B("w", -.2f, -.2f, 0, 0, 1.8f, 3),
+            B("s1", 0, -.2f, 0, 2, 0, 3), B("s2", 3, -.2f, 0, 6, 0, 3), B("s3", 7, -.2f, 0, 9, 0, 3), B("t1", 2, -.2f, 2.2f, 3, 0, 3), B("t2", 6, -.2f, 2.2f, 7, 0, 3), B("d1", 2, -.1f, 0, 3, -.05f, 2.2f, RoomSurvey.Surface.Door),
+            B("e1", 9, -.2f, 0, 9.2f, 1.8f, 1), B("e2", 9, -.2f, 2.2f, 9.2f, 1.8f, 3), B("e3", 9, 1.5f, 1, 9.2f, 1.8f, 2.2f), B("e4", 9, -.2f, 1, 9.2f, .2f, 2.2f), B("pane", 9.1f, .2f, 1, 9.12f, 1.5f, 2.2f, RoomSurvey.Surface.Window)];
+        var way = RoomSurvey.Read(hall, P(4.5f, .8f), out why);
+        Check(way is { Kind: RoomLightKind.Corridor, Openings.Count: 3 } && way.Openings.Count(o => o.Kind == RoomOpeningKind.Passage) == 1 && Near(way.Length, 9, .1f) && Near(way.Width, 1.6f), $"Room light: a corridor stays one with a window ({name}): {Told(way, why)}");
+
+        // An archway up to the ceiling, 1.4 m wide, into the next room; then no east wall and no next room at all.
+        var arch = RoomSurvey.Read([.. slabs, south, north, west, .. far, B("e-a", 6, 0, 0, 6.3f, 1.2f, 3), B("e-b", 6, 2.6f, 0, 6.3f, 4, 3)], P(3, 2), out why);
+        Check(arch is { Openings: [{ Kind: RoomOpeningKind.Passage }] } && Near(arch.Area, 24, .4f), $"Room light: an archway up to the ceiling ends the room ({name}): {Told(arch, why)}");
+        Check(RoomSurvey.Read([.. slabs, south, north, west], P(3, 2), out why) is null && why.Why == RoomSurvey.Refusal.Open, $"Room light: a room without a wall is open ({name}): {why}");
+        Check(RoomSurvey.Read([.. closed.Where(p => p.Id != "ceiling")], P(3, 2), out why) is null && why.Why == RoomSurvey.Refusal.NoCeiling, $"Room light: a yard is no room ({name}): {why}");
+
+        // Chosen by hand: kept with the project, one undo step, sent to the others, and not written when nothing was chosen.
+        var doc1 = new EditorDocument(ProjectData.Create("Light")); string before = System.Text.Json.JsonSerializer.Serialize(doc1.Project, ProjectStorage.JsonOptions);
+        Check(!before.Contains("RoomLights") && !doc1.SetRoomLightKind(room, P(3, 2), null), $"Room light: nothing chosen, nothing written ({name})");
+        Check(doc1.SetRoomLightKind(room, P(3, 2), RoomLightKind.Corridor) && doc1.RoomLightOf(room)?.Kind == RoomLightKind.Corridor && !doc1.SetRoomLightKind(room, P(1, 1), RoomLightKind.Corridor), $"Room light: a kind chosen by hand ({name})");
+        var sent = ProjectDelta.FromJson(ProjectDelta.Between(ProjectData.Create("Light"), doc1.Project).ToJson());
+        // Sun caps: hidden, left so when everything shows again, sent to the others, copied as what they are.
+        var caps = ProjectOutliner.Empty.SetHidden(["plain"], [], true).SetSunCaps(["cap"], true); string written = System.Text.Json.JsonSerializer.Serialize(caps, ProjectStorage.JsonOptions);
+        Check(caps.Flagged(false).SetEquals(["plain", "cap"]) && caps.Revealed(true, false) is var bare && bare.Flagged(false).SetEquals(["cap"]) && bare.EntryOf("cap").SunCap, $"Sun caps: they stay hidden when all is shown ({name})");
+        Check(caps.SetSunCaps(["cap"], false).Entries.Keys.Single() == "plain" && written.Split("SunCap").Length == 2 && System.Text.Json.JsonSerializer.Deserialize<ProjectOutliner>(written, ProjectStorage.JsonOptions)!.EntryOf("cap").SunCap, $"Sun caps: unmarked, and written only where marked ({name})");
+        Check(sent.ApplyTo(ChangeSet.Empty, null).RoomLights?.Values.Single() == doc1.RoomLights.Values.Single() && System.Text.Json.JsonSerializer.Deserialize<ProjectData>(System.Text.Json.JsonSerializer.Serialize(doc1.Project, ProjectStorage.JsonOptions), ProjectStorage.JsonOptions)!.Changes.RoomLights!.Count == 1, $"Room light: the choice is saved and sent ({name})");
+        Check(doc1.SetRoomLightKind(room, P(1, 1), null) && doc1.Project.Changes.RoomLights is null && doc1.RoomLights.IsEmpty, $"Room light: back to what the openings say ({name})");
+        doc1.Undo(); Check(doc1.RoomLightOf(room)?.Kind == RoomLightKind.Corridor, $"Room light: the choice is undone ({name})");
+
+        // What its probes leave out. The 6 x 4 room again: good to the middle of its walls, 0.98 lit in full.
+        var turn = Quaternion.CreateFromRotationMatrix(at);
+        RoomLightChecks.Probe Box(string id, float x, float y, float hx, float hy, float edge = .98f, float hz = 1.6f) => new(id, id, new(P(x, y, 1.5f), turn, new(hx, hy, hz)), new(edge));
+        string Said(IEnumerable<RoomLightChecks.Finding> f) => string.Join(" | ", f.Select(x => FormattableString.Invariant($"{x.Problem} {x.Amount:0.00} {x.Name} {x.Side}")));
+        var fine = RoomLightChecks.Run(room, [Box("whole", 3, 2, 3.1f, 2.1f)], []);
+        Check(fine.IsEmpty, $"Room light: a probe to the middle of the walls is right ({name}): {Said(fine)}");
+        Check(RoomLightChecks.Run(room, [], []) is [{ Problem: RoomLightChecks.Problem.NoProbe }] && RoomLightChecks.Run(room, [Box("other", 9, 2, 2.5f, 2.1f)], []) is [{ Problem: RoomLightChecks.Problem.NoProbe }], $"Room light: no probe of its own ({name})");
+        var shy = RoomLightChecks.Run(room, [Box("short", 2.6f, 2, 2.7f, 2.1f)], []);
+        Check(shy.Length == 3 && shy.All(f => f.Problem == RoomLightChecks.Problem.WallOutside) && shy.Single(f => room.Sides[f.Side!.Value].Pieces.Contains("east")) is var left && Near(left.Amount, 6 - 2.6f - 2.7f * .98f), $"Room light: a wall its probe does not reach ({name}): {Said(shy)}");
+        Check(RoomLightChecks.Run(room, [Box("faded", 3, 2, 3.1f, 2.1f, .5f)], []).Count(f => f.Problem == RoomLightChecks.Problem.WallOutside) == 4, $"Room light: walls in the fading edge ({name})");
+        var over = RoomLightChecks.Run(room, [Box("long", 3.4f, 2, 3.5f, 2.1f)], []);
+        Check(over is [{ Problem: RoomLightChecks.Problem.NextRoom, Subject: "long" } past] && Near(past.Amount, 3.4f + 3.5f * .98f - 6.3f), $"Room light: a probe in the next room ({name}): {Said(over)}");
+        var parted = RoomLightChecks.Run(room, [Box("a", 1.2f, 2, 1.3f, 2.1f, 1), Box("b", 4.65f, 2, 1.45f, 2.1f, 1)], []);
+        Check(parted.Single(f => f.Problem == RoomLightChecks.Problem.Gap) is { Name: "a / b" } gap && Near(gap.Amount, .7f) && RoomLightChecks.Run(room, [Box("a", 1.6f, 2, 1.7f, 2.1f, 1), Box("b", 4.6f, 2, 1.5f, 2.1f, 1)], []).IsEmpty, $"Room light: two probes that do not meet ({name}): {Said(parted)}");
+        Check(RoomLightChecks.Run(lit!, [Box("lit", 3, 2, 3.1f, 2.1f)], []).IsEmpty, $"Room light: doors and windows are not walls to light ({name})");
+        // Two rooms' linings, single sheets 0.7 m apart; a pane 0.7 m behind the room's face, in a frame; a corridor through two arches.
+        List<RoomSurvey.Piece> sheets = [B("floor", -.2f, -.2f, -.1f, 12, 4.2f, 0), B("ceiling", -.2f, -.2f, 3, 12, 4.2f, 3.1f), south, north, west, B("sheet", 6, 0, 0, 6.001f, 4, 3), B("theirs", 6.7f, 0, 0, 6.701f, 4, 3), .. far];
+        var hollow = RoomSurvey.Read(sheets, P(3, 2), out why);
+        Check(hollow?.Sides.Single(s => s.Pieces.Contains("sheet")) is { Thickness: { } air, Beyond: RoomBeyond.Indoors } && Near(air, .7f), $"Room light: a hollow wall goes to the neighbour's face ({name}): {Told(hollow, why)}");
+        var deep = RoomSurvey.Read([.. slabs, .. southWindow.Where(p => p.Id != "glass"), B("reveal", 1.9f, -.75f, 0, 2, -.2f, 3), B("reveal2", 4, -.75f, 0, 4.1f, -.2f, 3), B("pane", 2, -.72f, 0, 4, -.7f, 3, RoomSurvey.Surface.Window), north, west, east, .. far], P(3, 2), out why);
+        Check(deep is { Kind: RoomLightKind.Windowed } && deep.Openings.Single() is { Kind: RoomOpeningKind.Window, Outdoors: true } pane && Near(pane.To - pane.From, 2, .15f), $"Room light: a pane well behind the wall's face ({name}): {Told(deep, why)}");
+        List<RoomSurvey.Piece> Arch(float x) => [B("post", x, 0, 0, x + .4f, .3f, 3), B("post2", x, 3.3f, 0, x + .4f, 3.6f, 3), B("beam", x, .3f, 2.6f, x + .4f, 3.3f, 3)];
+        List<RoomSurvey.Piece> arched = [B("floor", -.2f, -.2f, -.1f, 18.2f, 3.8f, 0), B("ceiling", -.2f, -.2f, 3, 18.2f, 3.8f, 3.1f), B("n", -.2f, 3.6f, 0, 18.2f, 3.8f, 3), B("w", -.2f, 0, 0, 0, 3.6f, 3), B("e", 18, 0, 0, 18.2f, 3.6f, 3),
+            B("s1", -.2f, -.2f, 0, 2, 0, 3), B("s2", 3, -.2f, 0, 15, 0, 3), B("s3", 16, -.2f, 0, 18.2f, 0, 3), B("t1", 2, -.2f, 2.2f, 3, 0, 3), B("t2", 15, -.2f, 2.2f, 16, 0, 3), B("south yard", -.2f, -3, 3, 18.2f, -.2f, 3.1f), .. Arch(6), .. Arch(12)];
+        var through = RoomSurvey.Read(arched, P(3, 1.8f), out why);
+        Check(through is { Kind: RoomLightKind.Corridor } && Near(through.Area, 64.8f, 1.2f) && through.Openings.Count == 2, $"Room light: a corridor goes on through its arches ({name}): {Told(through, why)}");
+        var middle = RoomSurvey.Read(arched, P(9, 1.8f), out why); Check(middle is not null && Near(middle.Area, through!.Area, .1f) && middle.Sides.Count == through.Sides.Count, $"Room light: read the same from the next bay ({name}): {Told(middle, why)}");
+        Check(RoomSurvey.Read([.. sheets, B("pocket", 6.9f, 0, 0, 7, 4, 3)], P(3, 2), out why)?.Sides.Single(s => s.Pieces.Contains("sheet")).Beyond != RoomBeyond.Outdoors && RoomPieces.SurfaceOf(@"base\a\window_blinds_w250_a.mesh") == RoomSurvey.Surface.Window, $"Room light: a pocket and a blind ({name})");
+        // The probes a room asks for: they leave nothing to point out.
+        string Boxes(IEnumerable<RoomProbes.Box> b) => string.Join(" | ", b.Select(x => FormattableString.Invariant($"{x.Half.X * 2:0.00}x{x.Half.Y * 2:0.00} {x.Edge.X}/{x.Edge.Y}")));
+        void Lit(RoomSurvey? r, int most, string what)
+        {
+            var fit = RoomProbes.Fit(r!); var left = RoomLightChecks.Run(r!, fit.Select((b, i) => new RoomLightChecks.Probe("p" + i, "p" + i, b.Transform, b.Edge)), []);
+            Check(fit.Length >= 1 && fit.Length <= most && left.IsEmpty, $"Room probes: {what} ({name}): {Boxes(fit)}: {Said(left)}");
+        }
+        var one = RoomProbes.Fit(room).Single(); float shorter = MathF.Min(one.Half.X, one.Half.Y), longer = MathF.Max(one.Half.X, one.Half.Y);
+        Check(Near(longer * 2, 6 + .1f + .15f, .06f) && Near(shorter * 2, 4 + .2f, .06f) && one.Edge.Z == 1 && Near(one.Half.Z * 2, 3 + 2 * RoomProbes.Slab), $"Room probes: one box to the middle of the walls ({name}): {Boxes([one])}");
+        Lit(room, 1, "a plain room"); Lit(lit, 1, "a room with a window and a door"); Lit(deep, 1, "a window well behind the wall"); Lit(hollow, 1, "a hollow wall"); Lit(through, 1, "a corridor with arches"); Lit(shell, 1, "loose pieces"); Lit(bent, 2, "an L"); Lit(curve, 9, "a curved wall"); Lit(way, 1, "a corridor with a window");
+        Check(RoomProbes.Fit(deep!).Single() is var pane2 && Near(MathF.Min(pane2.Half.X, pane2.Half.Y) * 2, 4 + .1f + .72f + .05f, .1f), $"Room probes: the reveal of a window is the room's ({name}): {Boxes([pane2])}");
+
+        // Made in the project: one undo step, the sky by the kind of room, nothing replaced unasked.
+        var doc2 = new EditorDocument(ProjectData.Create("Probes")); var laid = doc2.SetRoomSet(room, P(3, 2), new([one], new(), null, [], i => "probe " + i), null); ReflectionProbeSettings Held() => doc2.ProbesIn(room).Single().Properties.Probe!;
+        Check(laid.Count == 1 && Held() is { SkyScale: 0, Priority: 50 } && doc2.SetRoomLightKind(room, P(3, 2), RoomLightKind.Windowed) && Held().SkyScale == .4f, $"Room probes: the sky follows the kind of room ({name})");
+        Check(doc2.SetRoomLook(room, new(RoomProbePreset.Game), "x.envprobe") && Held().SkyScale == 1 && doc2.ProbesIn(room).Single().Properties.Resource == "x.envprobe" && doc2.SetRoomLightKind(room, P(3, 2), RoomLightKind.Corridor) && Held().SkyScale == 1, $"Room probes: the game's values stay ({name})");
+        Check(doc2.SetRoomLook(room, new(RoomProbePreset.Own, null, .7f), null) && Held().SkyScale == .7f && Held().EdgeScale == one.Edge, $"Room probes: own values ({name})");
+        Check(System.Text.Json.JsonSerializer.Deserialize<ProjectData>(System.Text.Json.JsonSerializer.Serialize(doc2.Project, ProjectStorage.JsonOptions), ProjectStorage.JsonOptions)!.Changes.RoomLights!.Values.Single() is { Look.SkyScale: .7f, Probes: [var kept] } && kept == laid[0], $"Room probes: kept with the project ({name})");
+        var again = doc2.SetRoomSet(room, P(3, 2), new([one, one], new(), null, laid, i => "probe " + i), null); Check(again.Count == 2 && doc2.ProbesIn(room).Length == 2, $"Room probes: made again in place of the old ({name})");
+        doc2.Undo(); Check(doc2.ProbesIn(room).Single().Id == laid[0] && doc2.RoomLightOf(room)!.Probes.Single() == laid[0], $"Room probes: one undo step ({name})");
+        // A zone takes one box where the probes take several, unless it would reach into what is not the room.
+        var twoBoxes = RoomProbes.Fit(bent!); RoomProbes.Box Half(float x, float w) => new(P(x, 2, 1.5f), new(w / 2, 2.1f, 1.65f), one.Half.X > one.Half.Y ? one.Yaw : one.Yaw + MathF.PI / 2, new(1));
+        var single = RoomProbes.Joined(room, [Half(1.45f, 3.1f), Half(4.55f, 3.2f)]);
+        Check(single.Length == 1 && Near(single[0].Half.X * single[0].Half.Y * 4, 6.25f * 4.2f, .3f) && RoomProbes.Joined(bent!, twoBoxes) is var parts && (twoBoxes.Length == 1 || parts.Length == twoBoxes.Length), $"Room zone: one box where one will do ({name}): {Boxes(single)}; an L: {Boxes(twoBoxes)}");
+
+        // Its interior zone, on the same box: from wall to wall and floor to ceiling, one undo step with the probes.
+        var doc3 = new EditorDocument(ProjectData.Create("Zones"));
+        var building = doc3.AddElement(new(AuthoredElement.NewId(), "building", new(ElementKind.Interior) { Interior = new() }, new(P(3, 2, -1), turn, new(40, 40, 4))));
+        Check(doc3.ZonesIn(room).Length == 0, $"Room zone: one around the whole building is not the room's ({name})");
+        doc3.SetRoomSet(room, P(3, 2), new([one], new(), null, [], _ => "probe"), new([one], RoomZones.Heard(room.Kind, room.Area), [], _ => "zone"));
+        var zoned = doc3.ZonesIn(room).Single();
+        Check(Near(zoned.Transform.Scale.X, one.Half.X * 2) && Near(zoned.Transform.Scale.Y, one.Half.Y * 2) && Near(zoned.Transform.Position.Z, room.Floor - RoomProbes.Slab) && Near(zoned.Transform.Position.Z + zoned.Transform.Scale.Z, room.Ceiling + RoomProbes.Slab)
+            && zoned.Properties.Interior!.Preset == InteriorSettings.DefaultPreset && RoomZones.Heard(RoomLightKind.Corridor, 9).Preset.EndsWith("corridors"), $"Room zone: wall to wall, floor to ceiling ({name}): {zoned.Transform}");
+        string zoneId = zoned.Id; Check(doc3.RoomLightOf(room) is { Probes.Length: 1, Zones: [var keptZone] } && keptZone == zoneId && System.Text.Json.JsonSerializer.Deserialize<ProjectData>(System.Text.Json.JsonSerializer.Serialize(doc3.Project, ProjectStorage.JsonOptions), ProjectStorage.JsonOptions)!.Changes.RoomLights!.Values.Single().Zones.Single() == zoneId, $"Room zone: kept with the project ({name})");
+        doc3.SetRoomSet(room, P(3, 2), null, new([one], new() { Preset = "own_preset" }, [zoneId], _ => "zone"));
+        Check(doc3.ZonesIn(room).Single() is { Properties.Interior.Preset: "own_preset" } && doc3.ProbesIn(room).Length == 1 && doc3.TryGetObject(building) is not null, $"Room zone: made again, its probes left as they are ({name})");
+        doc3.Undo(); Check(doc3.ZonesIn(room).Single().Id == zoneId, $"Room zone: made again, undone ({name})");
+        doc3.Undo(); Check(doc3.ZonesIn(room).Length == 0 && doc3.ProbesIn(room).Length == 0 && doc3.RoomLights.IsEmpty, $"Room zone: one undo step with the probes ({name})");
+        // The walls change: what was made follows in the same undo step, what was changed by hand stays.
+        var doc4 = new EditorDocument(ProjectData.Create("Follow")); PlacementTransform Stood(float x, float y, float z = 0) => new(P(x, y, z), turn, Vector3.One);
+        string Wall(string mesh, float x, float y) { string id = EditorDocument.NewObjectId(); doc4.Execute("Place", doc4.Project.Changes with { Added = doc4.Project.Changes.Added.Add(id, new(id, mesh, new MeshReference((ulong)(mesh.Length * 131 + mesh[^1]), $@"base\kit\{mesh}.mesh"), Stood(x, y))) }); return id; }
+        string[] shellIds = [Wall("wall_s", 0, 0), Wall("wall_n", 0, 4), Wall("wall_w", 0, 0), Wall("wall_e", 6, 4), Wall("floor", 6, 4)]; string chair = Wall("chair", 3, 2), away = Wall("wall_far", 80, 2);
+        doc4.SetRoomSet(room, P(3, 2), new([one], new(), null, [], i => "probe " + i), new([one], RoomZones.Heard(room.Kind, room.Area), [], _ => "zone")); var lamp4 = doc4.RoomLights.Values.Single(); string made4 = lamp4.Probes[0], zone4 = lamp4.Zones[0];
+        Check(lamp4.Made.Length == 2 && lamp4.Seen is { Kind: RoomLightKind.Windowless } && !doc4.ChangedByHand(lamp4) && Vector3.Distance(lamp4.At, P(3.02f, 2, 1.2f)) < .1f, $"Room follows: what was made is known ({name}): {lamp4.At}");
+        // The east wall one metre out.
+        var wideRoom = RoomSurvey.Read([B("floor", -.2f, -.2f, -.1f, 12, 4.2f, 0), B("ceiling", -.2f, -.2f, 3, 12, 4.2f, 3.1f), B("south", -.2f, -.2f, 0, 7.3f, 0, 3), B("north", -.2f, 4, 0, 7.3f, 4.2f, 3), west, B("east", 7, 0, 0, 7.3f, 4, 3), .. far], lamp4.At, out why)!; var wideBox = RoomProbes.Fit(wideRoom);
+        var before4 = doc4.Project.Changes; int steps4 = doc4._undo.Count; doc4.Execute("Move the wall", before4 with { Added = before4.Added.SetItem(shellIds[3], before4.Added[shellIds[3]] with { Transform = Stood(7, 4) }) });
+        Check(RoomFollow.Touched(before4, doc4.Project.Changes, _ => null).SequenceEqual([lamp4.Id]) && RoomFollow.Touched(doc4.Project.Changes, doc4.Project.Changes, _ => null).IsEmpty, $"Room follows: the room of a moved wall ({name})");
+        doc4.Select([shellIds[3]]);
+        Check(doc4.FollowRoom(lamp4.Id, wideRoom, wideBox, wideBox, null, i => "more " + i, i => "more " + i) == RoomFollowed.Followed && doc4.Project.Changes.Elements[made4] is { Name: "probe 0" } grown && RoomFollow.Same(grown.Transform, wideBox[0].Transform, .001f)
+            && MathF.Max(grown.Transform.Scale.X, grown.Transform.Scale.Y) > longer + .4f && Near(MathF.Max(doc4.Project.Changes.Elements[zone4].Transform.Scale.X, doc4.Project.Changes.Elements[zone4].Transform.Scale.Y), longer * 2 + 1, .06f), $"Room follows: its probe and zone go with the wall ({name})");
+        Check(doc4.FollowRoom(lamp4.Id, wideRoom, wideBox, wideBox, null, i => "", i => "") == RoomFollowed.AsItWas && doc4._undo.Count == steps4 + 2, $"Room follows: once, and no step of its own ({name})");
+        doc4.Undo(); Check(doc4.Project.Changes.Elements[made4].Transform == wideBox[0].Transform, $"Room follows: undoing a selection keeps it ({name})");
+        doc4.Undo(); Check(doc4.Project.Changes.Added[shellIds[3]].Transform == Stood(6, 4) && RoomFollow.Same(doc4.Project.Changes.Elements[made4].Transform, one.Transform, .001f), $"Room follows: wall and light undone together ({name})");
+        doc4.Redo(); Check(doc4.Project.Changes.Added[shellIds[3]].Transform == Stood(7, 4) && doc4.Project.Changes.Elements[made4].Transform == wideBox[0].Transform, $"Room follows: and redone together ({name})"); doc4.Undo();
+        // A window: the sky and the kind follow; two boxes where there was one, and back.
+        Check(lit is { Kind: RoomLightKind.Windowed } && RoomProbes.Fit(lit) is var litBox && doc4.FollowRoom(lamp4.Id, lit, litBox, litBox, null, i => "", i => "") == RoomFollowed.Followed && doc4.Project.Changes.Elements[made4].Properties.Probe!.SkyScale == .4f && doc4.RoomLights.Values.Single().Seen!.Kind == RoomLightKind.Windowed, $"Room follows: a window lets the sky in ({name})");
+        RoomProbes.Box[] pair = [one, one with { Center = P(2, 2, 1.5f) }];
+        Check(doc4.FollowRoom(lamp4.Id, room, pair, [one], null, i => "more " + i, i => "") == RoomFollowed.Followed && doc4.RoomLights.Values.Single() is { Probes.Length: 2, Made.Length: 3 } two && two.Probes.Contains(made4) && doc4.Project.Changes.Elements[two.Probes.Single(p => p != made4)] is { Name: "more 1", Properties.Probe.SkyScale: 0 }, $"Room follows: a probe more where the room asks for it ({name})");
+        Check(doc4.FollowRoom(lamp4.Id, room, [one], [one], null, i => "", i => "") == RoomFollowed.Followed && doc4.ProbesIn(room).Single().Id == made4 && doc4.RoomLights.Values.Single().Made.Length == 2, $"Room follows: and one less ({name})");
+        // Changed by hand: the probe stays, the zone still follows.
+        doc4.Execute("By hand", doc4.Project.Changes with { Elements = doc4.Project.Changes.Elements.SetItem(made4, doc4.Project.Changes.Elements[made4] with { Transform = one.Transform with { Position = one.Center + new Vector3(0, 0, .5f) } }) });
+        Check(doc4.ChangedByHand(doc4.RoomLights.Values.Single()) && doc4.FollowRoom(lamp4.Id, room, [one], [one], null, i => "", i => "") == RoomFollowed.AsItWas && doc4.FollowRoom(lamp4.Id, wideRoom, wideBox, wideBox, null, i => "", i => "") == RoomFollowed.ByHand && doc4.Project.Changes.Elements[made4].Transform.Position == one.Center + new Vector3(0, 0, .5f)
+            && MathF.Max(doc4.Project.Changes.Elements[zone4].Transform.Scale.X, doc4.Project.Changes.Elements[zone4].Transform.Scale.Y) > longer * 2 + .9f && doc4.RoomLights.Values.Single().Made.Length == 2, $"Room follows: what was changed by hand stays ({name})");
+        doc4.Undo(); Check(RoomFollow.Same(doc4.Project.Changes.Elements[made4].Transform, one.Transform, .001f) && !doc4.ChangedByHand(doc4.RoomLights.Values.Single()), $"Room follows: back as made ({name})");
+        // Far away, or a step later: not this room; a step of its own.
+        var calm = doc4.Project.Changes; doc4.Execute("Far", calm with { Added = calm.Added.SetItem(away, calm.Added[away] with { Transform = Stood(81, 2) }) }); Check(RoomFollow.Touched(calm, doc4.Project.Changes, _ => null).IsEmpty, $"Room follows: a wall far away is not the room's ({name})");
+        int own4 = doc4._undo.Count; Check(doc4.FollowRoom(lamp4.Id, wideRoom, wideBox, wideBox, null, i => "", i => "", within: false) == RoomFollowed.Followed && doc4._undo.Count == own4 + 1, $"Room follows: late, a step of its own ({name})"); doc4.Undo();
+        // The whole room carried away and turned: its point and what went along go with it; a few chairs moved are not the room.
+        var turned4 = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 1.1f); PlacementTransform Carry(PlacementTransform t) => t with { Position = Vector3.Transform(t.Position, turned4) + new Vector3(30, -12, 2), Rotation = Quaternion.Normalize(turned4 * t.Rotation) }; var still = doc4.Project.Changes; var known4 = doc4.RoomLights.Values.Single();
+        doc4.Execute("Carry", still with { Added = still.Added.SetItems(shellIds.Append(chair).Select(i => KeyValuePair.Create(i, still.Added[i] with { Transform = Carry(still.Added[i].Transform) }))), Elements = still.Elements.SetItems(still.Elements.Values.Select(e => KeyValuePair.Create(e.Id, e with { Transform = Carry(e.Transform) }))) });
+        Check(doc4.RoomLights.Values.Single() is var carried && Vector3.Distance(carried.At, Carry(new(known4.At, Quaternion.Identity, Vector3.One)).Position) < .02f && !doc4.ChangedByHand(carried), $"Room follows: a room carried away whole ({name}): {carried.At}"); doc4.Undo();
+        doc4.Execute("Chair", still with { Added = still.Added.SetItem(chair, still.Added[chair] with { Transform = Stood(40, 2) }) }); Check(doc4.RoomLights.Values.Single().At == known4.At, $"Room follows: a chair is not the room ({name})"); doc4.Undo();
+        Check(System.Text.Json.JsonSerializer.Deserialize<ProjectData>(System.Text.Json.JsonSerializer.Serialize(doc4.Project, ProjectStorage.JsonOptions), ProjectStorage.JsonOptions)!.Changes.RoomLights!.Values.Single() is { Made.Length: 2, Seen: not null } read4 && read4.Made.SequenceEqual(doc4.RoomLights.Values.Single().Made), $"Room follows: kept with the project ({name})");
+        // A duct across the whole room, a door's leaf in sight past it: still one room.
+        List<RoomSurvey.Piece> across7 = [.. closed, B("across", 3, 0, 2.45f, 3.5f, 4, 2.95f), B("leaf", 4, 1.5f, 0, 4.05f, 1.9f, 2) with { Surface = RoomSurvey.Surface.Door }];
+        var ducted7 = RoomSurvey.Read(across7, P(1.5f, 2), out why); Check(ducted7 is not null && Near(ducted7.Area, 24, .4f), $"Room light: a duct across the room does not end it ({name}): {Told(ducted7, why)}");
+        // The way out of a window: a wall stops it, a pane does not.
+        var outward7 = Vector3.Transform(Vector3.UnitX, turn); RoomSurvey.Piece wall7 = B("front", 2, -1, 0, 2.2f, 5, 3), pane7 = wall7 with { Surface = RoomSurvey.Surface.Window };
+        Check(RoomSurvey.Meets([wall7], P(0, 2, 1), outward7, 50) && !RoomSurvey.Meets([pane7], P(0, 2, 1), outward7, 50) && !RoomSurvey.Meets([wall7], P(0, 2, 1), -outward7, 50) && !RoomSurvey.Meets([wall7], P(0, 2, 1), outward7, 1), $"Room light: panes let the sky by ({name})");
+        // A wall with posts all along it under the ceiling is one side.
+        List<RoomSurvey.Piece> posts7 = [.. closed, .. Enumerable.Range(0, 5).Select(i => B("post" + i, .4f + i * 1.2f, 3.88f, 0, .8f + i * 1.2f, 4.05f, 3))];
+        var relief7 = RoomSurvey.Read(posts7, P(3, 2), out why); Check(relief7 is { Sides.Count: 4 } && Near(relief7.Area, 24, .3f), $"Room light: a wall with posts is one side ({name}): {Told(relief7, why)}");
+        var quarter7 = RoomFollow.Like(new(P(0, 0), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2), new(2, 3, 1)), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, .02f)); var same7 = RoomFollow.Like(new(default, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, .7f), new(2, 3, 1)), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, .3f));
+        Check(quarter7 is { Swapped: true, At.Scale: { X: 3, Y: 2 } } && MathF.Abs(Quaternion.Dot(quarter7.At.Rotation, Quaternion.Identity)) > .9999f && same7 is { Swapped: false, At.Scale.X: 2 } , $"Room follows: a box keeps the way it was turned ({name})");
+        // A machine along the wall: a bench on the floor and an arm over it, up to the ceiling. The lintel over a door hangs too.
+        List<RoomSurvey.Piece> made7 = [.. closed.Where(p => p.Id != "north"), B("n left", -.2f, 4, 0, 1, 4.2f, 3), B("n right", 2, 4, 0, 6.3f, 4.2f, 3), B("lintel", 1, 4, 2.1f, 2, 4.2f, 3), B("bench", 2.6f, 3, 0, 5, 3.95f, 1.1f), B("arm", 3, 3.3f, 1.6f, 4, 3.98f, 2.99f), B("duct", 0, .02f, 2.3f, 6, .5f, 2.98f)];
+        var busy7 = RoomSurvey.Read(made7, P(3, 2), out why);
+        Check(busy7 is { Sides.Count: 4 } && Near(busy7.Area, room!.Area, .3f) && busy7.Openings.Count == 1, $"Room light: a machine's arm and a duct are no wall, the lintel is ({name}): {Told(busy7, why)}");
+        // A wall that came over the point the room is found by: it is found by the rest of its boxes.
+        var doc8 = new EditorDocument(ProjectData.Create("Found")); doc8.SetRoomSet(room, P(3, 1), new([RoomProbes.Fit(room)[0]], new(), null, [], i => "probe " + i), null); var light8 = doc8.RoomLights.Values.Single(); var places8 = RoomFollow.Places(light8);
+        var less8 = RoomSurvey.Read([.. closed.Where(p => p.Id != "south"), B("south", -.2f, 2.2f, 0, 6.3f, 2.4f, 3)], P(3, 3.2f), out why);
+        Check(places8.Length == 10 && places8[0] == light8.At && less8 is { Sides.Count: 4 } && !less8.Contains(light8.At) && RoomFollow.Held(less8, places8) == 3 && doc8.RoomLightOf(less8)?.Id == light8.Id && RoomFollow.Held(room, places8) == 10, $"Room follows: found when the wall came over its point ({name})");
+        // Volumes of baked indirect light: closed shapes of any kind, one that ends in the middle of the room, two at once.
+        var stand6 = Matrix4x4.Decompose(at, out _, out var turn6, out var shift6) ? new PlacementTransform(shift6, turn6, Vector3.One) : throw new Exception();
+        IndirectVolume Lit6(string id, bool own, float x0, float x1, float z0 = -1, float z1 = 4, float y0 = -5, float y1 = 9) => new(id, id, own, IndirectLightSettings.Prism([new(x0, y0), new(x1, y0), new(x1, y1), new(x0, y1)], z0, z1), stand6);
+        RoomLightChecks.Finding[] Seen6(RoomSurvey of, params IndirectVolume[] volumes) => [.. RoomLightChecks.Run(of, [], [], volumes).Where(f => f.Problem is RoomLightChecks.Problem.IndirectEnds or RoomLightChecks.Problem.IndirectTwice)];
+        Matrix4x4.Invert(at, out var back6); var half6 = Lit6("half", false, -5, 2);
+        Check(half6.Contains(P(1.9f, 2)) && !half6.Contains(P(2.1f, 2)) && !half6.Contains(P(1, 2, 4.2f)) && half6.Contains(P(1, 2, -.9f)), $"Indirect light: what is in a volume ({name})");
+        Check(Seen6(room).Length == 0 && Seen6(room, Lit6("all", false, -5, 20)).Length == 0 && Seen6(room, Lit6("away", false, 40, 50)).Length == 0 && Seen6(room, Lit6("above", false, -5, 2, 3.2f, 8)).Length == 0, $"Indirect light: all of the room in one, or none of it, is no problem ({name})");
+        Check(Seen6(room, half6) is [{ Problem: RoomLightChecks.Problem.IndirectEnds, Subject: "half" } ends6] && Near(ends6.Amount, 16, .8f) && Vector3.Transform(ends6.At, back6) is { X: > 1.9f and < 2.4f }, $"Indirect light: one that ends in the middle of the room ({name})");
+        Check(Seen6(room, Lit6("low", false, -5, 20, -1, 1.5f)) is [{ Problem: RoomLightChecks.Problem.IndirectEnds }], $"Indirect light: one that ends halfway up ({name})");
+        Check(Seen6(room, half6, Lit6("rest", false, 2, 20)).Length == 0 && Seen6(room, half6, Lit6("over", false, 1, 20)).Length == 0, $"Indirect light: two of the game's side by side, or one over the other as it has them ({name})");
+        Check(Seen6(room, half6, Lit6("mine", true, 1, 20)) is [{ Problem: RoomLightChecks.Problem.IndirectTwice, Subject: "mine" } twice6] && Near(twice6.Amount, 4, .6f), $"Indirect light: one of the project over the game's ({name})");
+        Check(Seen6(room, new IndirectVolume("street", "street", false, half6.Light with { Interior = false }, stand6)).Length == 0, $"Indirect light: the street's is not the room's ({name})");
+        // The rest of the room: up to the line of the old one, no further, with its settings.
+        var boxes6 = RoomProbes.Joined(room, RoomProbes.Fit(room)); IndirectVolume Made6(IndirectFill.Prism p, int i) => new("made" + i, "made", true, IndirectLightSettings.Prism(p.Outline, p.Low, p.High), PlacementTransform.Identity);
+        var rest6 = IndirectFill.Around(room, boxes6, [half6]);
+        Check(rest6.Length == 1 && Seen6(room, [half6, .. rest6.Select(Made6)]).Length == 0 && rest6[0].Outline.All(p => Vector3.Transform(new(p, 1.4f + shift6.Z), back6).X > 1.99f), $"Indirect light: what is missing, up to the line ({name}): {rest6.Length}");
+        Check(IndirectFill.Around(room, boxes6, [Lit6("all", false, -5, 20)]).IsEmpty && IndirectFill.Around(room, boxes6, []).Length == boxes6.Length, $"Indirect light: nothing missing, or all of it ({name})");
+        // One with a hollow: an L that covers all but a corner; and one in the middle, with room all around.
+        IndirectLightSettings Joined6(params IndirectLightSettings[] parts) => parts.Aggregate((a, b) => a with { Points = [.. a.Points, .. b.Points], Triangles = [.. a.Triangles, .. b.Triangles.Select(i => i + a.Points.Length)] });
+        var corner6 = new IndirectVolume("corner", "corner", false, Joined6(Lit6("a", false, -5, 2).Light, Lit6("b", false, 2, 20, y0: -5, y1: 1).Light), stand6);
+        var fill6 = IndirectFill.Around(room, boxes6, [corner6]);
+        Check(corner6.Contains(P(1, 3)) && corner6.Contains(P(4, .5f)) && !corner6.Contains(P(4, 3)) && fill6.Length == 1 && Seen6(room, [corner6, .. fill6.Select(Made6)]).Length == 0, $"Indirect light: a shape with a hollow ({name}): {fill6.Length}");
+        var island6 = Lit6("island", false, 2, 4, y0: 1, y1: 3); var ring6 = IndirectFill.Around(room, boxes6, [island6]);
+        Check(ring6.Length is >= 3 and <= 4 && Seen6(room, [island6, .. ring6.Select(Made6)]).Length == 0, $"Indirect light: all around one ({name}): {ring6.Length}");
+        var bend6 = RoomProbes.Joined(bent, RoomProbes.Fit(bent)); var both6 = IndirectFill.Around(bent, bend6, [Lit6("some", false, -5, 1)]);
+        Check(Seen6(bent, [Lit6("some", false, -5, 1), .. both6.Select(Made6)]).Length == 0, $"Indirect light: the rest of an L, nothing twice ({name}): {both6.Length}");
+        Check(IndirectFill.Like(room, [Lit6("few", true, 0, 5), new IndirectVolume("game", "game", false, half6.Light with { Priority = 21, Group = "GI_Group1" }, stand6)]) is { Priority: 21, Group: "GI_Group1" } && IndirectFill.Like(room, []) == new IndirectLightSettings(), $"Indirect light: set as the game's beside it ({name})");
+        // The same mesh, a wall or a pane by its look.
+        Check(RoomPieces.SurfaceOf(RoomPieces.SurfaceOf(@"base\a\building_uf.mesh"), new SurfaceMaterial("k", SurfaceKind.Glass)) == RoomSurvey.Surface.Window && RoomPieces.SurfaceOf(RoomSurvey.Surface.Solid, null) == RoomSurvey.Surface.Solid && RoomPieces.SurfaceOf(RoomSurvey.Surface.Solid, new SurfaceMaterial("k", SurfaceKind.Decal)) is null, $"Room light: a pane told by its material ({name})");
+        // The game's lights: through the wall without shadows, facing in or away, too far, with shadows, standing in the room.
+        RoomLightChecks.Light Lamp(float x, float radius, float? cone = null, float yaw = 0, bool shadows = false) => new("lamp", "lamp", P(x, 2, 1.5f), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, yaw) * turn, radius, cone, shadows);
+        bool Shines(RoomLightChecks.Light lamp) => RoomLightChecks.Run(room, [Box("whole", 3, 2, 3.1f, 2.1f)], [lamp]).Any(f => f.Problem == RoomLightChecks.Problem.GameLight);
+        Check(Shines(Lamp(8, 5)) && !Shines(Lamp(8, 1.5f)) && !Shines(Lamp(8, 5, shadows: true)) && !Shines(Lamp(3, 5)), $"Room light: a game light through the wall ({name})");
+        var lit2 = RoomLightChecks.Run(room, [Box("whole", 3, 2, 3.1f, 2.1f)], [Lamp(8, 5) with { Id = "far" }, Lamp(7, 5) with { Id = "near" }, Lamp(7, 5) with { Id = "weak", Candela = .1f },
+            new("under", "under", P(3, 2, -2), turn, 5.5f, null, false), new("panel", "panel", P(7, 2, 1.5f), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -MathF.PI / 2) * turn, 5, null, false, 50, true)]).Single();
+        Check(lit2.Subject == "near" && string.Join(" ", lit2.Lights.Select(l => l.Id)) == "near far under weak" && lit2.Strong.All(l => l.Id != "weak") && lit2.Lights.Single(l => l.Id == "under").At.Z > .1f, $"Room light: the game lights in one finding, the strongest first ({name}): {string.Join(", ", lit2.Lights.Select(l => $"{l.Id} {l.Lux:0.000} {l.At}"))}");
+        Check(Shines(Lamp(8, 5, 60, MathF.PI / 2)) && !Shines(Lamp(8, 5, 60, -MathF.PI / 2)), $"Room light: a game spot counts where it points ({name})");
+    }
 }
 
 sealed class RecordingStudio : IStudio

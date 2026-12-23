@@ -44,7 +44,7 @@ public sealed record RoomContents(IReadOnlyList<string> Ids, IReadOnlyList<strin
                 continue;
             }
             var (centre, half) = Around(mesh, item.Transform);
-            if (IsCover(item, half, centre.Z > top))
+            if (changes.Outliner?.EntryOf(item.Id).SunCap == true || IsCover(item, half, centre.Z > top))
             {
                 float covers = centre.Z > level - .3f && centre.Z < top + CoverReach ? Over(room, mesh, item.Transform) : 0;
                 if (covers >= .7f) (scene.Shown(item.Id) ? ids : along).Add(item.Id);
@@ -113,7 +113,7 @@ public sealed record RoomContents(IReadOnlyList<string> Ids, IReadOnlyList<strin
         return [.. changes.Collisions.Values.Where(c => !(c.AttachedTo is { } owner && changes.Added.ContainsKey(owner)) && !scene.Locked(c.Id) && Samples(c).ToArray() is var at && at.Count(p => solids.Any(s => s.Holds(p, .05f, .3f))) * 2 >= at.Length).Select(c => c.Id)];
     }
 
-    // An invisible box that only casts a shadow, to keep the sun out of a room.
+    // An invisible box that only casts a shadow, to keep the sun out of a room, though nobody marked it as such.
     private static bool IsCover(AuthoredPlacement item, Vector3 half, bool over)
     {
         string name = item.Mesh.Path[(item.Mesh.Path.LastIndexOf('\\') + 1)..];
