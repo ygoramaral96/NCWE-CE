@@ -4,6 +4,22 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-23 — Luz das sondas mais perto do jogo: névoa, céu e brilho
+
+Vale com a "Luz das sondas" ligada (continua vindo **desligada**). Desligada, nada muda.
+
+- **Névoa dentro das salas:** o ar coberto por uma sonda recebe a luz dela, e não mais a do céu aberto. Some o véu claro no fundo das salas e
+  corredores; pela janela, o ar da rua continua com a cor do céu. Precisa da névoa do jogo ligada (`game_fog`).
+- **Céu que a sonda vê:** abaixo do horizonte segue a cor do horizonte, sem chão escuro, como nos shaders de céu do jogo. O teto de uma sala cuja
+  sonda só viu céu deixa de ficar quase preto, e o que vem de cima perde força. A soma das seis direções é a mesma de antes.
+- **Reflexo da sonda** com a mesma força da luz ambiente dela: diminuem as manchas claras onde a reflexão na tela falha.
+- **Brilho das superfícies que a sonda capturou** (rugosidade e metal) entra nas rebatidas. Muda pouco quando a captura é quase só céu.
+- **Provado:** testes automáticos de cada conta; e a névoa do shader deu o mesmo que a conta testada em 40.960 raios sorteados.
+- **Ainda diferente do jogo, comparando com fotos de um mapa ao meio-dia:** o teto passou de escuro demais a claro demais em relação à parede
+  (cerca de 1 passo, o dobro da luz) e a sala inteira sai mais escura que no jogo. O Studio não tem as nuvens do céu do jogo. Nada foi regulado
+  para a foto bater, nem testado dentro do jogo.
+- **1ª abertura:** os shaders de material são compilados de novo (alguns minutos com a tela parada).
+
 ## 2026-12-23 — A luz de cada sonda na cena, e a forma real dos volumes de GI
 
 - **Novo, "Luz das sondas" (menu de render, coluna Surfaces, abaixo das sondas de reflexo):** cada superfície recebe a luz ambiente da sonda de reflexo em volta dela, como no

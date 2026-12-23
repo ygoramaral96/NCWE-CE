@@ -813,6 +813,30 @@ public sealed partial class D3DRenderer
     }
     // The air between the eye and a see-through surface (holograms, screens): the game fog when on, else Studio's.
     float AirFade(float3 w) { float d = length(w - EyeFog.xyz); return StudioParams[3].y > .5 ? 1 - GameFogAmount(w, d) : (EyeFog.w > 0 ? exp(-d*EyeFog.w) : 1); }
+    // The reflection probes' ambient light (ProbeAmbient, below).
+    struct AmbientProbe { float4 i0, i1, i2, falloff, extra; float4 a[6]; float4 m[6]; };
+    StructuredBuffer<AmbientProbe> AmbientProbes : register(t115);
+    // The air's own light where probes stand (Probes/ProbeAmbient.cs): the fog of a room takes the light of its probe, not the open
+    // sky's. rgb: the light, a: how much of the way from the eye to world the probes cover, by the share of it inside each box.
+    float4 ProbeAir(float3 world) {
+      uint count = min((uint)AmbientProbes[0].extra.y, 32u);
+      float3 light = 0, eye = EyeFog.xyz; float cover = 0, previous = -1;
+      [loop] for (uint k = 0; k < count; k++) {
+        float4 i0 = AmbientProbes[k].i0, i1 = AmbientProbes[k].i1, i2 = AmbientProbes[k].i2, falloff = AmbientProbes[k].falloff;
+        float3 q = .95*float3(dot(eye, i0.xyz) + i0.w, dot(eye, i1.xyz) + i1.w, dot(eye, i2.xyz) + i2.w);
+        float3 s = .95*float3(dot(world, i0.xyz) + i0.w, dot(world, i1.xyz) + i1.w, dot(world, i2.xyz) + i2.w) - q;
+        s = s < 0 ? min(s, -1e-6) : max(s, 1e-6);
+        float3 t0 = (-1 - q)/s, t1 = (1 - q)/s, enter = min(t0, t1), leave = max(t0, t1);
+        float from = max(max(enter.x, enter.y), max(enter.z, 0)), to = min(min(leave.x, leave.y), min(leave.z, 1));
+        if (to <= from || AmbientProbes[k].extra.x < .5) continue;
+        float3 d = (1 - abs(q + s*((from + to)*.5)))*falloff.xyz;
+        float w = (to - from)*saturate(min(d.x, min(d.y, d.z)));
+        float keep = 1 - saturate(falloff.w - previous)*w, under = previous > 0 ? previous : falloff.w; previous = under + (falloff.w - under)*w;
+        cover = cover*keep + w;
+        light = light*keep + w*(AmbientProbes[k].a[0].rgb + AmbientProbes[k].a[1].rgb + AmbientProbes[k].a[2].rgb + AmbientProbes[k].a[3].rgb + AmbientProbes[k].a[4].rgb + AmbientProbes[k].a[5].rgb)/6;
+      }
+      return float4(light/max(cover, 1), min(cover, 1));
+    }
     // Every pixel stage ends here: the draw distance cuts first, then the distance fog; a
     // surface nearing the draw distance goes to the backdrop's colour whatever the fog.
     float3 Fog(float3 c, float3 world) {
@@ -823,7 +847,11 @@ public sealed partial class D3DRenderer
       float3 dir = view/max(d,1e-3);
       float fogDisk = SunDisk; SunDisk = 0; float3 fogSky = SkyLinear(dir); SunDisk = fogDisk;
     // The fog takes the sky colour without the sun disc: a disc blended into a wall showed the sun through it.
-    if (StudioParams[3].y > .5) c = lerp(c, fogSky, GameFogAmount(world, d)); else if (EyeFog.w > 0) c = lerp(c, fogSky, saturate(1-exp(-d*EyeFog.w)));
+    if (StudioParams[3].y > .5) {
+      float amount = GameFogAmount(world, d); float3 air = fogSky;
+      [branch] if (StudioParams[13].y > .5 && amount > .0005) { float4 p = ProbeAir(world); air = fogSky*(1 - p.a) + p.rgb; }
+      c = lerp(c, air, amount);
+    } else if (EyeFog.w > 0) c = lerp(c, fogSky, saturate(1-exp(-d*EyeFog.w)));
       return gone > 0 ? lerp(c, BackdropLinear(dir), gone) : c;
     }
     // Sun and sky by day; by night, a faint sky and the placed and game lights.
@@ -1172,8 +1200,6 @@ public sealed partial class D3DRenderer
     // extra = volume channels, the number of probes, the ambient mode (2 in full, 1 as far as the baked GI does not cover, 0 none),
     // 1 when a probe has mode 1. a: the light on a surface facing +X, -X, +Y, -Y, +Z, -Z; m: what is seen looking there.
     // Returns the light of a white surface and how much of it the probes cover; ProbeSeen: what they show along R.
-    struct AmbientProbe { float4 i0, i1, i2, falloff, extra; float4 a[6]; float4 m[6]; };
-    StructuredBuffer<AmbientProbe> AmbientProbes : register(t115);
     static float3 ProbeSeen = 0;
     float4 ProbeAmbient(float3 world, float3 n, float3 R) {
       ProbeSeen = 0;

@@ -9,7 +9,12 @@
 //   It takes the place of the sky, the night ambient and the GI as far as the probes cover the surface; the rest keeps them.
 //   The same colours along the reflected direction take the place of the sky's reflection, where no reflection probe's cube
 //   or screen reflection is drawn: a rough surface gets what the game gives it, a glossy one a blurred stand-in.
-// - The sky is the hour's. The camera standing in a game interior turns the view's own sky off, not the probes': a room then
+// - The game's fog (ProbeAir): inside a probe's box the air is lit by the mean of its six colours, as m_volumetricFogLighting does in
+//   the version without the baked GI (staticshader_final.cache, 2.5: the boxes a twentieth larger, the same edges and priorities);
+//   what no probe covers keeps the sky's colour. The game marches the air in cells; here each box counts by the share of the
+//   ray inside it, which is the same for an even fog. Left aside: the pass also asks a flag of the probe that was not read.
+// - The sky is the hour's, the horizon's colour going on below it (ProbeAmbient.SkyAt), without the game's clouds.
+//   The camera standing in a game interior turns the view's own sky off, not the probes': a room then
 //   looks the same from inside and from the street. At night, with the world light off or in the night preview, it is the
 //   view's night ambient.
 // Limits: the lamps are the 256 nearest the camera, without shadow (as in the game's relight) and without flicker; the sun is
@@ -156,9 +161,25 @@ public sealed partial class D3DRenderer
 	private static ProbeSky AmbientProbeSky(AmbientSky s)
 	{
 		var l = default(ProbeLighting) with { Horizon = s.Horizon, Zenith = s.Zenith, Ground = s.Ground };
+		float day = s.Dark ? 0f : SkyStrength(l) * s.Unit;
 		return s.Dark
 			? new ProbeSky(d => Sky(d, l) * s.NightMirror, _ => s.Night, s.SunDirection, Vector3.Zero)
-			: new ProbeSky(d => Sky(d, l) * s.Unit, n => SkyIrradiance(n, l) * s.Unit, s.SunDirection, s.Sun * (s.Unit / MathF.PI));
+			: new ProbeSky(d => ProbeAmbient.SkyAt(d, s.Horizon, s.Zenith) * day, n => ProbeAmbient.SkyMean(n, s.Horizon, s.Zenith) * day, s.SunDirection, s.Sun * (s.Unit / MathF.PI));
+	}
+
+	// The street's ambient is this editor's own, brighter than the mean of its sky: the probes keep that strength, all six directions
+	// together, and take from the sky how it is spread over them. What they reflect has the same strength: in the game both come
+	// from the one relit cube.
+	private static float SkyStrength(ProbeLighting l)
+	{
+		static float Luma(Vector3 c) => Vector3.Dot(c, new Vector3(0.2126f, 0.7152f, 0.0722f));
+		float street = 0f, sky = 0f;
+		foreach (Vector3 n in new[] { Vector3.UnitX, -Vector3.UnitX, Vector3.UnitY, -Vector3.UnitY, Vector3.UnitZ, -Vector3.UnitZ })
+		{
+			street += Luma(SkyIrradiance(n, l));
+			sky += Luma(ProbeAmbient.SkyMean(n, l.Horizon, l.Zenith));
+		}
+		return street / MathF.Max(sky, 1e-6f);
 	}
 
 	// After the lights' upload: this frame's probes, and the relight of those whose light changed.
@@ -358,8 +379,8 @@ public sealed partial class D3DRenderer
 			Vector3 u = Axis(faces[f].U, faces[f].Su), v = Axis(faces[f].V, faces[f].Sv);
 			for (int b = 0; b < across * across; b++)
 			{
-				Vector3 way = Vector3.Zero, normal = Vector3.Zero, albedo = Vector3.Zero;
-				float solid = 0f, sky = 0f, surface = 0f, distance = 0f;
+				Vector3 way = Vector3.Zero, normal = Vector3.Zero, albedo = Vector3.Zero, f0 = Vector3.Zero;
+				float solid = 0f, sky = 0f, surface = 0f, distance = 0f, rough = 0f;
 				for (int i = 0; i < SurfelBlock * SurfelBlock; i++)
 				{
 					int x = b % across * SurfelBlock + i % SurfelBlock, y = b / across * SurfelBlock + i / SurfelBlock, k = (f * ProbeSource + y) * ProbeSource + x;
@@ -378,10 +399,12 @@ public sealed partial class D3DRenderer
 					normal += d.Normal[k] * share;
 					// A metal has no diffuse colour (GameSurface takes the game's metalness the same way).
 					albedo += d.Albedo[k] * ((1f - d.Metal[k]) * share);
+					f0 += Vector3.Lerp(new Vector3(0.04f), d.Albedo[k], d.Metal[k]) * share;
+					rough += d.Rough[k] * share;
 				}
 				way = Vector3.Normalize(way);
 				surfels[(f * across * across) + b] = surface <= 0f ? new ProbeSurfel(way, 0f, -way, Vector3.Zero, 1f, solid)
-					: new ProbeSurfel(way, distance / surface, normal.LengthSquared() > 1e-12f ? Vector3.Normalize(normal) : -way, albedo / surface, Math.Clamp(sky / solid, 0f, 0.9999f), solid);
+					: new ProbeSurfel(way, distance / surface, normal.LengthSquared() > 1e-12f ? Vector3.Normalize(normal) : -way, albedo / surface, Math.Clamp(sky / solid, 0f, 0.9999f), solid, f0 / surface, rough / surface);
 			}
 		}
 		return surfels;
