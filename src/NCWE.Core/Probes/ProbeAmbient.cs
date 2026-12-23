@@ -207,7 +207,7 @@ public static class ProbeAmbient
     }
 
     // The boxes the fog is lit in are a twentieth larger than those of the surfaces.
-    private const float AirBox = .95f;
+    internal const float AirBox = .95f;
 
     // The light of the air from the eye to a point (view space) and how much of that way the probes cover: each box counts by the
     // share of the way inside it, at its weight halfway through. The shader's ProbeAir (MaterialRendering.cs) does the same.

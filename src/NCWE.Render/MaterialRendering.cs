@@ -814,26 +814,41 @@ public sealed partial class D3DRenderer
     // The air between the eye and a see-through surface (holograms, screens): the game fog when on, else Studio's.
     float AirFade(float3 w) { float d = length(w - EyeFog.xyz); return StudioParams[3].y > .5 ? 1 - GameFogAmount(w, d) : (EyeFog.w > 0 ? exp(-d*EyeFog.w) : 1); }
     // The reflection probes' ambient light (ProbeAmbient, below).
-    struct AmbientProbe { float4 i0, i1, i2, falloff, extra; float4 a[6]; float4 m[6]; };
-    StructuredBuffer<AmbientProbe> AmbientProbes : register(t115);
+    // t115: 32 probes of 18 values (AmbientProbeGpu), the view's clip x, y and w and one spare, then a mask of probes for each tile of
+    // the view (NCWE.Core ProbeTiles).
+    StructuredBuffer<uint4> AmbientProbes : register(t115);
+    float4 AmbientOf(uint k, uint value) { return asfloat(AmbientProbes[k*18 + value]); }
+    // The probes that can reach the way from the eye to world: a bit for each. All of them for a point off the view.
+    uint AmbientMask(float3 world) {
+      uint count = min((uint)AmbientOf(0, 4).y, 32u);
+      if (count == 0) return 0;
+      uint all = count == 32 ? 0xffffffff : (1u << count) - 1;
+      float4 p = float4(world, 1); float w = dot(p, asfloat(AmbientProbes[578]));
+      if (w <= 1e-3) return all;
+      float2 uv = float2(dot(p, asfloat(AmbientProbes[576])), -dot(p, asfloat(AmbientProbes[577])))/w*.5 + .5;
+      if (any(abs(uv - .5) > .501)) return all;
+      uint2 tile = (uint2)clamp(uv*float2(64, 36), 0, float2(63, 35));
+      uint at = tile.y*64 + tile.x;
+      return AmbientProbes[580 + at/4][at%4] & all;
+    }
     // The air's own light where probes stand (Probes/ProbeAmbient.cs): the fog of a room takes the light of its probe, not the open
     // sky's. rgb: the light, a: how much of the way from the eye to world the probes cover, by the share of it inside each box.
     float4 ProbeAir(float3 world) {
-      uint count = min((uint)AmbientProbes[0].extra.y, 32u);
       float3 light = 0, eye = EyeFog.xyz; float cover = 0, previous = -1;
-      [loop] for (uint k = 0; k < count; k++) {
-        float4 i0 = AmbientProbes[k].i0, i1 = AmbientProbes[k].i1, i2 = AmbientProbes[k].i2, falloff = AmbientProbes[k].falloff;
+      [loop] for (uint left = AmbientMask(world); left != 0; left &= left - 1) {
+        uint k = firstbitlow(left);
+        float4 i0 = AmbientOf(k, 0), i1 = AmbientOf(k, 1), i2 = AmbientOf(k, 2), falloff = AmbientOf(k, 3);
         float3 q = .95*float3(dot(eye, i0.xyz) + i0.w, dot(eye, i1.xyz) + i1.w, dot(eye, i2.xyz) + i2.w);
         float3 s = .95*float3(dot(world, i0.xyz) + i0.w, dot(world, i1.xyz) + i1.w, dot(world, i2.xyz) + i2.w) - q;
         s = s < 0 ? min(s, -1e-6) : max(s, 1e-6);
         float3 t0 = (-1 - q)/s, t1 = (1 - q)/s, enter = min(t0, t1), leave = max(t0, t1);
         float from = max(max(enter.x, enter.y), max(enter.z, 0)), to = min(min(leave.x, leave.y), min(leave.z, 1));
-        if (to <= from || AmbientProbes[k].extra.x < .5) continue;
+        if (to <= from || AmbientOf(k, 4).x < .5) continue;
         float3 d = (1 - abs(q + s*((from + to)*.5)))*falloff.xyz;
         float w = (to - from)*saturate(min(d.x, min(d.y, d.z)));
         float keep = 1 - saturate(falloff.w - previous)*w, under = previous > 0 ? previous : falloff.w; previous = under + (falloff.w - under)*w;
         cover = cover*keep + w;
-        light = light*keep + w*(AmbientProbes[k].a[0].rgb + AmbientProbes[k].a[1].rgb + AmbientProbes[k].a[2].rgb + AmbientProbes[k].a[3].rgb + AmbientProbes[k].a[4].rgb + AmbientProbes[k].a[5].rgb)/6;
+        light = light*keep + w*AmbientOf(k, 17).rgb;
       }
       return float4(light/max(cover, 1), min(cover, 1));
     }
@@ -1201,24 +1216,28 @@ public sealed partial class D3DRenderer
     // 1 when a probe has mode 1. a: the light on a surface facing +X, -X, +Y, -Y, +Z, -Z; m: what is seen looking there.
     // Returns the light of a white surface and how much of it the probes cover; ProbeSeen: what they show along R.
     static float3 ProbeSeen = 0;
+    // The pixel's light channels once asked for here, 0 before.
+    static uint ProbeChannels = 0;
     float4 ProbeAmbient(float3 world, float3 n, float3 R) {
       ProbeSeen = 0;
-      float4 head = AmbientProbes[0].extra; uint count = min((uint)head.y, 32u);
-      if (count == 0) return 0;
-      uint channels = PixelChannels(world); float baked = 0;
+      uint left = AmbientMask(world);
+      if (left == 0) return 0;
+      float4 head = AmbientOf(0, 4); float baked = 0;
+      uint channels = ProbeChannels = PixelChannels(world);
       [branch] if (head.w > .5 && StudioParams[30].x > .5) { float4 gi; baked = GiAt(world, gi); }
       float3 nn = n*n, rr = R*R; uint3 ni = uint3(n.x < 0 ? 1 : 0, n.y < 0 ? 3 : 2, n.z < 0 ? 5 : 4), ri = uint3(R.x < 0 ? 1 : 0, R.y < 0 ? 3 : 2, R.z < 0 ? 5 : 4);
       float3 light = 0, seen = 0; float cover = 0, previous = -1;
-      [loop] for (uint k = 0; k < count; k++) {
-        float4 i0 = AmbientProbes[k].i0, i1 = AmbientProbes[k].i1, i2 = AmbientProbes[k].i2, falloff = AmbientProbes[k].falloff, extra = AmbientProbes[k].extra;
+      [loop] for (; left != 0; left &= left - 1) {
+        uint k = firstbitlow(left);
+        float4 i0 = AmbientOf(k, 0), i1 = AmbientOf(k, 1), i2 = AmbientOf(k, 2), falloff = AmbientOf(k, 3), extra = AmbientOf(k, 4);
         float3 d = (1 - abs(float3(dot(world, i0.xyz) + i0.w, dot(world, i1.xyz) + i1.w, dot(world, i2.xyz) + i2.w)))*falloff.xyz;
         float w = saturate(min(d.x, min(d.y, d.z)));
         if (((uint)extra.x & channels) == 0 || w <= .0001) continue;
         float add = w*(extra.z > 1.5 ? 1 : extra.z > .5 ? 1 - baked : 0), keep = 1 - saturate(falloff.w - previous)*add;
         float under = previous > 0 ? previous : falloff.w; previous = under + (falloff.w - under)*w;
         cover = cover*keep + add;
-        light = light*keep + add*(nn.x*AmbientProbes[k].a[ni.x].rgb + nn.y*AmbientProbes[k].a[ni.y].rgb + nn.z*AmbientProbes[k].a[ni.z].rgb);
-        seen = seen*keep + add*(rr.x*AmbientProbes[k].m[ri.x].rgb + rr.y*AmbientProbes[k].m[ri.y].rgb + rr.z*AmbientProbes[k].m[ri.z].rgb);
+        light = light*keep + add*(nn.x*AmbientOf(k, 5 + ni.x).rgb + nn.y*AmbientOf(k, 5 + ni.y).rgb + nn.z*AmbientOf(k, 5 + ni.z).rgb);
+        seen = seen*keep + add*(rr.x*AmbientOf(k, 11 + ri.x).rgb + rr.y*AmbientOf(k, 11 + ri.y).rgb + rr.z*AmbientOf(k, 11 + ri.z).rgb);
       }
       float whole = max(cover, 1); ProbeSeen = seen/whole;
       return float4(light/whole, min(cover, 1));
@@ -1302,7 +1321,7 @@ public sealed partial class D3DRenderer
         uint count=min((uint)LightInfo.x, 160u);
         float power = clamp(2/(a*a) - 2, 1, 2048), norm = (power + 8)/(8*PI);
         bool roomOn = LightInfo.y > .5 && StudioParams[18].y > .5; float3 envAcc = 0;
-        uint pc=PixelChannels(world);
+        uint pc=ProbeChannels; [branch] if (pc == 0) pc=PixelChannels(world);
         if(LightInfo.w<0) { float s=2; for(uint k=0;k<count;k++){ PreviewLight q=PreviewLights[k]; if(q.pad.z>.5 && length(q.position-world)<q.radius) s=min(s,LightShadow(q,world)); } return s>1.5?float3(.3,.3,.3):float3(1-s,s,0); }
         uint2 lc=LightCell(world,count);
         for (uint j=0;j<lc.y;j++) {

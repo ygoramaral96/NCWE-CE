@@ -4,6 +4,16 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2026-12-23 — Luz das sondas mais leve
+
+- **Mesma imagem, bem menos peso:** cada parte da tela consulta só as sondas cuja caixa aparece ali, e não mais as 32 de uma vez, tanto para as
+  superfícies quanto para a névoa. A luz continua vindo **desligada**.
+- **Medido no render do jogo, com um mapa grande** (RTX 3070 Ti de notebook, 32 sondas, mesma vista com e sem a mudança): de cerca de 15 para 4 ms por
+  quadro numa sala, de 21 para 5 ms em outra e de 15 para 5 ms num corredor.
+- **Provado:** nenhuma sonda que pesa num pixel fica de fora (300 câmeras e 18.000 pontos sorteados); o shader deu o mesmo que a conta testada em
+  40.960 superfícies e 40.960 raios de ar; e no Studio a imagem com e sem a mudança variou menos do que ela já varia sozinha entre duas fotos.
+- **1ª abertura:** os shaders de material são compilados de novo (alguns minutos com a tela parada).
+
 ## 2026-12-23 — Luz das sondas mais perto do jogo: névoa, céu e brilho
 
 Vale com a "Luz das sondas" ligada (continua vindo **desligada**). Desligada, nada muda.
