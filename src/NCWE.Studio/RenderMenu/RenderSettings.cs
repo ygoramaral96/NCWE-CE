@@ -579,6 +579,29 @@ public static class RenderSettings
 					D3DRenderer.RequestTransparentCapture(rawPath);
 				}
 			}
+			// probe_coverage or overlay.probe_coverage (bool, default off): each surface in the colour of the probe that lights it
+			// (ProbeCoverage.cs).
+			if ((command.TryGetProperty("probe_coverage", out JsonElement direct) ? direct : Find(command, "overlay", "probe_coverage")) is { } coverage)
+			{
+				D3DRenderer.ProbeCoverage = Bool(coverage, "overlay.probe_coverage", ignored) ?? D3DRenderer.ProbeCoverage;
+			}
+			// probe_ambient or effects.probe_ambient (bool, default off): the reflection probes' ambient light on each surface
+			// (ProbeAmbient.cs). probe_ambient_cost true: its GPU time, measured on the still view.
+			if ((command.TryGetProperty("probe_ambient", out JsonElement probeLight) ? probeLight : Find(command, "effects", "probe_ambient")) is { } ambientLight)
+			{
+				D3DRenderer.ProbeAmbientLight = Bool(ambientLight, "probe_ambient", ignored) ?? D3DRenderer.ProbeAmbientLight;
+			}
+			if (command.TryGetProperty("probe_ambient_cost", out JsonElement cost) && Bool(cost, "probe_ambient_cost", ignored) == true)
+			{
+				if (D3DRenderer.ProbeAmbientLight)
+				{
+					D3DRenderer.MeasureAmbientCost();
+				}
+				else
+				{
+					ignored.Add(Ignored("probe_ambient_cost", "probe_ambient is off"));
+				}
+			}
 			// volumes.* (GameVolumes.cs): the game volumes layer.
 			GameVolumes.ApplySettings(command, ignored);
 			// effects.ao* (AmbientOcclusion.cs): the ambient occlusion.
@@ -783,6 +806,8 @@ public static class RenderSettings
 			reply["scene_stats"] = new JsonObject { ["draw_calls"] = D3DRenderer.Current?.DrawCalls ?? -1, ["visible"] = D3DRenderer.Current?.VisiblePlacements ?? -1 };
 			reply["interior"] = D3DRenderer.Interior ? "inside" : "outside";
 			reply["volumes"] = GameVolumes.State();
+			reply["probe_coverage"] = ReflectionProbeFeed.CoverageReply();
+			reply["probe_ambient"] = ReflectionProbeFeed.AmbientReply();
 			reply["assets"] = new JsonObject
 			{
 				["game_world_off"] = D3DRenderer.GameWorldOff,

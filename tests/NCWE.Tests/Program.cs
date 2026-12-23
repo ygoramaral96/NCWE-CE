@@ -887,6 +887,10 @@ foreach (float turn in new[] { 0f, .7f, 2.4f })
     Check(turnedSide[0].Pocket() is { Points.Length: 15, Across: var side } && side == Vector3.UnitX, "Door: a leaf built along Y looks for its wall across X");
 }
 
+ProbeCoverageTests.Run(Check);
+ProbeAmbientTests.Run(Check);
+VolumeSolidTests.Run(Check);
+
 sealed class RecordingStudio : IStudio
 {
     public string? Operation;
