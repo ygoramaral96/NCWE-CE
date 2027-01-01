@@ -582,6 +582,10 @@ internal sealed partial class Automation
                 if (c.TryGetProperty("decals", out var decals)) v.Renderer.ShowDecals = decals.GetBoolean();
                 if (c.TryGetProperty("distant_city", out var far)) s.DistantCity = far.GetBoolean();
                 if (c.TryGetProperty("icons", out var icons)) s.ShowMarkers = icons.GetBoolean();
+                // How far icons show: the game's, and those of the project's own elements (which also have their switch).
+                if (OptFloat(c, "icon_range") is { } gameIconRange) _window.SetIconRange(gameIconRange);
+                if (c.TryGetProperty("project_icons", out _) || c.TryGetProperty("project_icon_range", out _))
+                    _window.SetProjectIcons(c.TryGetProperty("project_icons", out var ownIcons) ? ownIcons.GetBoolean() : null, OptFloat(c, "project_icon_range"));
                 // How the doors around the camera open.
                 if (c.TryGetProperty("door_openings", out var doorOpenings)) _window.SetDoorOpenings(doorOpenings.GetBoolean());
                 if (c.TryGetProperty("sun_caps", out var sunCaps)) s.ShowSunCaps = sunCaps.GetBoolean();
@@ -595,7 +599,7 @@ internal sealed partial class Automation
                             var name => VariantSelection.Of(false, [name])
                         });
                 return new { ok = true, layer = s.Layer.ToString(), shading = v.Renderer.Shading.ToString(), night = v.Renderer.NightPreview, game_faces = v.Renderer.GameFaces, decals = v.Renderer.ShowDecals,
-                    show_collision = s.ShowCollision, show_occluders = s.ShowOccluders, door_openings = s.ShowDoorOpenings, sun_caps = s.ShowSunCaps, shadings = Enum.GetNames<SceneShading>(),
+                    show_collision = s.ShowCollision, show_occluders = s.ShowOccluders, icons = s.ShowMarkers, icon_range = s.IconRange, project_icons = s.ShowProjectIcons, project_icon_range = s.ProjectIconRange, door_openings = s.ShowDoorOpenings, sun_caps = s.ShowSunCaps, shadings = Enum.GetNames<SceneShading>(),
                     variants = new { all = s.Variants.All, shown = s.Variants.Names.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
                         hidden_here = s.NearbyVariants().Where(n => !s.Variants.Shows(n.Name)).Take(60).Select(n => new { name = n.Name, objects = n.Objects, distance = R(n.Distance) }).ToArray() } };
             }
@@ -1054,6 +1058,7 @@ internal sealed partial class Automation
 
     private async Task<object> Screenshot(StudioSession s, ViewportController v, JsonElement c)
     {
+        using var whole = D3DRenderer.HoldFullView();
         var before = (s.Camera.Eye, s.Camera.Yaw, s.Camera.Pitch);
         ApplyCamera(s, c);
         if (Vector3.Distance(before.Eye, s.Camera.Eye) > .5f || MathF.Abs(before.Yaw - s.Camera.Yaw) > .03f || MathF.Abs(before.Pitch - s.Camera.Pitch) > .03f) v.Ai.CameraMoved();

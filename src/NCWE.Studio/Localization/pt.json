@@ -926,6 +926,7 @@
   "How far around the camera the world is streamed": "Até que distância ao redor da câmera o mundo é carregado",
   "How far from its position the game loads this mesh. 0: automatic ({0:0} m, from its size).": "A que distância da sua posição o jogo carrega esta malha. 0: automático ({0:0} m, pelo tamanho).",
   "How far the opening goes through the surface, metres (half in front, half behind)": "Até onde a abertura atravessa a superfície, em metros (metade na frente, metade atrás)",
+  "The wheel over the view changes the speed, Ctrl+wheel the field of view, Ctrl+Shift+wheel how far your project's icons show.": "A roda sobre a vista muda a velocidade, Ctrl+roda o campo de visão, Ctrl+Shift+roda até onde os ícones do seu projeto aparecem.",
   "How fast the brush works (Ctrl+Shift+wheel)": "Rapidez com que o pincel age (Ctrl+Shift+roda)",
   "How many copies": "Quantas cópias",
   "How much of the brush works at full strength before it fades to its edge": "Quanto do pincel age com força total antes de esmaecer até a borda",
@@ -2949,6 +2950,10 @@
   "Their distance": "Distância deles",
   "The game's lights, sounds and effects": "Luzes, sons e efeitos do jogo",
   "The game's doors": "Portas do jogo",
+  "The game's icons": "Os ícones do jogo",
+  "Ctrl + Shift + mouse wheel over the view": "Ctrl + Shift + roda do mouse sobre a vista",
+  "In metres from the camera. Icons farther than this are hidden; the selected ones always show.": "Em metros a partir da câmera. Ícones mais longe que isso ficam escondidos; os selecionados sempre aparecem.",
+  "Icons farther than this are hidden; the selected ones always show. Also in the Camera button over the view.": "Ícones mais longe que isso ficam escondidos; os selecionados sempre aparecem. Também no botão Câmera, em cima da vista.",
   "Distance of the game's icons": "Distância dos ícones do jogo",
   "The game's icons (lights, effects, sounds, doors) show within {0:0} m.": "Os ícones do jogo (luzes, efeitos, sons, portas) aparecem a até {0:0} m.",
   "Icons of your project's elements show within {0:0} m.": "Os ícones dos elementos do seu projeto aparecem a até {0:0} m.",
@@ -5047,5 +5052,13 @@
   "The room's probes and zone followed its walls": "As sondas e a zona da sala acompanharam as paredes",
   "The walls changed. What you adjusted by hand in the room's light stays: make it again to fit them": "As paredes mudaram. O que você ajustou à mão na luz da sala fica: refaça para ajustar a elas",
   "The indirect light \"{0}\" ends inside the room: {1:0.0} m² of it are without, and a straight line can show there.": "A luz indireta \"{0}\" acaba dentro da sala: {1:0.0} m² ficam sem ela, e pode aparecer ali uma linha reta de claro e escuro.",
-  "\"{0}\" covers another indirect light on {1:0.0} m² of the room: it is lit twice there.": "\"{0}\" cobre outra luz indireta em {1:0.0} m² da sala: ali a luz conta em dobro."
+  "\"{0}\" covers another indirect light on {1:0.0} m² of the room: it is lit twice there.": "\"{0}\" cobre outra luz indireta em {1:0.0} m² da sala: ali a luz conta em dobro.",
+  "Distance of your project's icons": "Distância dos ícones do seu projeto",
+  "Your project's icons within": "Ícones do seu projeto até",
+  "The game's icons within": "Ícones do jogo até",
+  "Icons farther than this are hidden; the selected ones always show. Also Ctrl+Shift+wheel in the 3D view.": "Ícones mais longe que isso ficam ocultos; os selecionados sempre aparecem. Também com Ctrl+Shift+roda na vista 3D.",
+  "The game's lights, effects, sounds and doors. View > Icons turns them on or off.": "Luzes, efeitos, sons e portas do jogo. Ver > Ícones liga ou desliga cada um.",
+  "Ctrl + Shift + wheel": "Ctrl + Shift + roda",
+  "Smooth while moving": "Fluido em movimento",
+  "While the camera moves, a view too heavy to keep this many frames a second is drawn in fewer pixels. It is sharp again as soon as it stops. 0: always sharp.": "Enquanto a câmera se move, uma vista pesada demais para manter esta taxa de quadros é desenhada com menos pixels. Ela volta a ficar nítida assim que a câmera para. 0: sempre nítida."
 }

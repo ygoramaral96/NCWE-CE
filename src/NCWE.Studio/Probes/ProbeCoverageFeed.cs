@@ -65,7 +65,7 @@ public static partial class ReflectionProbeFeed
 							continue;
 						}
 						if (node != null && ProbeBox.Of(p.Id, node.Name, false, At(p.Id, at), node.Edge, node.Priority, node.Ambient, (uint)node.VolumeChannels,
-							new ProbeLight(node.Data, node.HideSky ? 0f : node.SkyScale, node.AllInShadow, node.LightChannels, node.CaptureOffset)) is { } box)
+							new ProbeLight(node.Data, node.HideSky ? 0f : node.SkyScale, node.AllInShadow, node.LightChannels, node.CaptureOffset, node.ReflectionDimming)) is { } box)
 						{
 							probes.Add(box);
 						}

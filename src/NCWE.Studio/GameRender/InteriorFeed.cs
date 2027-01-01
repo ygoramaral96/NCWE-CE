@@ -105,10 +105,12 @@ public static class InteriorFeed
 			}
 			SectorSnapshot[] resident = document.ResidentSectors.Values.ToArray();
 			var edits = document.Project.Changes.Modified;
+			var elements = document.Project.Changes.Elements;
 			System.Threading.Tasks.Task.Run(() =>
 			{
 				try
 				{
+					GiVolumeFeed.Update(resident, edits, elements, index, eye);
 					// Published only when it differs from the last one: a new version forces a full pass.
 					Result test = Test(resident, edits, index, eye);
 					if (_published == null || test.Inside != _published.Inside || test.Holder != _published.Holder || !test.Near.AsSpan().SequenceEqual(_published.Near))

@@ -4,6 +4,73 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2027-01-01 — Render do jogo a 30 fps e distância dos ícones
+
+Só a vista do Studio. Nada muda no projeto nem no export. A 1ª abertura compila os shaders de novo e pode levar alguns minutos sem responder.
+
+**Novo**
+- **Distância dos ícones:** escolha até quantos metros aparecem os ícones do seu projeto e os do jogo (1 a 500 m), para navegar em mapas cheios.
+  Está em **Exibir ▸ Distância dos ícones** (valores prontos ou "Outra distância…"), no botão da câmera em cima da vista e nas preferências.
+  Ctrl+Shift+roda do mouse muda a dos seus na própria vista. No MCP: `view_settings` com `icon_range`, `project_icon_range` e `project_icons`.
+- **"Smooth while moving" (menu de render):** enquanto a câmera anda ou uma peça é arrastada, a cena é desenhada menor e ampliada, para manter 30 fps. Ao
+  parar, volta inteira. Os painéis, ícones e alças ficam sempre em tamanho cheio. MCP: `frame_rate.motion_fps` (0 desliga).
+
+**Mais rápido, com a mesma imagem**
+- **Névoa:** era metade do quadro em salas com muitas lâmpadas. Agora usa um raio para cada quatro pixels, respeitando as bordas das peças, e só calcula onde a lâmpada
+  chega. De ~18 para ~6 ms andando e de ~150 para ~22 ms parado.
+- **Lâmpadas:** cada ponto da imagem soma só as lâmpadas que o alcançam.
+- **O que está escondido atrás de paredes** não é mais desenhado, e a profundidade é desenhada antes dos materiais.
+- **Sombras de lâmpada:** só as faces que a vista usa são desenhadas, e as que não mudaram são guardadas.
+- **Vista parada descansa:** fumaça atrás de paredes não faz mais redesenhar tudo, e a exposição automática não recomeça a cada quadro. A placa esquenta menos.
+
+**Corrigido**
+- **Studio congelado para sempre com placa NVIDIA:** o driver usa threads próprias que às vezes param uma esperando a outra. O Studio agora pede que ele não as use.
+  `NCWE_PERF_OFF=driver-alone` volta ao que era.
+- **Sombra em cunha dentro de salas:** era o modelo distante do prédio fazendo sombra nas lâmpadas de dentro.
+- **Céu:** a cor de cada hora usa o ângulo real do sol, como no jogo.
+
+**Provado** (notebook RTX 3070 Ti quente, limitada a ~45 W, 3440 x 1400, mapa de interiores com 14 mil peças)
+- Girando em 39 cômodos: média de 33,6 fps, 28 a 37 por cômodo na primeira visita. Antes, no mesmo dia: 10 a 29. Rua: 33. À meia-noite: 35.
+- 45 fotos contra o jogo: erro médio 0,0787 -> 0,0766 (0 = igual).
+- Ainda acontece: engasgo curto ao entrar num lugar que não estava carregado; teto de sala com janela mais claro que no jogo de dia.
+
+## 2026-12-24 — Render do jogo: luz, vidro, névoa, reflexo e brilho com as contas do jogo
+
+Vale no render do jogo. Nada muda no projeto nem no export: só na vista do Studio. As contas foram lidas dos arquivos e dos shaders do jogo (2.5);
+nenhum valor foi regulado para uma foto bater.
+
+- **Luz do dia:** o céu tem a força do jogo em cada hora, e a exposição automática mede a imagem como o jogo mede (faixas de luz, cortes e limites).
+  Salas com janela deixam de ficar escuras de dia.
+- **Lâmpadas:** alcance, queda, cone, cápsula, cor por temperatura e o limite de luz de perto seguem o jogo. Só acende o ar a lâmpada marcada para isso.
+- **Vidro:** tinge o que está atrás dele, em vez de cobrir com cinza; a rua volta a aparecer pela janela.
+- **Névoa:** os volumes de névoa do jogo e do projeto têm o tamanho, a borda e a prioridade certos. Some o véu cinza dentro dos prédios à noite.
+- **Reflexo na tela:** refeito como o do jogo. Somem as manchas no piso.
+- **Brilho em volta das luzes (Bloom):** refeito como o do jogo, com a luz que passa do branco.
+- **Sombras de lâmpadas:** até 24 lâmpadas com sombra ao mesmo tempo (eram 8), escolhidas só entre as que aparecem na vista.
+- **Corrigido:** as peças do projeto (paredes, divisórias, móveis) não faziam sombra: a luz das lâmpadas, do sol e do céu passava por elas. Agora
+  fazem, e seguem a opção "Sombra" de cada peça, a mesma que vai no export.
+- **Corrigido:** a borda suave da sombra escurecia o próprio piso longe do pé da lâmpada, em anéis.
+- **Corrigido:** portas funcionais saíam com a cor do material padrão, e não a da aparência delas; peça cujo material em camadas não existe no jogo sai
+  preta, como no jogo.
+- **Cor das paredes, pisos e móveis:** a tinta de cada camada do material segue a conta do jogo, e as camadas se somam na ordem dele. Material com mais
+  camadas que a máscara da peça não desenha as que sobram. Vale em toda vista do Studio.
+- **Telas:** cor certa (muitas saíam douradas no lugar de azul, verde ou vermelho) e as camadas de profundidade da imagem.
+- **Placas e luminárias luminosas:** a cor e a força próprias de cada uma, e o halo da mesma cor.
+- **Metal parece metal:** portas, bandejas e armações saíam foscas e claras, como pintadas. Um reflexo aproximado que o Studio somava às peças de metal
+  não existe no jogo, e sai de cena quando a luz das sondas está ligada.
+- **Halo com a cor da lâmpada:** uma luminária azulada estourava no branco e o halo dela nascia branco; agora guarda o tom.
+- **Lâmpada: a unidade não muda o brilho**, como no jogo, que a ignora e usa só o número e o EV.
+- **Arestas finas:** some o pontilhado claro nos chanfros sob as lâmpadas. Aqui é aproximação nossa: o jogo consegue isso somando vários quadros.
+- **Luz indireta certa em cada lugar:** o jogo guarda uma luz indireta para a rua e outra para os interiores, e usa a de dentro só nos volumes marcados. O
+  Studio usava a da rua em todo lugar; agora escolhe a certa, com os volumes do jogo e os do projeto.
+- **Luz que rebate nas paredes:** calculada em cada ponto da malha de luz do jogo (um a cada 25 cm, cada um com a sua cor), e não mais em um ponto a cada
+  4 metros. Ela vai e volta entre as paredes até assentar, como no jogo: as salas ficam com a claridade e a cor certas longe das lâmpadas.
+- **Reflexo dentro dos prédios:** escurece junto com a luz do lugar, até o mínimo que o jogo mantém. Cantos escuros deixam de brilhar de dia, e o metal em sala
+  escura não fica preto.
+- **Decalques colados nas peças** (emendas, parafusos, textos, sujeira): cor, relevo e brilho têm cada um a sua força, como no jogo. Emendas que
+  apareciam como riscos pretos no teto e nas paredes agora são só relevo, e os textos recoloridos ganham a cor certa.
+- **1ª abertura:** os shaders são compilados de novo, agora vários ao mesmo tempo.
+
 ## 2026-12-23 — Sombra de contato sem ruído
 
 - **Corrigido:** a sombra de contato (Ambient occlusion) mostrava listras no nível médio e manchas que "ferviam" no alto. As partes mais largas dela

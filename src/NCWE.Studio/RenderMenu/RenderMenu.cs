@@ -128,6 +128,7 @@ public static partial class RenderMenu
 			FramePacer.LimitFps = _s.LimitFps;
 			FramePacer.Background = _s.Background;
 			D3DRenderer.IdleFps = Math.Clamp(_s.IdleFps, 0, 60);
+			D3DRenderer.MotionFps = Math.Clamp(_s.MotionFps, 0, 120);
 			D3DRenderer.LightGrid = _s.LightGrid;
 			D3DRenderer.SelectionTint = Math.Clamp(_s.SelectionTint, 0f, 1f);
 			D3DRenderer.WireRange = Math.Clamp(_s.WireRange, 10f, 1000f);
@@ -376,9 +377,6 @@ public static partial class RenderMenu
 	{
 		new("sun_alpha_weight", 0, 1, 0.01, "", () => D3DRenderer.SunAlphaWeight, v => D3DRenderer.SunAlphaWeight = v),
 		new("night_sky_reflection", 0, 1, 0.01, "\u00D7", () => D3DRenderer.NightSkyReflection, v => D3DRenderer.NightSkyReflection = v),
-		new("area_light_gain", 0.05, 1, 0.01, "\u00D7", () => D3DRenderer.AreaLightGain, v => D3DRenderer.AreaLightGain = v),
-		new("light_min_radius", 0.05, 4, 0.05, "m", () => D3DRenderer.LightMinRadius, v => D3DRenderer.LightMinRadius = v),
-		new("fog_night_ambient", 0, 1, 0.01, "\u00D7", () => D3DRenderer.FogNightAmbient, v => D3DRenderer.FogNightAmbient = v),
 		new("grade_emissive", 0.02, 1, 0.01, "\u00D7", () => D3DRenderer.GradeEmissive, v => D3DRenderer.GradeEmissive = v),
 		new("particle_lamp_gain", 0, 1, 0.01, "\u00D7", () => D3DRenderer.ParticleLampGain, v => D3DRenderer.ParticleLampGain = v),
 		new("particle_night_ambient", 0.01, 1, 0.01, "\u00D7", () => D3DRenderer.ParticleNightAmbient, v => D3DRenderer.ParticleNightAmbient = v),
@@ -669,8 +667,6 @@ public static partial class RenderMenu
 				L.T("The level of all the game's lights, a factor set against a capture of the game. The slider moves by powers of ten.")),
 			Tip(Row("\uEA3A", L.T("Game light shapes"), lightShapes, reset: R(L.T("Game light shapes"), () => $"{OnOff(Base().LightShapes)} ({BaseName()})", () => _s.LightShapes == Base().LightShapes, () => { _s.LightShapes = Base().LightShapes; MarkCustom(); ApplyEffects(); UpdateLabels(); })),
 				L.T("Capsule tubes, source radius and falloff law read from each game light. Off: Studio's point falloff.")),
-			TuneRow("area_light_gain", L.T("Area light strength"), L.T("The strength of the game's clamped area lights, fitted on captures of the game.")),
-			TuneRow("light_min_radius", L.T("Smallest light size"), L.T("The smallest source radius of a clamped area light: a smaller one lights the surfaces near it harder.")),
 			Tip(Row("\uF4A5", L.T("Area light reflections"), areaSpecular, reset: R(L.T("Area light reflections"), () => $"{OnOff(Base().AreaSpecular)} ({BaseName()})", () => _s.AreaSpecular == Base().AreaSpecular, () => { _s.AreaSpecular = Base().AreaSpecular; MarkCustom(); ApplyEffects(); UpdateLabels(); })),
 				L.T("A lamp strip or a panel light reflects as its shape on a glossy surface, a streak that widens with roughness. Off: a round highlight. A Studio preview effect, not a game setting.")),
 			Tip(Row("\uE8B9", L.T("Room colour in reflections"), roomEnvironment, reset: R(L.T("Room colour in reflections"), () => $"{OnOff(Base().RoomEnvironment)} ({BaseName()})", () => _s.RoomEnvironment == Base().RoomEnvironment, () => { _s.RoomEnvironment = Base().RoomEnvironment; MarkCustom(); ApplyEffects(); UpdateLabels(); })),
@@ -696,7 +692,6 @@ public static partial class RenderMenu
 		var air = Column(L.T("Fog and weather"),
 			Row("\uE9F3", L.T("Game fog volumes"), fog, reset: R(L.T("Game fog volumes"), () => $"{OnOff(Base().FogVolumes)} ({BaseName()})", () => _s.FogVolumes == Base().FogVolumes, () => { _s.FogVolumes = Base().FogVolumes; MarkCustom(); ApplyEffects(); UpdateLabels(); })),
 			Row(null, L.T("Density"), density.Panel, indent: true, reset: R(L.T("Density"), () => $"{d.FogDensity:0.00} \u00D7", () => Math.Abs(_s.FogDensity - d.FogDensity) < 0.005f, () => { _s.FogDensity = d.FogDensity; ApplyEffects(); })),
-			TuneRow("fog_night_ambient", L.T("Night ambient"), L.T("The faint ambient light of the fog volumes at night, in the game render.")),
 			Row("\uEA80", L.T("Lights in the fog"), fogLights, reset: R(L.T("Lights in the fog"), () => $"{OnOff(Base().FogLights)} ({BaseName()})", () => _s.FogLights == Base().FogLights, () => { _s.FogLights = Base().FogLights; MarkCustom(); ApplyEffects(); UpdateLabels(); })),
 			Row(null, L.T("Strength"), fogLightGain.Panel, indent: true, reset: R(L.T("Strength"), () => $"{d.FogLightGain:0.00} \u00D7", () => Math.Abs(_s.FogLightGain - d.FogLightGain) < 0.005f, () => { _s.FogLightGain = d.FogLightGain; ApplyEffects(); })),
 			Tip(Row(null, L.T("Rays through the fog"), fogShadows, indent: true, reset: R(L.T("Rays through the fog"), () => $"{OnOff(Base().FogShadows)} ({BaseName()})", () => _s.FogShadows == Base().FogShadows, () => { _s.FogShadows = Base().FogShadows; MarkCustom(); ApplyEffects(); UpdateLabels(); })),
@@ -948,6 +943,7 @@ public static partial class RenderMenu
 		var limitOn = Switch();
 		var limit = SliderField(10, 240, 1, null, new NumberField(10, 240, 1, 0, "fps"));
 		var idle = SliderField(0, 60, 1, null, new NumberField(0, 60, 1, 0, "fps"));
+		var motion = SliderField(0, 120, 5, null, new NumberField(0, 120, 5, 0, "fps"));
 		var grid = Switch();
 		var background = new Segmented((L.T("Pause"), BackgroundRate.Pause), (L.T("10 fps"), BackgroundRate.Ten), (L.T("As in front"), BackgroundRate.Same));
 
@@ -958,6 +954,7 @@ public static partial class RenderMenu
 		limit.Box!.Changed = v => Change("limit", () => { _s.LimitFps = FramePacer.LimitFps = (int)Math.Round(v); UpdateLabels(); });
 		background.Changed = rate => Change("background", () => _s.Background = FramePacer.Background = rate);
 		idle.Box!.Changed = v => Change("still view", () => { _s.IdleFps = D3DRenderer.IdleFps = (int)Math.Round(v); });
+		motion.Box!.Changed = v => Change("moving view", () => { _s.MotionFps = D3DRenderer.MotionFps = (int)Math.Round(v); });
 		grid.Toggled += (_, _) => Change("light grid", () => _s.LightGrid = D3DRenderer.LightGrid = grid.IsOn);
 
 		var d = new MenuState();
@@ -971,6 +968,7 @@ public static partial class RenderMenu
 		var texturesReset = R(L.T("Textures"), () => $"{Base().TextureLimit} px ({BaseName()})", () => _studio?.Renderer is not { } r || r.TextureLimit == Base().TextureLimit, () => { ApplyMaterials(null, Base().TextureLimit); MarkCustom(); UpdateLabels(); });
 		var limitReset = R(L.T("Maximum FPS"), () => d.LimitOn ? L.F("on, {0} fps", d.LimitFps) : L.T("off"), () => _s.LimitOn == d.LimitOn && _s.LimitFps == d.LimitFps, () => { _s.LimitOn = FramePacer.LimitOn = d.LimitOn; _s.LimitFps = FramePacer.LimitFps = d.LimitFps; UpdateLabels(); });
 		var idleReset = R(L.T("FPS when idle"), () => $"{d.IdleFps} fps", () => _s.IdleFps == d.IdleFps, () => _s.IdleFps = D3DRenderer.IdleFps = d.IdleFps);
+		var motionReset = R(L.T("Smooth while moving"), () => $"{d.MotionFps} fps", () => _s.MotionFps == d.MotionFps, () => _s.MotionFps = D3DRenderer.MotionFps = d.MotionFps);
 		var gridReset = R(L.T("Light grid"), () => L.T("on"), () => _s.LightGrid, () => _s.LightGrid = D3DRenderer.LightGrid = true);
 		var backgroundReset = R(L.T("FPS in background"), () => BackgroundName(d.Background), () => _s.Background == d.Background, () => _s.Background = FramePacer.Background = d.Background);
 
@@ -987,6 +985,8 @@ public static partial class RenderMenu
 			Row("\uE890", L.T("Effects in the game render"), levelFx));
 		var frames = Column(L.T("Frame rate"),
 			Row("\uE916", L.T("Maximum FPS"), new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { limitOn, limit.Panel } }, reset: limitReset),
+			Tip(Row("\uE7C2", L.T("Smooth while moving"), motion.Panel, reset: motionReset),
+				L.T("While the camera moves, a view too heavy to keep this many frames a second is drawn in fewer pixels. It is sharp again as soon as it stops. 0: always sharp.")),
 			Row("\uE895", L.T("FPS when idle"), idle.Panel, reset: idleReset),
 			Tip(Row("\uE80A", L.T("Light grid (faster, same picture)"), grid, reset: gridReset),
 				L.T("Each pixel visits only the lights of its 5 m cell, not all of them. Off only to compare.")),
@@ -1020,6 +1020,7 @@ public static partial class RenderMenu
 		Bind(limitOn, nameof(MenuState.LimitOn), PerfBack);
 		Bind(limit.Panel, nameof(MenuState.LimitFps), PerfBack);
 		Bind(idle.Panel, nameof(MenuState.IdleFps), PerfBack);
+		Bind(motion.Panel, nameof(MenuState.MotionFps), PerfBack);
 		Bind(grid, nameof(MenuState.LightGrid), PerfBack);
 		Bind(level, nameof(MenuState.Level), PerfBack);
 		Bind(background.Panel, nameof(MenuState.Background), PerfBack);
@@ -1037,6 +1038,7 @@ public static partial class RenderMenu
 			limit.Set(_s.LimitFps);
 			// view_settings (MCP) may have changed it since.
 			idle.Set(_s.IdleFps);
+			motion.Set(_s.MotionFps);
 			grid.IsOn = _s.LightGrid;
 			background.Select(_s.Background);
 			string[] on = Base().EffectsOn();

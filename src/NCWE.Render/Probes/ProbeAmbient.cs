@@ -45,7 +45,8 @@ public sealed partial class D3DRenderer
 		// yields to the baked GI (the last two of the first probe count for all).
 		public Vector4 I0, I1, I2, Falloff, Extra;
 
-		// +X, -X, +Y, -Y, +Z, -Z (rgb): the light on a surface facing that way, and what is seen looking that way.
+		// +X, -X, +Y, -Y, +Z, -Z (rgb): the light on a surface facing that way, and what is seen looking that way. A0.W: how much
+		// of its reflection stays however dark the place (DimmingBias).
 		public Vector4 A0, A1, A2, A3, A4, A5, M0, M1, M2, M3, M4, M5;
 
 		// The mean of the first six, what the air takes.
@@ -130,10 +131,10 @@ public sealed partial class D3DRenderer
 		// Not a light of the game's or the project's (LU_Direct: the stand-ins for screens and signs), or one that lights no surface.
 		bool none = node is { Unit: LightNodeState.DirectUnit } || (shaped && shape.B.W < 0.5f) || !(light.Radius > 0f)
 			|| !float.IsFinite(light.Radius + light.Position.X + light.Position.Y + light.Position.Z + light.Color.X + light.Color.Y + light.Color.Z);
-		// The shader's own terms (Falloff, Emission, the cone).
+		// The shader's own terms (LampFunctions.cs).
 		var lamp = none ? default : new ProbeLamp(light.Position, light.Radius, light.Color * (DayLights ? 1f / MathF.Max(DayGainNow, 1f) : 1f),
-			shaped ? MathF.Max(shape.A.W * shape.A.W, 0.0025f) : 1f, light.Direction, light.CosInner, light.CosOuter, light.Spot > 0.5f, shaped && shape.B.X > 0.5f,
-			light.Padding.X == 0f ? 256u : (uint)light.Padding.X, shaped && shape.C.Y > 0.5f);
+			shaped ? 0f : 1f, light.Direction, light.CosInner, light.CosOuter, light.Spot > 0.5f, shaped && shape.B.X > 0.5f, light.Padding.X == 0f ? 256u : (uint)light.Padding.X,
+			new Vector3(shape.A.X, shape.A.Y, shape.A.Z), shaped && shape.D.Y > 0f ? shape.D.Y : 1f, shape.D.W > 0f ? shape.D.W : float.PositiveInfinity);
 		if (lamp != _ambientLamps[i] || _ambientLampHash[i] == 0)
 		{
 			_ambientLamps[i] = lamp;
@@ -148,7 +149,7 @@ public sealed partial class D3DRenderer
 		void Add(float v) => hash = (hash ^ BitConverter.SingleToUInt32Bits(v)) * 1099511628211;
 		void AddVector(Vector3 v) { Add(v.X); Add(v.Y); Add(v.Z); }
 		AddVector(l.Position); Add(l.Radius); AddVector(l.Color); Add(l.Source2); AddVector(l.Axis); Add(l.CosInner); Add(l.CosOuter);
-		Add((l.Cone ? 1 : 0) + (l.Linear ? 2 : 0) + (l.OneSided ? 4 : 0)); Add(l.Channels);
+		Add((l.Cone ? 1 : 0) + (l.Linear ? 2 : 0)); Add(l.Channels); AddVector(l.Half); Add(l.Softness); Add(l.Clamp);
 		return (hash ^ (hash >> 29)) | 1;
 	}
 
@@ -245,7 +246,7 @@ public sealed partial class D3DRenderer
 					float far = AmbientSurfels.TryGetValue(SurfelsKey(sky.Faces, light.Capture), out var patches) ? patches.Far : float.PositiveInfinity;
 					ulong hash = LampsAt(at, far, light.LightChannels, lamps, null);
 					// The sky scale is applied below: it asks for no relight.
-					var key = new AmbientKey(light with { Sky = 0f }, p.Transform.Position, p.Transform.Rotation, sky, hash);
+					var key = new AmbientKey(light with { Sky = 0f, Dimming = 0f }, p.Transform.Position, p.Transform.Rotation, sky, hash);
 					if (!built || known.Key != key)
 					{
 						waiting++;
@@ -344,7 +345,7 @@ public sealed partial class D3DRenderer
 			I2 = new Vector4(m.M13, m.M23, m.M33, m.M43),
 			Falloff = new Vector4(ProbeMix.Falloff(p.Edge), p.Priority),
 			Extra = new Vector4(p.VolumeChannels, 0f, p.Ambient, 0f),
-			A0 = A(0), A1 = A(1), A2 = A(2), A3 = A(3), A4 = A(4), A5 = A(5),
+			A0 = A(0) with { W = DimmingBias(light.Dimming) }, A1 = A(1), A2 = A(2), A3 = A(3), A4 = A(4), A5 = A(5),
 			M0 = M(0), M1 = M(1), M2 = M(2), M3 = M(3), M4 = M(4), M5 = M(5),
 			Air = (A(0) + A(1) + A(2) + A(3) + A(4) + A(5)) / 6f,
 		};

@@ -96,6 +96,7 @@ internal sealed partial class ViewportController : IDisposable
     public bool IsLooking => _looking || _leftDragging;
     public event Action? Rendered;
     public event Action? FieldOfViewChanged;
+    public event Action? IconRangeChanged;
     public RouteProfiler? Route { get; set; }
 
     public ViewportController(SwapChainPanel panel, nint window, StudioSettings settings)
@@ -298,7 +299,7 @@ internal sealed partial class ViewportController : IDisposable
             NavigateMilliseconds = Stage(); FrameProfile.Record("navigate", NavigateMilliseconds);
             Session.Tick(now); TickMilliseconds = Stage(); FrameProfile.Record("tick", TickMilliseconds);
             Renderer.UploadWorldStep(12L * 1024 * 1024, 4); UploadMilliseconds = Stage(); FrameProfile.Record("upload", UploadMilliseconds);
-            Renderer.ResizeScene(_pixelWidth, _pixelHeight);
+            Renderer.FitScene(Session.Camera, _pixelWidth, _pixelHeight, IsLooking || _gizmoDragging || _meshGizmoDragging || _terrainStroking);
             Session.UpdatePreviewLights();
             Session.FollowRooms();
             Session.UpdateEffects(dt, now); FrameProfile.Record("effects", Stage());
@@ -1306,6 +1307,8 @@ internal sealed partial class ViewportController : IDisposable
         }
         // A piece being placed: the wheel sets its height (Shift: finely).
         if (!IsLooking && Session.BuildWheel(wheel / 120f, NativeInput.IsVirtualKeyDown(NativeInput.VkShift))) { _nextHover = 0; e.Handled = true; return; }
+        // Ctrl+Shift+wheel: how far the icons of the project's elements show.
+        if (NativeInput.IsVirtualKeyDown(NativeInput.VkShift) && NativeInput.IsVirtualKeyDown(NativeInput.VkControl)) { IconRangeWheel(wheel); e.Handled = true; return; }
         Wheel(wheel,
             e.KeyModifiers.HasFlag(Windows.System.VirtualKeyModifiers.Control) || NativeInput.IsVirtualKeyDown(NativeInput.VkControl));
         e.Handled = true;
@@ -1327,6 +1330,13 @@ internal sealed partial class ViewportController : IDisposable
             }
         }
         else FlySpeed = Math.Clamp(FlySpeed * MathF.Exp(delta / 120f * .15f), .5f, 800);
+    }
+
+    // A notch changes the distance by a fifth, so close ranges are set as finely as far ones.
+    public void IconRangeWheel(int delta)
+    {
+        Session.ProjectIconRange *= MathF.Exp(delta / 120f * .18f);
+        IconRangeChanged?.Invoke();
     }
 
     // The agent locks the view: whatever the user was doing in it stops.

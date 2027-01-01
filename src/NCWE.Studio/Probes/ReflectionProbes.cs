@@ -56,7 +56,7 @@
 //   an interior channel takes none. Where no probe covers it the sky reflection stays.
 // - Dimming (ProbeDimming), read in the same DXIL: the game multiplies each probe's sample by
 //   saturate(luma(the pixel's GI diffuse) / luma(the probe's ambient cube at the normal) + bias), the bias
-//   1 - reflectionDimming (DimmingBias). A probe relit brighter than the light the pixel itself gets is dimmed to it, so a shaded floor
+//   1 - reflectionDimming, no lower than the environment's reflectionCompensation (DimmingBias). A probe relit brighter than the light the pixel itself gets is dimmed to it, so a shaded floor
 //   does not mirror a sunlit facade at the probe's brightness. Studio's pixel ambient stands in for the game's GI: the
 //   open sky's ambient cube (SkyCube, in the probe's unit) times the pixel's sky visibility, plus the GI bounce when on.
 //   Studio's own sky term is not the integral of its sky colours, so it is not used for the ratio.

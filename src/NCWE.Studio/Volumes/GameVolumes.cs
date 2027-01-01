@@ -7,7 +7,7 @@
 // worldEnvAreaNotifier: where the height fog, exposure and the rest of the environment change). Studio lists them as
 // placements and draws none. This layer draws each one's outline and a faint fill.
 // - Shapes, in node space, placed by the node's transform (the edited one when the project moved it):
-//   fog and probes: the unit cube from -1 to +1 (FogVolumes.cs, ReflectionProbes.cs);
+//   fog: the cube from -.5 to +.5 (FogVolumes.cs); probes: from -1 to +1 (ReflectionProbes.cs);
 //   channel volumes: InteriorFeed's reading (the outline buffer of 2.x sectors, else the points);
 //   GI spaces and environment areas: their AreaShapeOutline, read as Studio reads zones (ZoneNodes.ReadOutline, the
 //   buffer first); shape nodes: the triangle mesh they carry (VolumeSolid), drawn by the edges where it folds.
@@ -254,6 +254,7 @@ internal static class GameVolumes
 	public sealed record Shape(Vector2[] Outline, float Bottom, float Height, VolumeSolid? Solid = null)
 	{
 		public static readonly Shape UnitCube = new(new[] { new Vector2(-1, -1), new Vector2(1, -1), new Vector2(1, 1), new Vector2(-1, 1) }, -1f, 2f);
+		public static readonly Shape HalfCube = new(new[] { new Vector2(-.5f, -.5f), new Vector2(.5f, -.5f), new Vector2(.5f, .5f), new Vector2(-.5f, .5f) }, -.5f, 1f);
 	}
 
 	// What a node read gives: its shape and the fields shown in the label data. Null shape: not a volume (a trigger
@@ -427,6 +428,7 @@ internal static class GameVolumes
 		switch (p.Type)
 		{
 			case VolumeType.Fog:
+				return Shape.HalfCube;
 			case VolumeType.Probe:
 				return Shape.UnitCube;
 			case VolumeType.Channel:
@@ -658,7 +660,8 @@ internal static class GameVolumes
 	{
 		return p.Type switch
 		{
-			VolumeType.Fog or VolumeType.Probe => Shape.UnitCube,
+			VolumeType.Fog => Shape.HalfCube,
+			VolumeType.Probe => Shape.UnitCube,
 			VolumeType.Channel => InteriorFeed.TryVolume(sector, p.Node) is { } v && v.Outline.Length >= 3 ? new Shape(v.Outline, v.Bottom, v.Height) : null,
 			_ => Reads.TryGetValue((sector, p.Node), out Read? read) ? read.Shape : null,
 		};
@@ -727,6 +730,48 @@ internal static class GameVolumes
 			Load(index, sector);
 		}
 		return best is { } b ? (b.Interior, b.Holder) : null;
+	}
+
+	// Every GI space and shape that may reach the camera's surroundings, as surfaces in game space (GiVolumeFeed.cs).
+	internal static List<GiVolume> GiNear(SectorSnapshot[] resident, ImmutableDictionary<string, PlacementEdit>? edits, object? index, Vector3 eye)
+	{
+		var found = new List<GiVolume>();
+		var toRead = new Dictionary<ulong, ResourceIdentity>();
+		foreach (SectorSnapshot sector in resident)
+		{
+			if (!SectorIndex.Ready(sector))
+			{
+				continue;
+			}
+			foreach (Placement p in PlacementsOf(sector))
+			{
+				if (p.Type != VolumeType.Gi || GameVolumeEdit.Effective(edits, p.Id, p.Transform) is not { } t
+					|| Vector3.Distance(t.Position, eye) > 400f + 2f * t.Scale.Length())
+				{
+					continue;
+				}
+				if (!Reads.TryGetValue((sector.Resource.Hash, p.Node), out Read? read))
+				{
+					if (!Harvested.ContainsKey(sector.Resource.Hash))
+					{
+						toRead[sector.Resource.Hash] = sector.Resource;
+					}
+					continue;
+				}
+				int group = read.Fields["group"]?.GetValue<string>() == "GI_Group1" ? 1 : 0;
+				if (read.Shape is { } shape && (shape.Solid is { } solid
+					? GiVolume.Of(solid.Points, solid.Triangles, t.GameMatrix, read.Interior, read.Priority, group)
+					: GiVolume.Upright(shape.Outline, shape.Bottom, shape.Height, t.GameMatrix, read.Interior, read.Priority, group)) is { } volume)
+				{
+					found.Add(volume with { Runtime = read.Fields["runtime"]?.GetValue<bool>() ?? true });
+				}
+			}
+		}
+		foreach (ResourceIdentity sector in toRead.Values)
+		{
+			Load(index, sector);
+		}
+		return found;
 	}
 
 	private static bool InPolygon(Vector2[] outline, Vector2 p)
