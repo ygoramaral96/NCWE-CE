@@ -409,6 +409,8 @@ internal sealed partial class StudioSession
             ulong key = SurfacedKey(hash, look);
             if (_assets.ContainsKey(key)) continue;
             _assets[key] = asset with { SourceHash = asset.SourceHash + "+surfaced:" + look };
+            // Near the camera it wears the game's materials (metal, glass, lights), as any mesh: the baked colours are for afar.
+            _renderer.AliasSurface(key, hash);
             if (_doorSurfacesReady.Add((hash, look))) { _doorSurfacesVersion++; _doorSurfacesFresh.Add((hash, look)); }
             changed = true;
         }

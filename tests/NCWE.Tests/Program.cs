@@ -15,6 +15,7 @@ static void Check(bool condition, string scenario)
 
 // Two parts that can run at the same time: "rooms" and "rest".
 if (args is ["rooms"]) { RoomFixTests.Run(Check); return; }
+if (args is ["exposure"]) { GameExposureTests.Run(Check); GameLightTests.Run(Check); LampCellsTests.Run(Check); CubeFacesTests.Run(Check); DepthTilesTests.Run(Check); return; }
 
 var sector = new ResourceIdentity(0xabcd, @"base\sample.streamingsector", "sample");
 SourcePlacement Mesh(int n) => new(new(sector, n, n, -1, (ulong)n + 1, "worldMeshNode", 4, 0),
@@ -896,6 +897,9 @@ foreach (float turn in new[] { 0f, .7f, 2.4f })
 ProbeCoverageTests.Run(Check);
 ProbeAmbientTests.Run(Check);
 OcclusionHistoryTests.Run(Check);
+GameExposureTests.Run(Check);
+GameLightTests.Run(Check);
+LampCellsTests.Run(Check); CubeFacesTests.Run(Check); DepthTilesTests.Run(Check);
 VolumeSolidTests.Run(Check);
 
 // Volumes of baked indirect light as elements: made, copied from the game's, kept in the file.

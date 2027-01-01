@@ -18,28 +18,36 @@ using System.Numerics;
 namespace NCWE.Core;
 
 // What a probe's light depends on besides its box. Capture: the .envprobe. Sky: the node's skyScale, 0 with hideSkyColor.
-public sealed record ProbeLight(string Capture, float Sky, bool InShadow, uint LightChannels, Vector3 CaptureOffset);
+// Dimming: the node's reflectionDimming, 1 unless set.
+public sealed record ProbeLight(string Capture, float Sky, bool InShadow, uint LightChannels, Vector3 CaptureOffset, float Dimming = 1);
 
 // A patch of a probe's capture, in the probe's frame: the way it lies, how far, how it faces, its diffuse colour, the share of it that
 // is sky and the solid angle it fills. F0: what it reflects head on, 0 for nothing; Rough: its roughness.
 public readonly record struct ProbeSurfel(Vector3 Direction, float Distance, Vector3 Normal, Vector3 Albedo, float Sky, float Solid, Vector3 F0 = default, float Rough = 1);
 
-// A lamp as the editor's direct light draws it (view space). Source2: what is added to the squared distance. OneSided: an area
-// light that shines from its front only, by the cosine to its axis. A capsule counts as a lamp at its middle.
-public readonly record struct ProbeLamp(Vector3 Position, float Radius, Vector3 Color, float Source2, Vector3 Axis, float CosInner, float CosOuter, bool Cone, bool Linear, uint Channels, bool OneSided = false)
+// A lamp as the editor's direct light draws it (view space, LampFunctions.cs). Source2: what is added to the squared distance. Half:
+// half a capsule's axis. Softness: the power of the cone. Clamp: the most the falloff reaches.
+public readonly record struct ProbeLamp(Vector3 Position, float Radius, Vector3 Color, float Source2, Vector3 Axis, float CosInner, float CosOuter, bool Cone, bool Linear, uint Channels,
+    Vector3 Half = default, float Softness = 1, float Clamp = float.PositiveInfinity)
 {
     // The light a surface of normal n gets at p, in the unit of the ambient: times the albedo, it is what the surface shows.
     public Vector3 At(Vector3 p, Vector3 n)
     {
-        var to = Position - p;
-        float d2 = to.LengthSquared();
-        if (d2 >= Radius * Radius || d2 < 1e-8f) return default;
-        var l = to / MathF.Sqrt(d2);
-        float facing = Vector3.Dot(n, l);
+        Vector3 to = Position - p, a = to - Half, b = to + Half;
+        float la = a.Length(), lb = b.Length(), axis2 = Half.LengthSquared();
+        if (la < 1e-4f || lb < 1e-4f) return default;
+        float d2 = axis2 > 0 ? (Vector3.Dot(a, b) + la * lb) / 2 : to.LengthSquared(), reach2 = Radius * Radius;
+        if (d2 >= reach2) return default;
+        float facing = (Vector3.Dot(n, a) / la + Vector3.Dot(n, b) / lb) / 2;
         if (facing <= 0) return default;
-        float ratio = d2 / (Radius * Radius), window = 1 - ratio * ratio;
-        float cone = Cone ? Math.Clamp((Vector3.Dot(-l, Axis) - CosOuter) / Math.Max(CosInner - CosOuter, 1e-3f), 0, 1) : OneSided ? Math.Clamp(Vector3.Dot(-l, Axis), 0, 1) : 1;
-        return Color * (window * window * (Linear ? 1 : 1 / (d2 + Source2)) * facing * cone);
+        float ratio = d2 / reach2, window = 1 - ratio * ratio;
+        float fall = Math.Min(Linear ? 1 - MathF.Sqrt(ratio) : window * window / Math.Max(d2 + Source2, 1e-4f), Clamp), cone = 1;
+        if (Cone)
+        {
+            var c = axis2 > 0 ? a + 2 * Half * Math.Clamp(-Vector3.Dot(a, Half) / (2 * axis2), 0, 1) : to;
+            cone = MathF.Pow(Math.Clamp((-Vector3.Dot(c, Axis) / Math.Max(c.Length(), 1e-4f) - CosOuter) / Math.Max(CosInner - CosOuter, 1e-3f), 0, 1), Softness);
+        }
+        return Color * (fall * facing * cone);
     }
 }
 

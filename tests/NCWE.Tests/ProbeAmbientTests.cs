@@ -98,8 +98,6 @@ static class ProbeAmbientTests
         check((plain with { Linear = true }).At(default, Vector3.UnitY).X > plain.At(default, Vector3.UnitY).X && Near((plain with { Source2 = 4 }).At(default, Vector3.UnitY), new(window * window / 8), 1e-4f), "Probe light: linear falloff and the size of the source count");
         var cone = plain with { Cone = true };
         check(cone.At(default, Vector3.UnitY) == plain.At(default, Vector3.UnitY) && cone.At(new(1.9f, 0, 0), Vector3.UnitY) == default && plain.At(new(1.9f, 0, 0), Vector3.UnitY) != default, "Probe light: a cone lights nothing outside itself");
-        var panel = plain with { OneSided = true };
-        check(panel.At(default, Vector3.UnitY) == plain.At(default, Vector3.UnitY) && (panel with { Axis = Vector3.UnitY }).At(default, Vector3.UnitY) == default, "Probe light: a one-sided area light shines from its front only");
 
         // The mix at a point, each probe one flat colour.
         static ProbeBox Box(string id, Vector3 half, float edge = 1, int priority = 25, int ambient = 2, uint channels = 511, float yaw = 0, Vector3 at = default) =>
