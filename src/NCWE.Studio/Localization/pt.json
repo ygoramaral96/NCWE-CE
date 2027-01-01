@@ -5057,7 +5057,7 @@
   "Your project's icons within": "Ícones do seu projeto até",
   "The game's icons within": "Ícones do jogo até",
   "Icons farther than this are hidden; the selected ones always show. Also Ctrl+Shift+wheel in the 3D view.": "Ícones mais longe que isso ficam ocultos; os selecionados sempre aparecem. Também com Ctrl+Shift+roda na vista 3D.",
-  "The game's lights, effects, sounds and doors. View > Icons turns them on or off.": "Luzes, efeitos, sons e portas do jogo. Ver > Ícones liga ou desliga cada um.",
+  "The game's lights, effects, sounds and doors. View > Icons turns them on or off.": "Luzes, efeitos, sons e portas do jogo. Exibir > Ícones liga ou desliga cada um.",
   "Ctrl + Shift + wheel": "Ctrl + Shift + roda",
   "Smooth while moving": "Fluido em movimento",
   "While the camera moves, a view too heavy to keep this many frames a second is drawn in fewer pixels. It is sharp again as soon as it stops. 0: always sharp.": "Enquanto a câmera se move, uma vista pesada demais para manter esta taxa de quadros é desenhada com menos pixels. Ela volta a ficar nítida assim que a câmera para. 0: sempre nítida."

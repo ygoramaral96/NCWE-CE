@@ -4,6 +4,23 @@ O que o fork acrescenta ao NCWE Studio do Open2077 (`CHANGELOG.md` é o do upstr
 build: um Release no GitHub com o Studio e o `NCWE.Mcp.exe` numa pasta só, e as notas tiradas da **seção do topo**
 deste arquivo, seguidas da lista automática dos PRs. Toda mudança que entra no `main` acrescenta uma seção nova no topo.
 
+## 2027-01-01 — Teto das salas de dia, como no jogo
+
+Só a vista do Studio, com "Luz das sondas" ligada no menu de render. Nada muda no projeto nem no export.
+
+**Corrigido**
+- **Teto claro demais de dia** nas salas iluminadas por sondas de reflexo: saía 1,4 a 3,7 vezes mais claro do que devia em relação à parede. O jogo desenha o céu das sondas
+  em um cubo sem a face de baixo, que fica preta; o Studio a enchia com a cor do horizonte, e essa luz vinha de baixo e batia no teto. Agora o teto
+  recebe ~30% daquela luz e as paredes ~91%. O chão não muda.
+- Dica dos ícones do jogo em português: o menu se chama "Exibir", não "Ver".
+
+**Provado**
+- A regra foi lida no executável do jogo (2.5), não regulada por foto: a máscara das faces a desenhar é `0x2f` e a que falta é a virada para baixo. Que ela fica preta foi
+  tirado das fotos do jogo.
+- 45 fotos contra o jogo (15 câmeras; 12h, 17h e meia-noite): erro médio 0,0766 -> 0,0701 (0 = igual).
+- Diferença média entre teto e parede, jogo x Studio, em 7 salas: 12h de 2,1x para 0,9x; 17h de 2,4x para 1,0x; meia-noite de 1,25x para 1,05x.
+- Ainda difere: sala a sala, o teto fica entre 0,5 e 1,4 vez o do jogo de dia.
+
 ## 2027-01-01 — Render do jogo a 30 fps e distância dos ícones
 
 Só a vista do Studio. Nada muda no projeto nem no export. A 1ª abertura compila os shaders de novo e pode levar alguns minutos sem responder.
